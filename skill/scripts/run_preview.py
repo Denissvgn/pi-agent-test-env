@@ -37,7 +37,8 @@ NOT_CHECKED = [
     'settings and the agent profile are refused here only when no reviewed Pi release accepts them.',
     'The saved model environment, when --endpoint is not given, and its confirmation for the session.',
     'The model endpoint and the key: no key is read and no request is sent.',
-    'The values of application credentials: only their names are shown.',
+    'The values of application credentials, and that each reference is stored: only their names are shown; without '
+    '--endpoint, that none of them names the key variable of the saved environment.',
     'That a named Docker network passed to --network exists.',
     'The project copy: its size, unreadable entries and the files the copy leaves out.',
     'The host lease and the launch registry.',

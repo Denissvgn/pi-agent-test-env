@@ -70,6 +70,7 @@ def _compiled(lab, args, project) -> Admitted:
 
 def _plan(lab, args, project) -> Admitted:
     import agent_profiles
+    import application_credentials
     import browser_security
     import egress
     import indexed_execution
@@ -111,6 +112,8 @@ def _plan(lab, args, project) -> Admitted:
     if args.in_place:
         lab.check_in_place_tree(project)
     lab.secret_store_outside(project, args)
+    if not (getattr(args, 'inference_env', None) or getattr(args, '_indexed_plan_selection', False)):
+        application_credentials.check_declarations(plan, (endpoint or {}).get('api_key_env'), args.in_place)
     try:
         outcomes.evidence_destination(args)
     except ValueError:

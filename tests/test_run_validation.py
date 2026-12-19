@@ -222,6 +222,9 @@ class RefusalTests(Fixture):
         (self.root / 'needs-path.json').write_text(json.dumps({**PLAN, 'required_paths': ['SPEC.md', 'missing.txt']}))
         (self.root / 'bad-cwd.json').write_text(json.dumps(
             {**PLAN, 'checks': [{'name': 'oracle', 'argv': ['true'], 'cwd': 'nowhere'}]}))
+        for name, reference in (('credentials', 'APP_TOKEN'), ('credentials-key', 'FIXTURE_ENDPOINT_KEY')):
+            (self.root / (name + '.json')).write_text(json.dumps({**PLAN, 'agents': [
+                {**PLAN['agents'][0], 'application_secrets': {'PI_APP_TOKEN': reference}}]}))
         inside = self.project / 'secrets'
         return [
             ('plan with a syntax error', self.options(plan=False) + ['--plan', str(self.root / 'broken.json')], 'invalid-plan',
@@ -275,6 +278,10 @@ class RefusalTests(Fixture):
              'browser-policy-invalid', None),
             ('agent profile whose asset changed', self.options('--agent-profile', self.root / 'changed' / 'profile.json'),
              'invalid-agent-profile', lambda: self.changed_profile()),
+            ('application credentials with --in-place', self.options('--in-place', plan=False) + ['--plan', str(self.root / 'credentials.json')],
+             'application-credentials', None),
+            ('application credential that names the inference key', self.options(plan=False) + ['--plan', str(self.root / 'credentials-key.json')],
+             'application-credentials', None),
             ('host network without its permission', self.options('--network', 'host'), 'network-mode-refused', None),
             ('endpoint-only network with a loopback endpoint', self.options('--network', 'endpoint-only'), 'egress-route-unsupported',
              lambda: self.endpoint.write_text(json.dumps({**ENDPOINT, 'base_url': 'http://127.0.0.1:8000/v1'}))),
@@ -493,6 +500,14 @@ class LegalRunTests(Fixture):
         for name in ('profile.json', 'profile.pi-1.2.0.json', 'profile.pi-1.5.2.json'):
             with self.subTest(name):
                 self.assertEqual(self.admitted('--agent-profile', self.root / 'profile' / name).profile['kind'], 'fixture-lookup')
+
+    def test_application_credentials_that_a_run_can_honour_are_admitted(self):
+        (self.root / 'plan-credentials.json').write_text(json.dumps({**PLAN, 'agents': [
+            {**PLAN['agents'][0], 'application_secrets': {'PI_APP_TOKEN': 'APP_TOKEN'}}]}))
+        self.plan = self.root / 'plan-credentials.json'
+        self.assertEqual(self.admitted().plan['agents'][0]['application_secrets'], {'PI_APP_TOKEN': 'APP_TOKEN'})
+        # Without an endpoint file the key variable is not known here: the run decides.
+        self.assertIsNotNone(self.admitted(endpoint=False).plan)
 
     def test_a_plan_that_allows_what_it_asks_for(self):
         self.plan.write_text(json.dumps({**PLAN, 'setup': [{'name': 'deps', 'argv': ['true'], 'network': 'inherit'}],
