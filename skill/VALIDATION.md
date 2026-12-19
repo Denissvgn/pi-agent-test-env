@@ -90,7 +90,7 @@ before/after inventories detect newly created files and changed bytes or modes.
 
 The host runtime requires Python 3.12+ with no third-party Python dependencies.
 From 4.11.0, Python 3.10 and 3.11 are deferred: release checks no longer run on
-them, although `doctor`'s `python` check still accepts 3.10 until 4.12.0.
+them, and `doctor`'s `python` check fails on them.
 Offline standards validation requires Python 3.11+ and uses disposable tooling
 with bundled, hash-locked dependencies outside the skill.
 
