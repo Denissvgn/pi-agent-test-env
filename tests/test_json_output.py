@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -709,6 +710,75 @@ class IntervalFiniteTests(unittest.TestCase):
                 with contextlib.redirect_stderr(io.StringIO()):
                     lab.parser().parse_args(['status', '--watch', '--interval', value])
         self.assertEqual(lab.parser().parse_args(['status', '--interval', '0.5']).interval, 0.5)
+
+
+
+class WatchRunPathTests(unittest.TestCase):
+    """A watch on a path that is not a run directory fails as run-not-found; a directory without a summary is still watched.
+
+    time.sleep is mocked; a watch that never ends stops after five polls with an AssertionError."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve()
+
+    def polls(self, on_poll=None):
+        count = {'n': 0}
+        def sleep(seconds):
+            count['n'] += 1
+            if count['n'] > 5:
+                raise AssertionError('the watch never ended')
+            if on_poll:
+                on_poll(count['n'])
+        return mock.patch.object(lab.time, 'sleep', side_effect=sleep), count
+
+    def test_watch_on_a_missing_path_fails_at_the_first_poll(self):
+        args = lab.parser().parse_args(['status', '--run', str(self.root / 'missing'), '--watch', '--interval', '0.01'])
+        patch, count = self.polls()
+        with patch, self.assertRaises(lab.LabError) as caught:
+            lab.cmd_status(args)
+        self.assertEqual(caught.exception.reason, 'run-not-found')
+        self.assertEqual(count['n'], 0)
+
+    def test_json_watch_on_a_missing_path_is_one_failure_object(self):
+        patch, count = self.polls()
+        out, err = io.StringIO(), io.StringIO()
+        with patch, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = lab.cli(['status', '--run', str(self.root / 'missing'), '--watch', '--format', 'json', '--interval', '0.01'])
+        self.assertEqual((code, out.getvalue(), count['n']), (2, '', 0))
+        failure = json.loads(err.getvalue())
+        self.assertEqual(set(failure), FAILURE_FIELDS)
+        self.assertEqual((failure['reason'], failure['exit_code']), ('run-not-found', 2))
+
+    def test_directory_removed_while_watched_fails_with_run_not_found(self):
+        run = sealed_run(self.root, sealed=False)
+        patch, count = self.polls(on_poll=lambda n: shutil.rmtree(run, ignore_errors=True))
+        args = lab.parser().parse_args(['status', '--run', str(run), '--watch', '--interval', '0.01'])
+        with patch, contextlib.redirect_stdout(io.StringIO()), self.assertRaises(lab.LabError) as caught:
+            lab.cmd_status(args)
+        self.assertEqual(caught.exception.reason, 'run-not-found')
+        self.assertEqual(count['n'], 1)
+
+    def test_existing_directory_without_a_summary_is_still_watched(self):
+        run = self.root / 'starting'
+        run.mkdir()
+        def seal(n):
+            if n == 2:
+                (run / 'summary.json').write_text(json.dumps({'status': 'PASS', 'sealed': True, 'exit_code': 0}))
+        patch, count = self.polls(on_poll=seal)
+        args = lab.parser().parse_args(['status', '--run', str(run), '--watch', '--interval', '0.01'])
+        with patch, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(lab.cmd_status(args), 0)
+        self.assertEqual(count['n'], 2)
+
+    def test_plain_status_on_a_missing_path_is_unchanged(self):
+        args = lab.parser().parse_args(['status', '--run', str(self.root / 'missing')])
+        out = io.StringIO()
+        with mock.patch.object(lab.time, 'sleep', side_effect=AssertionError('no polling without --watch')), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(lab.cmd_status(args), 0)
+        self.assertIn('Overall Status: UNKNOWN', out.getvalue())
 
 
 if __name__ == '__main__':

@@ -217,6 +217,7 @@ SITES = {
     ('pi_lab.py', 'ensure_image', 'str(exc) <- resolve_base'): (('invalid-build-input',), ('configuration',)),
     ('pi_lab.py', 'expand_parameter', "'Expected a string parameter'"): (('invalid-endpoint',), ('configuration',)),
     ('pi_lab.py', 'find_run_dir', "f'No runs found in {results}'"): (('run-not-found',), ('configuration',)),
+    ('pi_lab.py', 'require_run_directory', "'No run directory to watch: pass the run directory status printed'"): (('run-not-found',), ('configuration',)),
     ('pi_lab.py', 'image_info', "'Image declares VOLUME entries; implicit writable mounts violate this "): (('image-unsafe',), ('configuration',)),
     ('pi_lab.py', 'image_info', "'Image declares the reserved application-credential namespace; use a c"): (('image-unsafe',), ('configuration',)),
     ('pi_lab.py', 'image_info', "f'Image contains potential baked credential variable {name}; use a cle"): (('image-unsafe',), ('configuration',)),

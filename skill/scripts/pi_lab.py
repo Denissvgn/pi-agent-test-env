@@ -2463,15 +2463,25 @@ def print_status(view: dict, lines: list[str], args) -> None:
         print('\n'.join(lines))
 
 
+def require_run_directory(args):
+    """A watch needs a run directory. A path that is not one (a mistyped path, or a directory removed mid-watch)
+    fails now, rather than waiting for a seal that cannot come. A directory without a summary yet is watched."""
+    if not find_run_dir(args).is_dir():
+        raise LabError('No run directory to watch: pass the run directory status printed', 'run-not-found')
+
+
 def cmd_status(args):
     """Print the run's status; with --watch, print it on every poll until the run is sealed.
 
     The exit code of a watch is the sealed run's exit code, or 2 if the seal does not record one."""
     watch = getattr(args, 'watch', False)
+    if watch:
+        require_run_directory(args)
     view, lines = status_view(args)
     print_status(view, lines, args)
     while watch and not view['sealed']:
         time.sleep(args.interval)
+        require_run_directory(args)
         view, lines = status_view(args)
         print_status(view, lines, args)
     if not watch:

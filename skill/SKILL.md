@@ -452,7 +452,10 @@ BLOCKED/INTERRUPTED=2. A missing key exits 3 from doctor, secrets, preflight, ru
 smoke; run/smoke still seal BLOCKED with exit_code 2 in their record.
 `status --watch` waits for the run to be sealed, so a run whose supervisor died is
 watched until Ctrl-C (exit 130); with `--format json` it prints one compact object
-per poll, and it exits with the sealed exit code (2 for a missing key).
+per poll, and it exits with the sealed exit code (2 for a missing key). A
+`--watch` on a path that is not a run directory, or on a directory removed during
+the watch, fails at once as `run-not-found`; a directory without a summary yet is
+watched.
 Invocation validity, task correctness, assistance and infrastructure are separate.
 Compiled application completion is an additional independent gate; report
 incompleteness remains a failure even with valid invocation and a passing task
