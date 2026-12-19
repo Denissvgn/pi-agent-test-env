@@ -89,7 +89,8 @@ pending. See [owner compatibility](skill/references/OWNER-CLEANUP-COMPATIBILITY.
 3. A separate check container tests the resulting files. Reviewer prose remains
    available for your inspection; it is not parsed into approval.
 4. The runner retains traces, check output, the changed workspace and a result
-   outside the subject project. You review the diff before applying it back.
+   outside the subject project. You review the change with `diff` and bring it back
+   with `apply`, which refuses when the project is no longer what the run copied.
 
 CPU, RAM, process and time limits apply to children and image builds. The model
 server has its own separate resource budget. Read the
@@ -261,6 +262,20 @@ specific run from the terminal with:
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" status --run /absolute/path/to/run
 ```
+
+Show the change of the latest run as a diff, check what applying it would do, and
+apply it to your project (here to a project of your own):
+
+```bash
+python3 "$SKILL_DIR/scripts/pi_lab.py" diff --project /absolute/path/project
+python3 "$SKILL_DIR/scripts/pi_lab.py" apply --project /absolute/path/project --check
+python3 "$SKILL_DIR/scripts/pi_lab.py" apply --project /absolute/path/project
+```
+
+`apply` writes into your project, which a run does not do unless you ask for
+`--in-place`. It checks everything before it writes, never overwrites a file that the
+run did not copy, and never runs Git. See
+[Showing and applying a change](skill/references/EVALUATION-CONTRACT.md#showing-and-applying-a-change).
 
 | Run outcome | Meaning |
 |---|---|
