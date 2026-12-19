@@ -1,7 +1,9 @@
 """`run --dry-run`: print what a run would do, and start nothing.
 
 The document is built offline from a command line that run_validation has admitted. It takes no
-lease, creates no directory, starts no process, opens no socket and reads no key or secret value. The
+lease, creates no directory, starts no process, opens no socket and reads no secret store. It prints no
+key, credential or environment value; the only environment values it reads are those that a ${NAME}
+template of the endpoint file names, as a run does, and the document shows such a field as written. The
 Docker arguments of every stage come from the same functions that launch the stages of a real run
 (`docker_args` and the helpers that add the options of a stage kind); only values that exist when a run
 starts are replaced, and the document lists each placeholder. A run that cannot be shown offline is
@@ -175,7 +177,7 @@ def build(lab, args, admitted) -> dict:
         'status': 'DRY_RUN',
         'exit_code': 0,
         'scope': ('An offline preview. Nothing was started, created, read from a secret store or sent: no lease, '
-                  'no results directory, no Docker call, no network request. Values that exist only when a run '
+                  'no results directory, no Docker call, no network request, no key printed. Values that exist only when a run '
                   'starts appear as <placeholders>, listed under placeholders; what a run checks on the host is '
                   'listed under not_checked.'),
         'run': {
@@ -212,7 +214,9 @@ def build(lab, args, admitted) -> dict:
                     'allow_host_network': args.allow_host_network},
         'endpoint': endpoint_view(args, admitted),
         'secrets': {
-            'values': 'names only: no key or credential value is read or printed',
+            'values': ('names only: no key or credential value is printed or sent; the only environment values that '
+                       'are read are those a ${NAME} template of the endpoint file names, as a run reads them, and '
+                       'none is printed'),
             'inference_key_variable': (admitted.endpoint or {}).get('api_key_env'),
             'application_credentials': {task['name']: sorted(task.get('application_secrets', {}))
                                         for task in plan['agents'] if task.get('application_secrets')},
@@ -224,12 +228,23 @@ def build(lab, args, admitted) -> dict:
 
 
 def endpoint_view(args, admitted) -> dict:
-    endpoint = admitted.endpoint
+    endpoint, document = admitted.endpoint, admitted.endpoint_document
     if endpoint is None:
         return {'source': 'saved environment', 'session': 'confirmed for the session when the run starts',
                 'resolved': 'when the run starts; not read now'}
     shown_keys = ('base_url', 'host_base_url', 'model', 'context_window', 'max_tokens', 'input', 'reasoning',
                   'compat', 'sampling', 'transient_retries')
     view = {key: endpoint[key] for key in shown_keys if key in endpoint}
+    # A field with a ${NAME} template is shown as the file writes it: the run replaces the template with the
+    # value of the variable, and no value of the environment is printed.
+    templated = []
+    for key in ('base_url', 'host_base_url', 'model'):
+        written = document.get(key, document.get('base_url') if key == 'host_base_url' else None)
+        if isinstance(written, str) and '${' in written:
+            view[key] = written
+            templated.append(key)
     return {'source': 'file', 'file': str(Path(args.endpoint).expanduser()), **view,
-            'api_key_env': endpoint['api_key_env'], 'api_key': 'not read: taken from that variable or the secret store when the run starts'}
+            **({'templates': {'fields': templated, 'note': 'shown as written: a run replaces each ${NAME} with the '
+                                                           'value of that environment variable'}} if templated else {}),
+            'api_key_env': endpoint['api_key_env'],
+            'api_key': 'not read: taken from that variable or the secret store when the run starts'}

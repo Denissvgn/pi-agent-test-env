@@ -666,6 +666,24 @@ class DryRunTests(Fixture):
                 self.assertIn('PI_LAB_API_KEY', agent['docker_arguments'])
                 self.assertEqual(document['endpoint']['api_key_env'], 'FIXTURE_ENDPOINT_KEY')
 
+    def test_a_template_of_the_endpoint_file_is_shown_as_written(self):
+        # The key variable inside a URL template: the value must not reach the document.
+        template = 'http://example.invalid/${FIXTURE_ENDPOINT_KEY}/v1'
+        self.endpoint.write_text(json.dumps({**ENDPOINT, 'base_url': template, 'model': 'model-${FIXTURE_ENDPOINT_KEY}'}))
+        for fmt in ('text', 'json'):
+            with self.subTest(format=fmt):
+                document, out, err = self.dry(fmt=fmt)
+                for canary in (CANARY, ENDPOINT_CANARY, APPLICATION_CANARY, ENV_CANARY):
+                    self.assertNotIn(canary, out + err)
+                view = document['endpoint']
+                self.assertEqual((view['base_url'], view['host_base_url'], view['model']),
+                                 (template, template, 'model-${FIXTURE_ENDPOINT_KEY}'))
+                self.assertEqual(view['templates']['fields'], ['base_url', 'host_base_url', 'model'])
+
+    def test_a_plain_endpoint_has_no_template_note(self):
+        document, _, _ = self.dry()
+        self.assertNotIn('templates', document['endpoint'])
+
     def test_without_an_endpoint_file_the_saved_environment_is_left_to_the_run(self):
         document, _, _ = self.dry(endpoint=False)
         self.assertEqual(document['endpoint']['source'], 'saved environment')
