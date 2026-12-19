@@ -79,6 +79,29 @@ SKIP_CLASSES = (('symbolic link', 'symbolic links'), ('version-control directory
                 ('unreadable path', 'unreadable paths'), ('changed during copy', 'changed during copy'))
 ACTIVE: set[str] = set()
 EXIT_NEEDS_SECRET = 3
+# The output of the running command. main() sets it from --format and the command name; cli() resets it.
+# In json format a failure is one object on stderr, a document is one object on stdout, and human notes
+# are not printed on stderr at all, so a failing command's stderr parses as a single JSON document.
+OUTPUT = {'format': 'text', 'op': None, 'document': False}
+# The commands whose stdout is always one JSON document, with the document type each prints.
+DOCUMENT_TYPES = {'ensure-image': 'image_receipt', 'doctor': 'doctor_report', 'preflight': 'preflight_report',
+                  'run': 'run_result', 'smoke': 'run_result'}
+
+
+def json_output() -> bool:
+    return OUTPUT['format'] == 'json'
+
+
+def note(text: str) -> None:
+    """Human text for the terminal: stderr, unless the command's output is JSON."""
+    if not json_output():
+        print(text, file=sys.stderr)
+
+
+def emit_document(value: dict, **options) -> None:
+    """Print one JSON document on stdout; the failure path checks that it printed one."""
+    OUTPUT['document'] = True
+    print(json.dumps(value, **{'indent': 2, **options}))
 
 
 def now() -> str:
@@ -595,7 +618,7 @@ def ensure_image(args) -> dict:
                 receipt['release_contract'] = admit_image(receipt, args.pi_version or None)
                 if candidate != args.image:
                     command(['docker', 'image', 'tag', receipt['id'], args.image])
-                receipt.update(action='reused', alias=args.image, host=host,
+                receipt.update(schema=1, document_type='image_receipt', action='reused', alias=args.image, host=host,
                                package_list_sha256=receipt['capabilities'].get('package_list_sha256'))
                 if args.receipt:
                     save(checked_path(Path(args.receipt)), receipt)
@@ -623,7 +646,7 @@ def ensure_image(args) -> dict:
     receipt['release_contract'] = admit_image(receipt, args.pi_version)
     # The receipt names the base the build really used: the pinned or explicit
     # reference, or, for a project's own Dockerfile, its FROM lines as written.
-    receipt.update(action='built', host=host, prior_candidates=attempted,
+    receipt.update(schema=1, document_type='image_receipt', action='built', host=host, prior_candidates=attempted,
                    requested_pi_version=args.pi_version,
                    base_image=base['image'], base_source=base['source'], base_references=base['references'],
                    base_digest=digest_of(base['image']),
@@ -1064,11 +1087,11 @@ def report_copy(copied: dict, report: dict, includes: list[str], summary: dict |
     if summary is not None:
         summary['copy'] = copied
         copied.update(copy_record(report, includes))
-    print(snapshot_line(report), file=sys.stderr)
+    note(snapshot_line(report))
     for index, pattern in enumerate(includes):
         if index not in report['matched']:
-            print(f"--include '{printable(pattern)}': no skipped path matches it; "
-                  'only paths a secret pattern skipped can come back', file=sys.stderr)
+            note(f"--include '{printable(pattern)}': no skipped path matches it; "
+                 'only paths a secret pattern skipped can come back')
     return copied
 
 
@@ -1713,7 +1736,7 @@ def endpoint_secret(endpoint: dict, args) -> str:
         except secret_store.SecretError as exc:
             raise LabError(str(exc), 'missing-secret', remedy('missing-secret', name=name)) from None
         path = secret_store.write_secret(name, value, store)
-        print(f'Stored {name} in {path} (0600, {secret_store.fingerprint(value)}).', file=sys.stderr)
+        note(f'Stored {name} in {path} (0600, {secret_store.fingerprint(value)}).')
         source = 'prompt'
     if not value:
         raise LabError(f'The endpoint key {name} is not set in the environment or the secret store '
@@ -1770,9 +1793,10 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
     try:attempt=outcomes.Attempt(args,initial)
     except (OSError,ValueError,controls.ControlError):
         report=outcomes.fallback(initial,'evidence_destination','evidence_destination_unavailable')
-        print(json.dumps(report),file=sys.stderr)
+        emit_document(report,indent=None)
         return 2
     internal_error = False
+    process_code = None
     args._attempt_root=attempt.root
     args._attempt_identity={k:attempt.record[k] for k in ('run_id','attempt_id')}
     import resources;resources.describe_holder(run_id=attempt.record['run_id'])
@@ -1834,13 +1858,16 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
         held_by=_busy_holder(attempt.record['infrastructure'],exc)
         code = emit_failure(exc, phase=attempt.record['infrastructure']['phase'], held_by=held_by)
         internal_error = code == 70
+        process_code = EXIT_NEEDS_SECRET if code == EXIT_NEEDS_SECRET else None
     try:report=attempt.finalize()
     except (OSError,ValueError,controls.ControlError):
         report=outcomes.fallback(attempt.record,'finalization','evidence_finalization_failed')
-        print(json.dumps(report),file=sys.stderr)
+        emit_document(report,indent=None)
         return 2
-    print(json.dumps(report,indent=2,ensure_ascii=False))
-    return 70 if internal_error else report['exit_code']
+    emit_document(report,ensure_ascii=False)
+    if internal_error:
+        return 70
+    return process_code if process_code is not None else report['exit_code']
 
 
 def _observe_last_process(attempt):
@@ -1940,7 +1967,7 @@ def _execute_suite(args,attempt,smoke=False):
     secret_store_outside(project, args)
     summary['infrastructure']['phase']='plan'
     attempt.persist()
-    print(f'Run evidence: {runroot}',file=sys.stderr)
+    note(f'Run evidence: {runroot}')
     try:
         if smoke:
             workspace = runroot / 'workspace'
@@ -2112,7 +2139,7 @@ def _execute_suite(args,attempt,smoke=False):
             save(runroot / 'changes.json', changed)
             summary['changes'] = change_record(before, after, omitted_before, omitted_after, workspace,
                                                bool(getattr(args, 'in_place', False)), started_ns)
-            print(change_line(summary['changes']), file=sys.stderr)
+            note(change_line(summary['changes']))
         summary['assistance']=controls.assistance(runroot)
         # Terminal status is derived only by the sealed outcome finalizer.
         summary['scope'] = 'Only the supplied plan and checks; not proof of general model or product correctness.'
@@ -2233,7 +2260,8 @@ def preflight_only(args):
                            secret=key, timeout=timeout,redaction_secrets=indexed.redaction if indexed else ())
     finally:
         egress.finish(sys.modules[__name__], args, network)
-    report = {'run_dir': str(runroot), 'host': host, 'image': image, 'endpoint': c, 'network': network,
+    report = {'schema': 1, 'document_type': 'preflight_report', 'run_dir': str(runroot), 'host': host, 'image': image,
+              'endpoint': c, 'network': network,
               'key_source': getattr(args, 'secret_source', ''), 'process': result}
     if result['exit_code']:
         tail = (runroot / 'preflight' / 'stderr.log').read_text(errors='replace')[-2000:] if (runroot / 'preflight' / 'stderr.log').exists() else ''
@@ -2246,7 +2274,7 @@ def preflight_only(args):
         elif 'model id not present' in low:
             report.update(reason='model-not-found', remedy=remedy('model-not-found'))
     save(runroot / 'summary.json', report)
-    print(json.dumps(report, indent=2))
+    emit_document(report)
     return 0 if result['exit_code'] == 0 else 2
 
 
@@ -2302,7 +2330,8 @@ def budget_warnings(heartbeat: dict, threshold: float = 0.8) -> list[str]:
     return out
 
 
-def cmd_status(args):
+def status_view(args) -> tuple[dict, list[str]]:
+    """Read the run once. The text lines and the JSON view are both built from these values."""
     runroot = find_run_dir(args)
     summary_file = runroot / 'summary.json'
     summary = json.loads(summary_file.read_text()) if summary_file.exists() else {}
@@ -2327,6 +2356,21 @@ def cmd_status(args):
         except ValueError:
             heartbeat = {}
 
+    verdict = summary.get('verdict') if isinstance(summary.get('verdict'), dict) and isinstance(summary['verdict'].get('outcome'), str) else None
+    host_info = summary.get('host', {})
+    view = {'schema': 1, 'run_id': summary.get('run_id'), 'run_dir': str(runroot),
+            'status': summary.get('status', 'UNKNOWN'), 'started_at': summary.get('started_at', 'unknown'),
+            'sealed': summary.get('sealed') is True, 'exit_code': summary.get('exit_code'),
+            'verdict': verdict,
+            'blocked': {'reason': summary['reason'], 'remedy': summary.get('remedy', '')} if summary.get('reason') else None,
+            'host': {'native_platform': host_info.get('native_platform', 'unknown'),
+                     'selected_platform': host_info.get('selected_platform', 'unknown')},
+            'image': summary.get('image', {}).get('reference', 'unknown'),
+            'active_stage': {'label': stage_label, 'status': active.get('status', 'running'),
+                             'exit_code': active.get('exit_code', '-')},
+            'labelled_resources': __import__('run_cleanup').labelled_resources(runroot),
+            'parent_budget': None, 'native_tool_budget': None, 'budget_commands': [],
+            'telemetry': None, 'stderr_tail': []}
     out = []
     out.append("=== PI RUN STATUS ===")
     out.append(f"Run Directory: {runroot}")
@@ -2335,7 +2379,6 @@ def cmd_status(args):
     if summary.get('reason'):
         out.append(f"Blocked Reason: {summary['reason']}")
         out.append(f"Remedy: {summary.get('remedy', '')}")
-    host_info = summary.get('host', {})
     out.append(f"Host Architecture: {host_info.get('native_platform', 'unknown')} (Selected: {host_info.get('selected_platform', 'unknown')})")
     out.append(f"Image: {summary.get('image', {}).get('reference', 'unknown')}")
     out.append(f"Active Stage: {stage_label} (Status: {active.get('status', 'running')}, Exit: {active.get('exit_code', '-')})")
@@ -2343,6 +2386,8 @@ def cmd_status(args):
     if desc and (controls.budget_path(runroot,desc)).exists():
         budget=controls.read(controls.budget_path(runroot,desc))
         out.append(f"Parent Budget: revision {budget['revision']} ({budget['phase']}), effective {budget['effective_limits']}")
+        view['parent_budget'] = {'revision': budget['revision'], 'phase': budget['phase'],
+                                 'effective_limits': budget['effective_limits']}
         if 'max_tool_calls' in budget['original_limits']:
             try:
                 import native_budget_controls
@@ -2351,10 +2396,16 @@ def cmd_status(args):
                 counts=native['counts']
                 out.append(f"Native Tool Budget (last parent observation): {native['phase']}; charged {counts['charged']} / {native['limits']['max_tool_calls']}; remaining {native['remaining_admissible_calls']}; blocked {counts['blocked']}; accounting {native['accounting']}")
                 out.append('Native per-tool charged totals: '+json.dumps({name:values['charged'] for name,values in native['per_tool'].items()},sort_keys=True))
+                view['native_tool_budget'] = {'phase': native['phase'], 'charged': counts['charged'],
+                                              'max_tool_calls': native['limits']['max_tool_calls'],
+                                              'remaining': native['remaining_admissible_calls'],
+                                              'blocked': counts['blocked'], 'accounting': native['accounting'],
+                                              'per_tool_charged': {name: values['charged'] for name, values in native['per_tool'].items()}}
             except (KeyError,ValueError,OSError):out.append('Native Tool Budget: accounting unavailable')
         for path in sorted((controls.budget_path(runroot,desc).parent/'budget-updates').glob('*.json'))[-3:]:
             update=controls.read(path)
             out.append(f"Budget command {update['id']}: {update['status']} (host authoritative; worker observation untrusted)")
+            view['budget_commands'].append({'id': update['id'], 'status': update['status']})
     if heartbeat:
         out.append("--- Live Telemetry (reported by the child; untrusted) ---")
         out.append(f"Heartbeat Status: {heartbeat.get('status', 'unknown')}")
@@ -2373,7 +2424,16 @@ def cmd_status(args):
         if heartbeat.get('recent_tools'):
             out.append(f"Recent Tools: {', '.join(str(x)[:100] for x in heartbeat['recent_tools'][:5])}")
         out.append(f"Container Architecture: {heartbeat.get('container_arch', 'unknown')}")
-        out.extend(budget_warnings(heartbeat))
+        warnings = budget_warnings(heartbeat)
+        out.extend(warnings)
+        view['telemetry'] = {'status': heartbeat.get('status', 'unknown'), 'turns': turn, 'max_turns': max_turns,
+                             'tokens': tokens, 'max_total_tokens': max_tokens,
+                             'reported_usage': {name: value.get('reported') for name, value in usage.items()},
+                             'elapsed_seconds': elapsed, 'timeout_seconds': timeout,
+                             'last_tool': heartbeat.get('last_tool') or None,
+                             'recent_tools': [str(x)[:100] for x in heartbeat.get('recent_tools', [])[:5]],
+                             'container_arch': heartbeat.get('container_arch', 'unknown'),
+                             'warnings': warnings}
 
     # Tail the stage's real stderr log (stdout.jsonl holds large JSON events).
     fpath = Path(active.get('logs',runroot/stage_label)) / 'stderr.log'
@@ -2382,9 +2442,32 @@ def cmd_status(args):
         if lines:
             out.append(f"--- Tail of {stage_label}/stderr.log (last 5 lines) ---")
             out.extend(line[:300] for line in lines[-5:])
+            view['stderr_tail'] = [line[:300] for line in lines[-5:]]
     out.append("=====================")
-    print('\n'.join(out))
-    return 0
+    return view, out
+
+
+def print_status(view: dict, lines: list[str], args) -> None:
+    if getattr(args, 'format', 'text') == 'json':
+        print(json.dumps(view, ensure_ascii=False, indent=None if getattr(args, 'watch', False) else 2))
+    else:
+        print('\n'.join(lines))
+
+
+def cmd_status(args):
+    """Print the run's status; with --watch, print it on every poll until the run is sealed.
+
+    The exit code of a watch is the sealed run's exit code, or 2 if the seal does not record one."""
+    watch = getattr(args, 'watch', False)
+    view, lines = status_view(args)
+    print_status(view, lines, args)
+    while watch and not view['sealed']:
+        time.sleep(args.interval)
+        view, lines = status_view(args)
+        print_status(view, lines, args)
+    if not watch:
+        return 0
+    return view['exit_code'] if type(view['exit_code']) is int else 2
 
 
 def audited_command(args,kind,function):
@@ -2745,10 +2828,10 @@ def cmd_doctor(args) -> int:
         if c['check'] in cuts:
             c['detail'] = c['detail'][:cuts[c['check']]]
     blockers = [c for c in checks if c['status'] == 'fail']
-    report = {'status': 'BLOCKED' if blockers else 'READY', 'checks': checks,
+    report = {'schema': 1, 'document_type': 'doctor_report', 'status': 'BLOCKED' if blockers else 'READY', 'checks': checks,
               'scope': 'Prerequisite diagnostics; Pi release admission is observed only with --probe-image',
               'next_steps': [f'[{c["check"]}] {c["remedy"]}' for c in blockers if c.get('remedy')]}
-    print(json.dumps(report, indent=2))
+    emit_document(report)
     if any(c.get('reason') == 'missing-secret' for c in blockers) and len(blockers) == 1:
         return EXIT_NEEDS_SECRET
     return 2 if blockers else 0
@@ -2832,12 +2915,27 @@ def default_lock_file() -> str:
     return explicit
 
 
+# The exit codes every command shares; the epilog of --help lists them.
+EXIT_CODES_HELP = ('Exit codes: 0 pass; 1 fail, assisted or recovered; 2 blocked or wrong usage; 3 missing key; '
+                   '10, 11 and 12 environment states; 70 internal error; 130 interrupted.')
+FORMAT_HELP = 'Print a failure as one JSON object on stderr ({text,json}, default: %(default)s)'
+
+
+def positive_seconds(text: str) -> float:
+    value = float(text)
+    if not value > 0:
+        raise argparse.ArgumentTypeError('must be a positive number of seconds')
+    return value
+
+
 def parser():
-    p = argparse.ArgumentParser(description=__doc__,
+    p = argparse.ArgumentParser(description=__doc__, epilog=EXIT_CODES_HELP,
                                 formatter_class=partial(argparse.HelpFormatter, max_help_position=32))
     p.add_argument('--version', action=_VersionAction, help='Show the skill version and exit')
     sub = p.add_subparsers(dest='op', required=True, metavar='COMMAND')
     lab_env.add_parser(sub)
+    for env_op in sub.choices['env']._subparsers._group_actions[0].choices.values():
+        env_op.add_argument('--format', choices=['text', 'json'], default='text', help=FORMAT_HELP)
 
     doc = sub.add_parser('doctor', help='Check prerequisites and report remedies')
     doc.add_argument('--image', default=DEFAULT_IMAGE, help='Inspect this Docker image (default: %(default)s)')
@@ -2879,6 +2977,7 @@ def parser():
                      help='Set the container group ID (default: host GID, or 1000 if unavailable)')
     doc.add_argument('--inference-env', help='Check this named indexed environment (default: use the endpoint or saved environment)')
     doc.add_argument('--catalog-dir', help='Use this indexed catalog (default: PI_LAB_CATALOG_DIR or per-user catalog)')
+    doc.add_argument('--format', choices=['text', 'json'], default='text', help=FORMAT_HELP)
 
     def add_runtime_parser(name, help_text):
         q = sub.add_parser(name, help=help_text)
@@ -2919,6 +3018,8 @@ def parser():
         if name == 'browser-check':
             q.add_argument('--results-dir', default=default_runs_dir(),
                            help='Write browser evidence here (default: per-user runs directory)')
+        if name in ('ensure-image', 'run', 'smoke', 'preflight'):
+            q.add_argument('--format', choices=['text', 'json'], default='text', help=FORMAT_HELP)
         if name == 'ensure-image':
             q.add_argument('--policy', choices=['auto', 'reuse', 'build'], default='auto',
                            help='Choose reuse or build (default: %(default)s, try reuse before building)')
@@ -3014,6 +3115,12 @@ def parser():
     status_cmd.add_argument('--results-dir', default=default_runs_dir(),
                             help='Look up runs here (default: per-user runs directory)')
     status_cmd.add_argument('--stage', help='Inspect the stage UUID or unique label (default: active stage, if any)')
+    status_cmd.add_argument('--format', choices=['text', 'json'], default='text',
+                            help='Print the status as text or as one JSON object (default: %(default)s)')
+    status_cmd.add_argument('--watch', action='store_true',
+                            help='Print the status on every poll until the run is sealed, then exit with its exit code (default: off, print once)')
+    status_cmd.add_argument('--interval', type=positive_seconds, default=2.0,
+                            help='Seconds between polls with --watch (default: %(default)s)')
 
     validate = sub.add_parser('validate-plan', help='Validate a plan offline')
     validate.add_argument('--plan', required=True, help='Read the plan JSON from this path (required)')
@@ -3137,6 +3244,7 @@ def register_command_modules(sub):
 
 def main(argv=None):
     args = parser().parse_args(argv)
+    OUTPUT.update(format=getattr(args, 'format', 'text'), op=args.op, document=False)
     args._explicit_options={value.split('=',1)[0] for value in (sys.argv[1:] if argv is None else argv) if value.startswith('--')}
     import resources;resources.describe_holder(op=args.op)
     handler = getattr(args, 'handler', None)
@@ -3275,7 +3383,7 @@ def dispatch(args):
     if args.op == 'browser-check':
         return browser_check(args)
     if args.op == 'ensure-image':
-        print(json.dumps(ensure_image(args), indent=2))
+        emit_document(ensure_image(args))
         return 0
     if args.op == 'preflight':
         return preflight_only(args)
@@ -3292,58 +3400,112 @@ def _busy_holder(infrastructure, exc):
     return resources.holder_text(holder) if holder is not None else ''
 
 
+def classify_failure(exc, phase=None) -> dict:
+    """What a command failure is: its status, reason, exit code and raw message and remedy.
+
+    The text view, the JSON view and the stdout document all read this one classification."""
+    diagnostic = admission_diagnostic(exc)
+    if diagnostic is not None and phase is None:
+        return {'kind': 'admission', 'status': 'BLOCKED', 'exit_code': 2, 'diagnostic': diagnostic,
+                'reason': diagnostic['reason'], 'phase': None,
+                'message': diagnostic.get('message', diagnostic['reason']), 'remedy': diagnostic.get('remedy')}
+    fields = outcomes.failure_fields(exc, diagnostic)
+    code = fields['reason']
+    if diagnostic is not None or isinstance(exc, RUNNER_ERRORS):
+        # Runner-owned and input errors are blocked; the caller names the phase only when it knows it.
+        return {'kind': 'blocked', 'status': 'BLOCKED', 'exit_code': EXIT_NEEDS_SECRET if code == 'missing-secret' else 2,
+                'reason': code, 'phase': phase,
+                'message': diagnostic.get('message', code) if diagnostic is not None else str(exc),
+                'remedy': fields.get('remedy') or None,
+                # An exception the runner did not map to a cause keeps its class name on the terminal.
+                'unmapped': code == reasons.INTERNAL_ERROR and not isinstance(exc, (LabError, controls.ControlError))}
+    # An unexpected exception keeps its class name on the terminal; the saved record keeps a code.
+    return {'kind': 'internal', 'status': 'INTERNAL', 'exit_code': 70, 'reason': reasons.INTERNAL_ERROR, 'phase': None,
+            'message': str(exc), 'remedy': reasons.remedy(reasons.INTERNAL_ERROR), 'class': type(exc).__name__}
+
+
 def emit_failure(exc, *, phase=None, held_by=''):
-    """Print a redacted command failure and return its process exit code."""
+    """Print a redacted command failure and return its process exit code.
+
+    Text: the BLOCKED or INTERNAL line and its remedy on stderr. JSON: one object on stderr."""
     redactor = application_credentials.Redactor(secret_store.diagnostic_secrets())
 
     def sanitize(text):
         return failure_text(text, redactor)
 
-    diagnostic = admission_diagnostic(exc)
-    if diagnostic is not None and phase is None:
-        infrastructure = {**diagnostic, 'error_digest': outcomes.error_digest(exc)}
+    failure = classify_failure(exc, phase)
+    if json_output():
+        if failure['kind'] == 'admission':
+            held_by = _busy_holder({**failure['diagnostic'], 'error_digest': outcomes.error_digest(exc)}, exc)
+        message = failure['message'] if failure['kind'] != 'internal' else f"{failure['class']}: {failure['message']}"
+        message = ' '.join(sanitize(message).splitlines())
+        if held_by:
+            message = ' '.join([message, *sanitize(held_by).splitlines()])
+        record = {'status': failure['status'], 'reason': failure['reason'], 'phase': failure['phase'],
+                  'message': message, 'remedy': sanitize(failure['remedy']) if failure['remedy'] else None,
+                  'exit_code': failure['exit_code']}
+        print(json.dumps(redactor.value(record), ensure_ascii=False), file=sys.stderr)
+        return failure['exit_code']
+    if failure['kind'] == 'admission':
+        infrastructure = {**failure['diagnostic'], 'error_digest': outcomes.error_digest(exc)}
         held_by = _busy_holder(infrastructure, exc)
-        failure = {'schema': 1, 'document_type': 'admission_failure', 'status': 'BLOCKED',
-                   'exit_code': 2, 'infrastructure': infrastructure}
-        print(json.dumps(redactor.value(failure)), file=sys.stderr)
-        exit_code = 2
+        document = {'schema': 1, 'document_type': 'admission_failure', 'status': 'BLOCKED',
+                    'exit_code': 2, 'infrastructure': infrastructure}
+        print(json.dumps(redactor.value(document)), file=sys.stderr)
     else:
-        fields = outcomes.failure_fields(exc, diagnostic)
-        code = fields['reason']
-        message = diagnostic.get('message', code) if diagnostic is not None else str(exc)
-        guidance = fields.get('remedy')
-        known = diagnostic is not None or isinstance(exc, RUNNER_ERRORS)
-        if known:
-            location = f' phase={phase}' if phase else ''
-            # An exception the runner did not map to a cause keeps its class name on the terminal.
-            unmapped = f' ({type(exc).__name__})' if code == reasons.INTERNAL_ERROR and not isinstance(exc, (LabError, controls.ControlError)) else ''
-            label = f'BLOCKED [{code}]{location}{unmapped}'
-            exit_code = EXIT_NEEDS_SECRET if code == 'missing-secret' else 2
+        location = f' phase={phase}' if phase and failure['kind'] == 'blocked' else ''
+        if failure['kind'] == 'blocked':
+            unmapped = f' ({type(exc).__name__})' if failure['unmapped'] else ''
+            label = f'BLOCKED [{failure["reason"]}]{location}{unmapped}'
         else:
-            # An unexpected exception keeps its class name on the terminal; the saved record keeps a code.
             label = f'INTERNAL [{type(exc).__name__}]'
-            exit_code = 70
-            guidance = ''
-        print(' '.join(sanitize(f'{label}: {message}').splitlines()), file=sys.stderr)
-        if guidance:
-            print('Remedy: ' + ' '.join(sanitize(guidance).splitlines()), file=sys.stderr)
+        print(' '.join(sanitize(f'{label}: {failure["message"]}').splitlines()), file=sys.stderr)
+        if failure['kind'] == 'blocked' and failure['remedy']:
+            print('Remedy: ' + ' '.join(sanitize(failure['remedy']).splitlines()), file=sys.stderr)
     if held_by:
         print(sanitize(held_by), file=sys.stderr)
     if os.environ.get('PI_LAB_DEBUG') == '1':
         print(sanitize(''.join(traceback.format_exception(exc))), end='', file=sys.stderr)
-    return exit_code
+    return failure['exit_code']
+
+
+def failure_document(op: str, exc) -> dict | None:
+    """The one document a command prints on stdout when it fails before printing its own (None if it prints none)."""
+    kind = DOCUMENT_TYPES.get(op)
+    if kind is None:
+        return None
+    failure = classify_failure(exc)
+    redactor = application_credentials.Redactor(secret_store.diagnostic_secrets())
+    if kind == 'run_result':
+        # The same record as an evidence-free run result: status, reason and exit code of the failure.
+        document = outcomes.fallback(outcomes.initial(), 'command', failure['reason'])
+        document.update(status=failure['status'], exit_code=failure['exit_code'])
+        return redactor.value(document)
+    return redactor.value({'schema': 1, 'document_type': kind, 'status': failure['status'],
+                           'reason': failure['reason'], 'remedy': failure['remedy'] or None,
+                           'exit_code': failure['exit_code']})
 
 
 def cli_failure(exc):
-    return emit_failure(exc)
+    code = emit_failure(exc)
+    if OUTPUT['op'] and not OUTPUT['document']:
+        document = failure_document(OUTPUT['op'], exc)
+        if document is not None:
+            emit_document(document)
+    return code
 
 
 @secret_store.diagnostic_scope()
 def cli(argv=None):
+    OUTPUT.update(format='text', op=None, document=False)
     try:
         return main(argv)
     except KeyboardInterrupt:
-        print('INTERRUPTED', file=sys.stderr)
+        if json_output():
+            print(json.dumps({'status': 'INTERRUPTED', 'reason': None, 'phase': None, 'message': 'Interrupted',
+                              'remedy': None, 'exit_code': 130}), file=sys.stderr)
+        else:
+            print('INTERRUPTED', file=sys.stderr)
         return 130
     except Exception as exc:
         return cli_failure(exc)

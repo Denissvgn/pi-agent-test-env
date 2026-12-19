@@ -206,7 +206,10 @@ class HostLockHolderTests(unittest.TestCase):
         helper, entered = self.run_holder(self.lease)
         result = self.cli(['ensure-image', '--policy', 'reuse', '--image', 'not-launched', '--platform', 'linux/arm64',
                            '--lock-file', str(self.lease)])
-        self.assertEqual((result.returncode, result.stdout), (2, ''))
+        # Stdout is the image receipt document (blocked, with its reason); stderr keeps the admission line.
+        self.assertEqual(result.returncode, 2)
+        document = json.loads(result.stdout)
+        self.assertEqual((document['document_type'], document['status'], document['reason']), ('image_receipt', 'BLOCKED', 'host-admission-busy'))
         lines = result.stderr.splitlines()
         self.assertEqual(len(lines), 2, result.stderr)
         failure = json.loads(lines[0])

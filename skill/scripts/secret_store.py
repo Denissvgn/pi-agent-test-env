@@ -139,6 +139,9 @@ def delete_secret(name: str, store=None) -> bool:
 
 
 def has_terminal() -> bool:
+    """True only when standard input is a terminal: a piped or closed input never waits for a prompt."""
+    if not sys.stdin or not sys.stdin.isatty():
+        return False
     try:
         with open('/dev/tty'):
             return True

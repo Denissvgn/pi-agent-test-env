@@ -381,6 +381,8 @@ separate /pi-state. Child outbox acknowledgements are untrusted observations.
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" status --run /path/to/run
+python3 "$SKILL_DIR/scripts/pi_lab.py" status --run /path/to/run --format json
+python3 "$SKILL_DIR/scripts/pi_lab.py" status --run /path/to/run --watch --interval 5
 python3 "$SKILL_DIR/scripts/pi_lab.py" extend-budget --run /path/to/run \
   --turns +10 --timeout +300 --wait-seconds 2
 python3 "$SKILL_DIR/scripts/pi_lab.py" steer --run /path/to/run --message "Focus on the declared acceptance cases"
@@ -446,7 +448,8 @@ image/Pi/model/configuration, budgets, actual invocations, test counts, assistan
 failed/unscorable cells, remaining findings and artifact links.
 
 Run exit/status: clean autonomous PASS=0; FAIL/ASSISTED/RECOVERED=1;
-BLOCKED/INTERRUPTED=2. doctor/secrets missing key uses 3; run/smoke seal BLOCKED/2.
+BLOCKED/INTERRUPTED=2. A missing key exits 3 from doctor, secrets, preflight, run and
+smoke; run/smoke still seal BLOCKED with exit_code 2 in their record.
 Invocation validity, task correctness, assistance and infrastructure are separate.
 Compiled application completion is an additional independent gate; report
 incompleteness remains a failure even with valid invocation and a passing task

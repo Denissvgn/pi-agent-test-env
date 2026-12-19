@@ -40,6 +40,14 @@ and paste the output between the markers.
   unexpected class prints `INTERNAL [ClassName]: message` with exit code 70, and
   an error that names its own code prints `BLOCKED [code]: message`.
 
+With `--format json` (`run`, `smoke`, `preflight`, `doctor`, `ensure-image`, `env`
+and `status`), a failure is exactly one JSON object on stderr with the fields
+`status`, `reason`, `phase`, `message`, `remedy` and `exit_code`, carrying the code
+and remedy of this table. The stdout of `run`, `smoke`, `preflight`, `doctor` and
+`ensure-image` is always one JSON document, also when the command is blocked, and
+its `document_type` names it (`run_result`, `preflight_report`, `doctor_report`,
+`image_receipt`). `status --watch` ends with the exit code of the sealed run.
+
 <!-- BEGIN GENERATED: reason-codes -->
 | Code | Attribution | Meaning | Remedy |
 |---|---|---|---|
