@@ -19,6 +19,9 @@ import check_package
 
 exporter = check_package.export_skill
 
+# Written out here on purpose: a test that read the constant it checks would pass with the guard switched off.
+PROTECTED = ('.agents', '.codex', 'plans', 'reports', 'development', 'dist', 'tools/release-hardening')
+
 
 @unittest.skipUnless((REPOSITORY / '.git').exists(), 'extracted source has no Git index')
 class ReleaseGuardTests(unittest.TestCase):
@@ -58,7 +61,8 @@ class ReleaseGuardTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_protected_root_the_policy_does_not_cover_fails_the_build(self):
-        for root in build_release.PROTECTED_ROOTS:
+        self.assertEqual(sorted(build_release.PROTECTED_ROOTS), sorted(PROTECTED))
+        for root in PROTECTED:
             with self.subTest(root=root):
                 self.drop_policy_line(f'/{root} export-ignore')
                 leak = f'{root}/note.md'
@@ -69,6 +73,18 @@ class ReleaseGuardTests(unittest.TestCase):
                     build_release.build(self.root / ('out-' + root.replace('/', '-')), self.repo, candidate=True)
                 self.assertIn(leak, str(refusal.exception))
                 self.assertIn('export policy', str(refusal.exception))
+                self.git('reset', '-q', '--hard', 'HEAD~1')
+
+    def test_protected_root_that_is_itself_a_tracked_file_fails_the_build_when_uncovered(self):
+        for root in PROTECTED:
+            with self.subTest(root=root):
+                self.drop_policy_line(f'/{root} export-ignore')
+                (self.repo / root).parent.mkdir(parents=True, exist_ok=True)
+                (self.repo / root).write_text('private\n')
+                self.commit('.gitattributes', root)
+                with self.assertRaises(ValueError) as refusal:
+                    build_release.build(self.root / ('file-' + root.replace('/', '-')), self.repo, candidate=True)
+                self.assertIn(root, str(refusal.exception))
                 self.git('reset', '-q', '--hard', 'HEAD~1')
 
     def test_tracked_file_under_a_covered_protected_root_stays_out_of_the_archive(self):
