@@ -190,7 +190,9 @@ merge.
 
 - One task, one branch, one pull request against `main`. A pull request changes
   only what its task names. A defect found outside that scope becomes a task of
-  its own, not an addition to the pull request.
+  its own, not an addition to the pull request. Related tasks may share one
+  branch and one pull request as a batch when each task keeps its own commit
+  range and its own review of record and the pull request text lists each range.
 - New commands are added as modules, not by editing the parser in
   `skill/scripts/pi_lab.py`.
 - A pull request adds one changelog fragment and never edits

@@ -7,7 +7,10 @@ an authenticated `gh` CLI; it is not a Pi child tool or model integration.
 
 Mergeability and green checks do not establish that review has finished. In this
 repository one task has one branch and one pull request against `main`, and the
-pull request changes only what its task names. In another repository apply the
+pull request changes only what its task names. Related tasks may share one
+branch and one pull request as a batch when each task keeps its own commit range
+and its own review of record and the pull request text lists each range. In
+another repository apply the
 review policy that repository sets.
 
 The review of record is an independent reviewer's acceptance of the change
