@@ -6,6 +6,7 @@ See SKILL.md and references/SECURITY.md before use.
 """
 from __future__ import annotations
 import argparse
+import collections
 import copy
 import datetime as dt
 import errno
@@ -63,7 +64,18 @@ DEFAULT_VERSION = ''  # Builds require an explicitly selected, verified Pi versi
 TOOLS = {'read', 'write', 'edit', 'bash', 'grep', 'find', 'ls'}
 EXCLUDES = {'.git', '.pi', '.agents', '.pi-runtime', '.pi-lab', 'node_modules',
             '.venv', 'venv', '__pycache__', '.DS_Store', '.npmrc', '.netrc', '.ssh', '.aws', '.kube'}
-SECRET_PATTERNS = ['.env', '.env.*', '*.pem', '*.key', 'id_rsa*', 'id_ed25519*']
+SECRET_PATTERNS = ['.env', '.env.*', '*.pem', '*.key', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*', 'id_dsa*']
+# A snapshot never takes these back, whatever --include says. Names are compared in lower case:
+# a case-insensitive file system lists ID_RSA and .ENV under the name that was created.
+NEVER_INCLUDED = ('*.pem', '*.key', 'id_*')
+VERSION_CONTROL = frozenset({'.git'})
+_BUILT_IN_EXCLUDES = frozenset(name.casefold() for name in EXCLUDES)
+_SECRET_FOLDED = tuple(pattern.casefold() for pattern in SECRET_PATTERNS)
+# The reasons a snapshot leaves a path out, in the order the one-line summary names them.
+SKIP_CLASSES = (('symbolic link', 'symbolic links'), ('version-control directory', 'version-control directories'),
+                ('secret pattern', 'secret patterns'), ('excluded name', 'excluded names'),
+                ('--exclude pattern', '--exclude patterns'), ('special file', 'special files'),
+                ('unreadable path', 'unreadable paths'), ('changed during copy', 'changed during copy'))
 ACTIVE: set[str] = set()
 EXIT_NEEDS_SECRET = 3
 
@@ -950,8 +962,67 @@ def budget_overrides(args, plan=None) -> dict:
     return values
 
 
+def skip_class(name: str, additional: list[str]) -> str | None:
+    """The reason a snapshot leaves out a path with this name, or None.
+
+    Built-in names and secret patterns are compared without regard to case. A user
+    pattern keeps its own case, as `--exclude` always did."""
+    folded = name.casefold()
+    if folded in _BUILT_IN_EXCLUDES:
+        return 'version-control directory' if folded in VERSION_CONTROL else 'excluded name'
+    if any(fnmatch.fnmatch(name, pattern) for pattern in additional):
+        return '--exclude pattern'
+    if any(fnmatch.fnmatchcase(folded, pattern) for pattern in _SECRET_FOLDED):
+        return 'secret pattern'
+    return None
+
+
 def is_excluded(name: str, additional: list[str]) -> bool:
-    return name in EXCLUDES or any(fnmatch.fnmatch(name, p) for p in SECRET_PATTERNS + additional)
+    return skip_class(name, additional) is not None
+
+
+def never_included(name: str) -> bool:
+    folded = name.casefold()
+    return any(fnmatch.fnmatchcase(folded, pattern) for pattern in NEVER_INCLUDED)
+
+
+def include_matches(pattern: str, name: str, relative: str) -> bool:
+    """Whether an `--include` pattern names this path: by file name, or by project-relative path
+    when it holds a slash. Case does not matter."""
+    return fnmatch.fnmatchcase((relative if '/' in pattern else name).casefold(), pattern.casefold())
+
+
+def snapshot_line(report: dict) -> str:
+    """The one stderr line after a project copy: counts only, never a project path."""
+    classes = report['classes']
+    parts = [f'{classes[single]} {single if classes[single] == 1 else plural}'
+             for single, plural in SKIP_CLASSES if classes.get(single)]
+    skipped = sum(classes.values())
+    line = f'Snapshot: skipped {skipped} path{"" if skipped == 1 else "s"}'
+    if parts:
+        line += ' (' + ', '.join(parts) + ')'
+    if report['links_copied']:
+        line += f'; copied {report["links_copied"]} relative link{"" if report["links_copied"] == 1 else "s"}'
+    if report['included']:
+        line += f'; --include restored {len(report["included"])}'
+    if report['refused']:
+        line += f'; --include never restores {len(report["refused"])} ({", ".join(NEVER_INCLUDED)})'
+    return line + '; see copy.skipped in summary.json'
+
+
+def printable(text: str) -> str:
+    """Text for one terminal line: control characters and line breaks are written out."""
+    return ''.join(ch if ch.isprintable() else f'\\x{ord(ch):02x}' if ord(ch) < 256 else f'\\u{ord(ch):04x}' for ch in text)
+
+
+def copy_record(report: dict, patterns: list[str]) -> dict:
+    """What a project copy adds to its record: the links, the includes and the skip classes."""
+    unmatched = [patterns[i] for i in range(len(patterns)) if i not in report['matched']]
+    return {'links_copied': report['links_copied'],
+            'skipped_by_class': {single: report['classes'][single] for single, _ in SKIP_CLASSES if report['classes'].get(single)},
+            'includes': list(patterns), 'included': report['included'][:1000], 'included_total': len(report['included']),
+            'include_refused': report['refused'][:1000], 'include_refused_total': len(report['refused']),
+            'include_unmatched': unmatched}
 
 
 def check_in_place_tree(project: Path) -> None:
@@ -996,50 +1067,172 @@ def check_in_place_tree(project: Path) -> None:
     inspect(None, project, Path('.'))
 
 
-def snapshot(src: Path, dst: Path, additional: list[str], limit_mb: int, score_copy=False) -> dict:
+def _link_destination(tree: Path, parents: list[str], target: str, listings: dict) -> bool:
+    """Whether a link written at `parents` with this text would resolve to a regular file of the copy.
+
+    The test runs on the copy, never on the source, so it cannot be raced by a change to the
+    project. Every step must be a real name of the copy with exactly this spelling: a link on the
+    way (through another link, or through a directory link), a directory as the final step, a name
+    that is missing or differs in case, a step above the project, an absolute path and an empty
+    step all refuse. Links to links, loops and dangling links fail the same way."""
+    if not target or '\0' in target or os.path.isabs(target):
+        return False
+    here = list(parents)
+    steps = target.split('/')
+    if steps[-1] in ('', '.', '..'):
+        return False  # Ends at a directory, or asks for one.
+    for index, step in enumerate(steps):
+        if step == '.':
+            continue
+        if step == '':
+            return False
+        if step == '..':
+            if not here:
+                return False
+            here.pop()
+            continue
+        folder = tree.joinpath(*here)
+        try:
+            if folder not in listings:
+                listings[folder] = frozenset(os.listdir(folder))
+            if step not in listings[folder]:
+                return False
+            info = os.lstat(folder / step)
+        except OSError:
+            return False
+        last = index == len(steps) - 1
+        if not (stat.S_ISREG(info.st_mode) if last else stat.S_ISDIR(info.st_mode)):
+            return False
+        here.append(step)
+    return bool(here)
+
+
+def snapshot(src: Path, dst: Path, additional: list[str], limit_mb: int, score_copy=False,
+             include: list[str] | None = None, links: bool = True, report: dict | None = None) -> dict:
+    """Copy the project into `dst` without secrets, version control or links that leave the tree.
+
+    A relative link is copied as a link when, in the copy, it resolves to a regular file of the copy
+    (see `_link_destination`); any other link is skipped and counted. `include` patterns take back
+    paths that a secret pattern matched, except `NEVER_INCLUDED`; a pattern never reaches a
+    version-control directory, a built-in name, a `--exclude` match or anything outside `src`.
+    `links=False` copies no link. `report`, when given, receives the counts by class, the links
+    copied and the includes used."""
     total = 0
     skipped = []
-    dst.mkdir()
-    def walk(folder: Path, target: Path):
+    report = report if report is not None else {}
+    report.update(classes=collections.Counter(), links_copied=0, included=[], refused=[], matched=set())
+    classes = report['classes']
+    patterns = [os.path.normpath(value) if value else '' for value in (include or [])]
+    pending = []  # (path in the project, path relative to it): links wait until their targets are copied
+    listings: dict = {}
+    limit = limit_mb * 1024 * 1024
+
+    def skip(rel, kind, mark=''):
+        skipped.append(rel + mark)
+        classes[kind] += 1
+
+    def add(size, rel):
         nonlocal total
+        total += size
+        if total > limit:
+            raise LabError(f'Project copy exceeds {limit_mb} MiB; add --exclude or stage a smaller checkout', 'project-too-large')
+
+    def unchanged(before, after):
+        return all(getattr(before, key) == getattr(after, key)
+                   for key in ('st_dev', 'st_ino', 'st_mode', 'st_size', 'st_mtime_ns'))
+
+    dst.mkdir()
+    def walk(folder: Path, target: Path, identity):
         try:
             children = sorted(folder.iterdir())
+            listed = os.stat(folder)
         except OSError:
             if not score_copy:
                 raise
             # A directory the agent made unreadable cannot stop its checks from running.
-            skipped.append(folder.relative_to(src).as_posix() + ' [unreadable]')
+            skip(folder.relative_to(src).as_posix(), 'unreadable path', ' [unreadable]')
+            return
+        if (listed.st_dev, listed.st_ino) != identity:
+            # Replaced while it was listed: the names may belong to another directory.
+            skip(folder.relative_to(src).as_posix(), 'changed during copy', ' [changed during copy]')
+            target.rmdir()
             return
         for child in children:
             rel = child.relative_to(src).as_posix()
-            excluded=is_excluded(child.name,additional)
-            if score_copy and child.name in {'node_modules','.venv','venv','__pycache__'}:excluded=False
-            if excluded:
-                skipped.append(rel)
+            try:
+                info = os.lstat(child)
+            except OSError:
+                skip(rel, 'changed during copy', ' [changed during copy]')
                 continue
-            if child.is_symlink():
+            kind = skip_class(child.name, additional)
+            if score_copy and child.name in {'node_modules', '.venv', 'venv', '__pycache__'}:
+                kind = None
+            if kind == 'secret pattern' and patterns:
+                hits = [i for i, pattern in enumerate(patterns) if pattern not in ('', '.') and include_matches(pattern, child.name, rel)]
+                report['matched'].update(hits)
+                if hits and never_included(child.name):
+                    report['refused'].append(rel)
+                elif hits:
+                    report['included'].append(rel)
+                    kind = None
+            if kind:
+                skip(rel, kind)
+                continue
+            if stat.S_ISLNK(info.st_mode):
                 if score_copy:
-                    (target/child.name).symlink_to(os.readlink(child));continue
-                # Copy no symlinks by default: absolute host links, traversal and platform caches are not portable.
-                skipped.append(rel + ' [symlink]')
-                continue
-            mode = child.stat().st_mode
-            if stat.S_ISDIR(mode):
+                    try:
+                        (target / child.name).symlink_to(os.readlink(child))
+                    except OSError:
+                        skip(rel, 'changed during copy', ' [changed during copy]')
+                    continue
+                # Absolute host links, traversal and platform caches are not portable: only a relative
+                # link that lands on a regular file of the copy is made, after all files are copied.
+                if links:
+                    pending.append((child, rel))
+                else:
+                    skip(rel, 'symbolic link', ' [symlink]')
+            elif stat.S_ISDIR(info.st_mode):
                 (target / child.name).mkdir()
-                walk(child, target / child.name)
-            elif stat.S_ISREG(mode):
-                total += child.stat().st_size
-                if total > limit_mb * 1024 * 1024:
-                    raise LabError(f'Project copy exceeds {limit_mb} MiB; add --exclude or stage a smaller checkout', 'project-too-large')
+                walk(child, target / child.name, (info.st_dev, info.st_ino))
+            elif stat.S_ISREG(info.st_mode):
+                add(info.st_size, rel)
                 try:
                     shutil.copy2(child, target / child.name)  # New inode, not a hard link.
                 except PermissionError:
                     if not score_copy:
                         raise
-                    skipped.append(rel + ' [unreadable]')
+                    skip(rel, 'unreadable path', ' [unreadable]')
+                    continue
+                try:
+                    settled = unchanged(info, os.lstat(child))
+                except OSError:
+                    settled = False
+                if not settled:
+                    # The file was replaced or rewritten while it was copied; what came across may be
+                    # another file, or a link's target. Take it back.
+                    (target / child.name).unlink(missing_ok=True)
+                    skip(rel, 'changed during copy', ' [changed during copy]')
             else:
-                skipped.append(rel + ' [special file]')
-    walk(src, dst)
+                skip(rel, 'special file', ' [special file]')
+    root = os.stat(src)
+    walk(src, dst, (root.st_dev, root.st_ino))
+    for child, rel in pending:
+        try:
+            text = os.readlink(child)
+        except OSError:
+            skip(rel, 'changed during copy', ' [changed during copy]')
+            continue
+        parents = rel.split('/')[:-1]
+        if not _link_destination(dst, parents, text, listings):
+            skip(rel, 'symbolic link', ' [symlink]')
+            continue
+        add(len(os.fsencode(text)), rel)
+        try:
+            os.symlink(text, dst.joinpath(*rel.split('/')))
+        except OSError:
+            skip(rel, 'symbolic link', ' [symlink]')
+            continue
+        report['links_copied'] += 1
     return {'copied_bytes': total, 'skipped': skipped}
 
 
@@ -1627,7 +1820,18 @@ def _execute_suite(args,attempt,smoke=False):
                 summary['workspace_mode'] = 'IN_PLACE_ORIGINAL_FILES'
             else:
                 workspace = runroot / 'workspace'
-                summary['copy'] = snapshot(project, workspace, args.exclude, args.max_project_mb)
+                includes = list(getattr(args, 'include', None) or [])
+                report = {}
+                # A credential-bearing or indexed snapshot is inspected for secret values, and that scan
+                # accepts no link: those runs keep skipping links.
+                summary['copy'] = snapshot(project, workspace, args.exclude, args.max_project_mb, include=includes,
+                                           links=not (stage_credentials or indexed), report=report)
+                summary['copy'].update(copy_record(report, includes))
+                print(snapshot_line(report), file=sys.stderr)
+                for index in range(len(includes)):
+                    if index not in report['matched']:
+                        print(f"--include '{printable(includes[index])}': no skipped path matches it; "
+                              'only paths a secret pattern skipped can come back', file=sys.stderr)
                 summary['workspace_mode'] = 'isolated-copy'
         plan=agent_profiles.apply(plan,profile)
         if stage_credentials or indexed:
@@ -1792,7 +1996,7 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
     summary['protected_inputs']['status']='unchanged' if current==expected else 'changed'
     save(runroot/'protected-after.json',current)
     frozen=runroot/'score-workspace'
-    try:snapshot(workspace,frozen,[],args.max_project_mb,score_copy=True)
+    try:snapshot(workspace,frozen,[],args.max_project_mb,score_copy=True,include=getattr(args,'include',None))
     except (OSError,LabError):
         summary['scoring'].update(status='skipped',reason='workspace_snapshot_failed',results=skipped('workspace_snapshot_failed'));return
     summary['scoring']={'status':'running','reason':None,'results':[]}
@@ -1801,7 +2005,7 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
         label=f'check-{index+1}-{check["name"]}'
         # Every verifier sees the same stopped artifact snapshot in its own copy.
         copy_root=runroot/('score-subject-'+str(index))
-        snapshot(frozen,copy_root,[],args.max_project_mb,score_copy=True)
+        snapshot(frozen,copy_root,[],args.max_project_mb,score_copy=True,include=getattr(args,'include',None))
         protected_before=protected_hashes(copy_root,plan['protected_paths'])
         subject=copy_root/check.get('cwd','.')
         if not subject.resolve().is_relative_to(copy_root.resolve()) or not subject.resolve().is_dir():
@@ -2628,6 +2832,13 @@ def parser():
             q.add_argument('--exclude', action='append', default=[],
                            help='Exclude an additional name glob from the project snapshot. Repeatable (default: built-in exclusions only).'
                            if name == 'run' else 'Accept an extra project exclusion glob (default: none). Smoke takes no project snapshot.')
+            q.add_argument('--include', action='append', default=[], metavar='PATTERN',
+                           help='Copy paths into the project snapshot that a secret pattern (.env, .env.*, *.pem, *.key, '
+                                'id_rsa*, id_ed25519*) would skip, for example .env.example. Matches a file name, or a '
+                                'project-relative path when it holds a slash; case is ignored. Never restores *.pem, *.key or '
+                                'id_*, a version-control directory, a built-in exclusion or a --exclude match. Repeatable '
+                                '(default: none; snapshots only).'
+                           if name == 'run' else 'Accept a project include pattern (default: none). Smoke takes no project snapshot.')
             q.add_argument('--max-project-mb', type=int, default=2048,
                            help='Limit workspace snapshots to this many MiB (default: %(default)s)')
             q.add_argument('--allow-setup-network', action='store_true',

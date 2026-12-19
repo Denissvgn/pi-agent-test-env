@@ -49,7 +49,14 @@ network activity, not inference or all external routing. No automatic destinatio
 allowlist exists outside the `endpoint-only` network mode described below. Child
 outbox telemetry/acks remain untrusted observations.
 
-A default run mounts a copied project, not the original. Review snapshot omissions.
+A default run mounts a copied project, not the original. Review snapshot omissions:
+the run prints one stderr line with the number of skipped paths by class and records
+them under `copy` in `summary.json`. The snapshot copies a relative link only when it
+resolves, in the copy, to a regular file of the copy; it never copies a link that
+leaves the project, passes through another link or a directory link, or points at a
+skipped file. `--include` can restore a path that a secret pattern skipped, such as
+`.env.example`, but never `*.pem`, `*.key` or `id_*`, a version-control directory
+or a path outside the project, and the record lists every include.
 An explicitly selected in-place run checks the complete mounted tree before any
 writable project stage. Metadata inspection rejects symlinks (including dangling
 links), multiply linked regular files, and inspection/enumeration failures, even

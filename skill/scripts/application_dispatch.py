@@ -186,7 +186,8 @@ def execute(args,attempt,lab):
     admission=args._application_authority;remote=getattr(args,'_parallel_session',None)
     if admission is not None:admission.revalidate()
     workspace=runroot/'workspace';summary['workspace']=str(workspace)
-    lab.snapshot(project,workspace,args.exclude,args.max_project_mb)
+    # Credential inspection of this snapshot accepts no link, so none is copied.
+    lab.snapshot(project,workspace,args.exclude,args.max_project_mb,include=getattr(args,'include',None),links=False)
     try:
         if admission is not None:admission.ensure_snapshot_clean()
         _reserved_outputs(workspace,plan)

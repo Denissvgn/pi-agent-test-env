@@ -336,7 +336,7 @@ def prepare(path,destination,lab,endpoint_path=None,session=None,catalog=None,*,
             scratch=Path(temporary).resolve()
             for case in definition['cases']:
                 project=Path(case['project']);before=lab.tree_hashes(project);target=scratch/('source-'+case['name'])
-                copied=lab.snapshot(project,target,[],64)
+                copied=lab.snapshot(project,target,[],64,links=False)
                 if before!=lab.tree_hashes(project) or before!=lab.tree_hashes(target):raise ApplicationExperimentError()
                 if not credentials.workspace_inspected_clean(target,credentials.Redactor(private['redaction_values'])):raise ApplicationExperimentError()
                 entries=_read_tree(target)

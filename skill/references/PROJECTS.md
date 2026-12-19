@@ -191,10 +191,28 @@ agent's entire workspace automatically.
 ## Snapshots, Git, and secrets
 
 By default the original project is not mounted. The snapshot skips `.git`, `.pi`,
-`.agents`, `.pi-runtime`, `.pi-lab`, dependency caches, venvs, typical key files,
-symlinks, and special files. It materializes regular files as new inodes, not hard
-links. These are convenience exclusions, not a complete secret scanner. Audit
-fixtures and use a disposable source tree for untrusted projects.
+`.agents`, `.pi-runtime`, `.pi-lab`, dependency caches, venvs, typical key files
+(`.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`,
+`id_dsa*`, compared without regard to case) and special files. It materializes
+regular files as new inodes, not hard links. A relative symbolic link is copied as
+a link when, in the copy, it resolves to a regular file of the copy: a link that
+leaves the project, passes through another link or a directory link, points to a
+directory, to a skipped file, or nowhere, and every absolute link, is skipped. A
+credential-bearing or indexed run copies no link. After the copy one line on
+stderr counts the skipped paths by class (symbolic link, version-control
+directory, secret pattern, excluded name, `--exclude` pattern, special file,
+unreadable path, changed during copy); the paths are in `copy.skipped` of
+`summary.json`, and the copy exceeding `--max-project-mb` still stops the run.
+`--include PATTERN` (repeatable; a file name, or a project-relative path when it
+holds a slash; case ignored) takes back a path that a secret pattern skipped, such
+as `.env.example`. It never takes back `*.pem`, `*.key` or `id_*`, a
+version-control directory, a built-in exclusion, a `--exclude` match or anything
+outside the project; a pattern that restores nothing is named on stderr. The
+patterns and the paths they restored or were refused are in `copy.includes`,
+`copy.included` and `copy.include_refused`; a scored check sees the same files.
+`--include` affects snapshots only. These are convenience exclusions, not a complete
+secret scanner. Audit fixtures and use a disposable source tree for untrusted
+projects.
 
 No `.git` means Git-history/version-derived builds need preparation. Supply a
 version artifact, or use a separate disposable standalone checkout with an

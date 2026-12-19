@@ -1,0 +1,2 @@
+kind: added
+`run --include PATTERN` (repeatable) restores a path that a built-in secret pattern skipped, such as `.env.example`. A pattern names a file, or a project-relative path when it holds a slash, and ignores case. It never restores `*.pem`, `*.key` or `id_*`, a version-control directory, a built-in exclusion, a `--exclude` match or anything outside the project, and a pattern that matched no skipped path is named on stderr. The patterns, the restored paths and the refused ones are saved in `copy` of `summary.json`; checks run on a copy that keeps the restored files.
