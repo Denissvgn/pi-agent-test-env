@@ -89,8 +89,9 @@ class EveryClassTests(unittest.TestCase):
         classes = {name: kind for (_, name), kind in runner_classes().items()}
         expected = {
             'ScorerError': 'invalid-plan', 'ProfileError': 'unsupported-agent-profile', 'ContractError': 'invalid-plan',
-            'NativeBudgetControlError': 'invalid-plan', 'PreparationError': 'invalid-plan', 'VariantError': 'invalid-plan',
-            'ApplicationExecutionError': 'accounting-unavailable', 'ExperimentError': 'invalid-plan',
+            'NativeBudgetControlError': 'invalid-plan', 'PreparationError': 'invalid-plan', 'VariantError': 'invalid-experiment',
+            'ApplicationExecutionError': 'accounting-unavailable', 'ExperimentError': 'invalid-experiment',
+            'ApplicationExperimentError': 'invalid-experiment',
             'ExperimentBusy': 'experiment-busy', 'ExperimentStateError': 'experiment-state-unsafe',
             'BuildError': 'image-build-failed', 'BrowserPolicySelectionError': 'browser-policy-invalid',
             'BrowserPolicyFileError': 'runtime-modified', 'DeclaredOutputError': 'invalid-plan',

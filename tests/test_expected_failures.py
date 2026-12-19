@@ -178,7 +178,7 @@ class ClassCauses(unittest.TestCase):
             self.assertEqual(self.recorded(tool_budgets.BudgetError(reason)), ('internal-error', 'infrastructure'), reason)
 
     def test_an_experiment_error_names_its_cause_at_the_raise_site(self):
-        self.assertEqual(self.recorded(experiments.ExperimentError('Invalid runtime profile')), ('invalid-plan', 'configuration'))
+        self.assertEqual(self.recorded(experiments.ExperimentError('Invalid runtime profile')), ('invalid-experiment', 'configuration'))
         self.assertEqual(self.recorded(experiments.ExperimentBusy('Another controller owns this experiment')),
                          ('experiment-busy', 'infrastructure'))
         self.assertEqual(self.recorded(experiments.ExperimentStateError('Sealed attempt result changed')),

@@ -210,8 +210,8 @@ version-control directory, a built-in exclusion, a `--exclude` match or anything
 outside the project, also not below a directory it restored; a pattern that restores nothing
 is named on stderr. `run --compiled-plan`, `experiment-prepare` and the plain run print the same line
 and `run` records the same `copy` section. A path of the project that cannot be read (for example a
-directory without search permission) stops the run with `project-unreadable`; fix the permission or
-add `--exclude`. A protected path that is a link, or a directory holding links, also protects the files
+directory without search permission) stops the run with `project-unreadable`; fix the permission.
+`--exclude` helps only for a directory, because the hashes of the project cover excluded files too. A protected path that is a link, or a directory holding links, also protects the files
 the links name: the runner adds them before any agent starts and lists them in
 `protected_inputs.link_targets`. The
 patterns and the paths they restored or were refused are in `copy.includes`,

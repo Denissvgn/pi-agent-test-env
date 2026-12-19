@@ -247,6 +247,8 @@ wrong, at the place that raises it: a file the caller names that cannot be read
 (a plan, a prompt file, a scorer asset, an agent profile) is that input's code, a
 browser policy the profile cannot use is `browser-policy-invalid`, a failed image
 build is `image-build-failed`, and a malformed `/models` answer is `endpoint-error`.
+Docker that cannot hold the resource limits is `docker-resources-unusable`, and an
+experiment definition that is not valid is `invalid-experiment`.
 Ownership or budget accounting that is unavailable is `accounting-unavailable`,
 another controller that holds an experiment is `experiment-busy`, and a sealed result
 or cleanup state that cannot be trusted is `experiment-state-unsafe`; all three are

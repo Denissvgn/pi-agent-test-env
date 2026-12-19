@@ -3,7 +3,9 @@
 tests/raise_site_table.py was read site by site: for each it says what went wrong, whose fault that is
 (the caller's input, the host, or the runner itself) and so which code and attribution it carries. A
 swapped code, a swapped attribution in reasons.py, and a site that is added, moved or reworded all fail
-here until the table is read again."""
+here until the table is read again. A message that says nothing of its own, such as str(exc), is told apart
+by the call whose failure it passes on, so no two codes share one entry. An error class that stands for a code
+counts as a raise site too: raising its parent, or a plain ValueError, in its place fails here."""
 import ast
 from pathlib import Path
 import sys
@@ -14,11 +16,29 @@ from tests.raise_site_table import FILES, SITES
 ROOT = Path(__file__).resolve().parents[1] / 'skill'
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'runtime'))
+import outcomes  # noqa: E402
 import reasons  # noqa: E402
 
-CONSTRUCTORS = ('LabError', 'ControlError', '_blocker')
+CONSTRUCTORS = ('LabError', 'ControlError', '_blocker', 'read_input')
+# Classes that carry no code themselves: outcomes.CAUSES gives each its code.
+CLASS_CODES = {name: code for name, code in outcomes.CAUSES.items() if isinstance(code, str)}
 COMPUTED = '<computed>'
 NO_CODE = 'internal-error'  # A ControlError built without a code takes the default of its class.
+
+
+def context(node, parents):
+    """Which failure a raise in an except clause passes on: the first call of the try body, and the innermost if."""
+    call = when = ''
+    while node in parents:
+        child, node = node, parents[node]
+        if isinstance(node, ast.If) and child in node.body and not when and not call:
+            when = ' if ' + ast.unparse(node.test)
+        if isinstance(node, ast.ExceptHandler):
+            calls = [n for statement in parents[node].body for n in ast.walk(statement) if isinstance(n, ast.Call)]
+            return f' <- {ast.unparse(calls[0].func)}{when}' if calls else when
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            break
+    return ''
 
 
 def found_sites():
@@ -31,7 +51,7 @@ def found_sites():
             if not isinstance(node, ast.Call):
                 continue
             kind = getattr(node.func, 'id', None) or getattr(node.func, 'attr', None)
-            if kind not in CONSTRUCTORS:
+            if kind not in CONSTRUCTORS and kind not in CLASS_CODES:
                 continue
             args = list(node.args)
             if kind == '_blocker':
@@ -39,6 +59,10 @@ def found_sites():
             else:
                 message = args[0] if args else None
                 code = args[1] if len(args) > 1 else next((k.value for k in node.keywords if k.arg == 'reason'), None)
+            if kind == 'read_input':
+                message, code = args[0], args[1]
+            elif kind in CLASS_CODES:
+                code = ast.Constant(CLASS_CODES[kind])
             scope, function = node, '-'
             while scope in parents:
                 scope = parents[scope]
@@ -46,7 +70,10 @@ def found_sites():
                     function = scope.name
                     break
             value = NO_CODE if code is None else code.value if isinstance(code, ast.Constant) else COMPUTED
-            found.setdefault((name, function, ast.unparse(message)[:70] if message is not None else ''), []).append(value)
+            text = ast.unparse(message)[:70] if message is not None else ''
+            if message is not None and not any(isinstance(n, ast.Constant) and isinstance(n.value, str) for n in ast.walk(message)):
+                text += context(node, parents)
+            found.setdefault((name, function, text), []).append(value)
     return {key: tuple(sorted(codes)) for key, codes in found.items()}
 
 
@@ -55,6 +82,10 @@ class RaiseSiteTableTests(unittest.TestCase):
         found = found_sites()
         self.assertEqual(sorted(set(found) - set(SITES)), [], 'a blocker that the table has not read')
         self.assertEqual(sorted(set(SITES) - set(found)), [], 'a table entry without its blocker')
+
+    def test_no_two_codes_share_an_entry(self):
+        # Swapping them would go unnoticed; give the sites messages of their own, or tell them apart in context().
+        self.assertEqual({key: codes for key, codes in found_sites().items() if len(set(codes)) > 1}, {})
 
     def test_every_site_raises_the_code_the_table_pins(self):
         for key, codes in sorted(found_sites().items()):

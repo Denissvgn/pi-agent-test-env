@@ -206,9 +206,9 @@ def prepare(path,destination,lab,endpoint_path=None,session=None,catalog=None,*,
         for case in definition['cases']:
             name=case['name'];source=Path(case['project']);frozen=inputs/'sources'/name
             frozen.parent.mkdir(parents=True,exist_ok=True)
-            before=lab.tree_hashes(source)
+            before=lab.project_hashes(source)
             report={};copied=lab.snapshot(source,frozen,[],256,report=report);lab.report_copy(copied,report,[])
-            if before!=lab.tree_hashes(source):raise ExperimentError('Source changed during freezing')
+            if before!=lab.project_hashes(source):raise ExperimentError('Source changed during freezing')
             source_receipts[name]={'source_sha256':provenance.digest(before),'snapshot_sha256':provenance.digest(lab.tree_hashes(frozen)),'copy':copied}
             for variant in definition['variants']:
                 plan=agent_profiles.apply(case['plan'],variant['agent_profile'])

@@ -44,6 +44,10 @@ class AdmissionError(ValueError):
         return admission_diagnostic(self).get('remedy', '')
 
 
+class DockerResourcesError(ValueError):
+    """Docker cannot hold the resource limits of the run; pi_lab.require_host gives it its reason code."""
+
+
 def admission_diagnostic(exc):
     """Do not classify arbitrary exception text, hashes or reason/remedy attributes."""
     import indexed_contract
@@ -343,15 +347,15 @@ def configure(args, docker_info):
     cpus = docker_info.get('NCPU')
     memory = docker_info.get('MemTotal')
     if type(cpus) is not int or cpus < 1 or type(memory) is not int or memory <= 0:
-        raise ValueError('Docker did not report NCPU/MemTotal; cannot establish the resource budget')
+        raise DockerResourcesError('Docker did not report NCPU/MemTotal; cannot establish the resource budget')
     warnings = '\n'.join(docker_info.get('Warnings') or []).lower()
     if any(text in warnings for text in ('no memory limit support', 'no cpu cfs quota support', 'no swap limit support')):
-        raise ValueError('Docker reports missing CPU/memory/swap limit support; fix the daemon, not an unlimited fallback')
+        raise DockerResourcesError('Docker reports missing CPU/memory/swap limit support; fix the daemon, not an unlimited fallback')
     effective = copy.deepcopy(requested)
     cap_cpu = math.floor(cpus * requested['host_budget']['cpu_fraction'] * 1000) / 1000
     cap_mem = int(memory * requested['host_budget']['memory_fraction']) // (1024 ** 2) * (1024 ** 2)
     if cap_cpu < 0.1 or cap_mem < 64 * 1024 ** 2:
-        raise ValueError('Docker allocation is too small for the configured host-budget fractions')
+        raise DockerResourcesError('Docker allocation is too small for the configured host-budget fractions')
     for section in ('runtime', 'build'):
         effective[section]['cpus'] = min(float(requested[section]['cpus']), cap_cpu)
         effective[section]['memory'] = str(min(memory_bytes(requested[section]['memory']), cap_mem) // (1024 ** 2)) + 'm'

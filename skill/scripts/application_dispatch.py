@@ -42,14 +42,20 @@ def _variant_cell(args,attempt,selected,lab):
     return root,metadata,cell
 
 
+COMBINED='Run --compiled-plan with --project and without the options that the message names: the compiled plan fixes them. To change one, edit the source and compile a new plan with `compile-application-plan`.'
+
+
 def prepare(args,attempt,lab):
-    if not args.project or args.in_place or args.plan or args.endpoint or args.agent_profile or args.inference_env:
-        raise ValueError('Compiled application execution requires an isolated project and no competing selectors')
+    competing=[option for option,value in (('--plan',args.plan),('--endpoint',args.endpoint),('--agent-profile',args.agent_profile),
+        ('--inference-env',args.inference_env),('--in-place',args.in_place)) if value]
+    if competing or not args.project:
+        raise lab.LabError('--compiled-plan '+('cannot be combined with '+', '.join(competing) if competing else 'needs --project'),
+                           'invalid-arguments',COMBINED)
     forbidden={'--image','--profile','--platform','--browser-sandbox-policy','--environment','--resources',
         '--memory','--cpus','--pids-limit','--jobs','--network','--allow-browser-no-sandbox','--software-webgl',
         '--allow-setup-network','--allow-check-network','--score-after-cancel','--uid','--gid','--host-gateway'}
-    if forbidden & set(getattr(args,'_explicit_options',())):
-        raise ValueError('Compiled runtime and policy overrides are not permitted')
+    overrides=sorted(forbidden & set(getattr(args,'_explicit_options',())))
+    if overrides:raise lab.LabError('--compiled-plan fixes the runtime and its policies; omit '+', '.join(overrides),'invalid-arguments',COMBINED)
     selected=preparation.load_compiled(args.compiled_plan,verify_runner=True)
     owner=_variant_cell(args,attempt,selected,lab)
     root=Path(selected['root']);frozen=attempt.root/'compiled';frozen.mkdir(mode=0o700)
@@ -143,7 +149,14 @@ def prepare(args,attempt,lab):
         redactor=credentials.Redactor(args._application_values)
         if (redactor.contains(c.canonical(manifest)) or not credentials.workspace_inspected_clean(project,redactor)
                 or not credentials.workspace_inspected_clean(frozen,redactor)):
-            raise ValueError('Credential-bearing or uninspectable prepared inputs rejected')
+            # The scan answers only yes or no. Two plain mistakes have a reason of their own.
+            if not project.is_dir():raise lab.LabError('Choose a project directory','invalid-project')
+            omitted=[];lab.tree_hashes(project,omitted=omitted)
+            for row in omitted:
+                if row['rule'].startswith('unreadable:'):
+                    raise lab.LabError('Project path cannot be read: '+lab.printable(row['path']),'project-unreadable',lab.WHOLE_PROJECT_REMEDY)
+            raise lab.LabError('Credential-bearing or uninspectable prepared inputs rejected','application-credentials',
+                'Keep credential values out of the project and of the source of the compiled plan. The scan for them also refuses links, special files and unreadable paths in the project, more than 10,000 entries and more than 256 MiB.')
     attempt.persist()
 
 
@@ -203,13 +216,15 @@ def execute(args,attempt,lab):
         raise
     summary['infrastructure']['phase']='host';summary['host']=lab.require_host(args)
     if not application_execution._same_policy(args.resource_report['effective'],plan['runtime']['resources']):
-        raise ValueError('Host capacity cannot preserve the frozen resource policy')
+        raise lab.LabError('Host capacity cannot preserve the frozen resource policy','docker-resources-unusable',
+            'Give Docker the CPU and memory that the plan was compiled for (Docker Desktop: Settings, Resources), or compile a new plan with limits that this host can hold and with jobs and max_parallelism no higher than the CPU limits.')
     args.frozen_browser_security=lab.browser_security.freeze(args,runroot/'browser-security')
     summary['browser_security']=copy.deepcopy(args.frozen_browser_security)
     image=lab.probe_image(args,args.image);summary['image']=image
     args.release_contract=lab.admit_image(image,plan['runtime']['pi_release']);args.observed_pi_version=args.release_contract['release']
     if image['id']!=plan['runtime']['image_id'] or image['platform']!=plan['runtime']['platform']:
-        raise ValueError('Observed runtime differs from compiled runtime')
+        raise lab.LabError('Observed runtime differs from compiled runtime: image '+image['id']+' for '+image['platform'],'image-missing',
+            'Load the exact image '+plan['runtime']['image_id']+' that the plan was compiled for, or compile a new plan with a runtime receipt of the image you have.')
     summary['release_contract']=args.release_contract
     observation=c.loads(agent_profiles.read_asset(root/'runtime-receipt.json'))
     browser_admission=observation['browser_admission']

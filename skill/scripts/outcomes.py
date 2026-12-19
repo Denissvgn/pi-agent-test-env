@@ -30,8 +30,8 @@ def _budget_cause(exc):
 # subclass follows its parent; a class that mixes causes has a subclass for each, made where the
 # error is raised. A class not listed here is internal-error. A value may be a function of the error.
 CAUSES={'ProfileError':'unsupported-agent-profile','ScorerError':'invalid-plan','ContractError':_budget_cause,
-        'PreparationError':'invalid-plan','VariantError':'invalid-plan','ApplicationExecutionError':'accounting-unavailable',
-        'ApplicationExperimentError':'invalid-plan','ExperimentError':'invalid-plan',
+        'PreparationError':'invalid-plan','VariantError':'invalid-experiment','ApplicationExecutionError':'accounting-unavailable',
+        'ApplicationExperimentError':'invalid-experiment','ExperimentError':'invalid-experiment',
         'ExperimentBusy':'experiment-busy','ExperimentStateError':'experiment-state-unsafe',
         'BudgetError':_budget_cause,'PatchError':'unsafe-workspace-patch','EndpointResponseError':'endpoint-error',
         'BuildError':'image-build-failed','BrowserPolicySelectionError':'browser-policy-invalid',

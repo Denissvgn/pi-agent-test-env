@@ -120,6 +120,13 @@ TABLE = (
            'Docker has no usable Linux container engine for this runner.',
            ('Switch Docker to Linux containers (Docker Desktop: use the Linux engine), then re-run '
             '`doctor`.')),
+    Reason('docker-resources-unusable', INFRASTRUCTURE,
+           ('Docker cannot hold the resource limits of the run: it has too little CPU or memory, does not '
+            'report them, or cannot enforce a limit.'),
+           ('Run `docker info` and compare its CPUs, Total Memory and WARNING lines with the message. Give '
+            'Docker more CPU and memory (Docker Desktop: Settings, Resources) or raise the host_budget '
+            'fractions of a --resources file; on Linux, enable the cgroup limit that is missing. Then '
+            're-run `doctor --probe-image`. See RESOURCES.md.')),
     Reason('command-failed', INFRASTRUCTURE,
            'A host command that the runner needs could not be started or exited with an error.',
            ('Run the command named in the message in a terminal to see why it fails, fix the cause, '
@@ -233,9 +240,9 @@ TABLE = (
            ('Create the path in the project, or adapt required_paths, protected_paths and the stage '
             'cwd values of the plan.')),
     Reason('project-unreadable', CONFIGURATION,
-           'A file or directory of the project cannot be read, so the project cannot be copied.',
-           ('Fix the permissions of the path named in the message, or add an --exclude pattern for it, '
-            'then re-run.')),
+           'A file or directory of the project cannot be read, so the project cannot be copied or hashed.',
+           ('Fix the permissions of the path named in the message, then re-run. An --exclude pattern helps '
+            'only for a directory: the hashes of the project cover excluded files too.')),
     Reason('too-many-links', CONFIGURATION,
            'The protected paths hold links to more targets than the runner can guard.',
            ('Protect fewer paths, or remove or replace the links below the protected paths, then '
@@ -320,6 +327,11 @@ TABLE = (
             'cannot say what the stage used or may use.'),
            ('Do not extend the budget or retry the stage. Keep the evidence directory, read the stage '
             'records in it, and start a new authorized attempt.')),
+    Reason('invalid-experiment', CONFIGURATION,
+           ('An experiment definition is not valid, or the command does not fit the prepared experiment.'),
+           ('Read the message. Correct the definition (see EXPERIMENTS.md) and check it with '
+            '`validate-experiment`, or take the step the message names: a new --experiment-dir, '
+            '`experiment-resume`, or a new `experiment-prepare`.')),
     Reason('experiment-busy', INFRASTRUCTURE,
            'Another controller holds the lease of this experiment.',
            ('Wait until the other controller ends, or stop it. A lease of a process that no longer exists '

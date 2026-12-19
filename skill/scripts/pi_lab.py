@@ -172,7 +172,10 @@ def require_host(args) -> dict:
     args.native_platform = 'linux/' + (daemon_arch or host_machine)
     registry=ownership_registry.CURRENT.get()
     if registry is not None:registry.bind_daemon(info.get('ID'))
-    limits = configure(args, info)
+    try:
+        limits = configure(args, info)
+    except resources.DockerResourcesError as exc:
+        raise LabError(str(exc), 'docker-resources-unusable') from exc
     return {'docker_context': context, 'docker_version': info.get('ServerVersion'),
             'host_machine': host_machine, 'daemon_architecture': daemon_arch,
             'native_platform': args.native_platform, 'selected_platform': args.platform, 'resources': limits}
@@ -887,10 +890,9 @@ def validate_plan(value: dict, base: Path, agent_profile=None,external_bindings=
             if not isinstance(selected, str):
                 raise LabError('Prompt file must be a string path', 'invalid-plan')
             if dependency_reader is None:
-                source = (base / selected).resolve()
-                try:
-                    t['prompt'] = source.read_text()
-                except (OSError, UnicodeError) as exc:
+                try:  # A path with a NUL is a ValueError of resolve(), text that is not UTF-8 one of read_text().
+                    t['prompt'] = (base / selected).resolve().read_text()
+                except (OSError, ValueError) as exc:
                     raise LabError(f'The prompt file of agent {t.get("name", "?")} cannot be read as UTF-8 text: '
                                    f'{type(exc).__name__}', 'invalid-plan') from None
             else:
@@ -1187,7 +1189,7 @@ def snapshot(src: Path, dst: Path, additional: list[str], limit_mb: int, score_c
                    for key in ('st_dev', 'st_ino', 'st_mode', 'st_size', 'st_mtime_ns'))
 
     def unreadable(rel):
-        return LabError(f'Project path cannot be read: {printable(rel)}; fix its permissions or add --exclude for it',
+        return LabError(f'Project path cannot be read: {printable(rel)}; fix its permissions',
                         'project-unreadable')
 
     dst.mkdir()
@@ -1369,6 +1371,24 @@ def tree_hashes(root: Path, include_ignored: bool = False, omitted: list | None 
             if include_ignored or name not in EXCLUDES:
                 entry(p, p.relative_to(root).as_posix())
     return result
+
+
+# --exclude and the built-in secret patterns only shape the copy; the source hashes and the credential scan read all files.
+WHOLE_PROJECT_REMEDY = ('Give your user read permission on the path that the message names, or move it out of the project, then '
+                        're-run. --exclude does not help here: the runner reads the whole project, not only what it copies.')
+
+
+def project_hashes(project: Path) -> dict[str, str]:
+    """tree_hashes() of the caller's project: a file of it that cannot be read is the project's fault."""
+    try:
+        return tree_hashes(project)
+    except OSError as exc:
+        try:
+            name = Path(exc.filename).relative_to(project).as_posix()
+        except (TypeError, ValueError):
+            name = '.'
+        raise LabError(f'Project file cannot be hashed: {printable(name)} ({exc.strerror or type(exc).__name__})',
+                       'project-unreadable', WHOLE_PROJECT_REMEDY) from exc
 
 
 def _shape(value):
@@ -1988,7 +2008,7 @@ def _execute_suite(args,attempt,smoke=False):
         before = tree_hashes(workspace, omitted=omitted_before)
         save(runroot / 'files-before.json', before)
         summary['provenance'].update(snapshot_sha256=provenance.digest(before),
-            source_sha256=provenance.digest(tree_hashes(project)) if project else None,
+            source_sha256=provenance.digest(project_hashes(project)) if project else None,
             plan_sha256=provenance.digest(plan),scorers={str(k):v for k,v in scorer_receipts.items()})
         summary['provenance']['source_scope']='included project tree (runner exclusions apply); symlinks recorded without following'
         attempt.persist()
