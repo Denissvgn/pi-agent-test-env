@@ -15,8 +15,10 @@ order, to `COMMAND_MODULES` in `skill/scripts/command_modules.py`. On a merge
 conflict in that tuple keep both lines. A listed module that cannot be imported
 stops the program at start and names the module; a `register` that is not
 callable is a blocked run (exit code 2) that names the module. Before the
-handler runs, `main()` records the command name in the holder record of the
-host lease, as for a built-in command. Do not add a command module to
+handler runs, `main()` sets the command name in memory; the name reaches the
+holder record of the host lease only when the command takes the lease through
+`resources.admission_lock`. A command that takes no lease, or reads one with
+`existing_lease`, writes no name. Do not add a command module to
 `TRUSTED_CODE` in `skill/runtime/application_client_service.py`: that list names
 the files copied into the application helper, and a command module is not one
 of them. Commands that existed before this seam stay in `parser()`.

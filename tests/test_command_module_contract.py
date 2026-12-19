@@ -108,7 +108,7 @@ class DeclarationLayoutTests(unittest.TestCase):
 
 
 class LeaseLabelTests(unittest.TestCase):
-    def test_registered_command_names_itself_in_the_lease_record(self):
+    def test_registered_command_name_reaches_the_record_of_a_lease_it_takes(self):
         saved = resources._holder_op, resources._holder_next_run
         self.addCleanup(lambda: (setattr(resources, '_holder_op', saved[0]),
                                  setattr(resources, '_holder_next_run', saved[1])))
