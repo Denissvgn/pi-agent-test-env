@@ -146,6 +146,30 @@ class CompiledPlanCases(unittest.TestCase):
         self.assertEqual(result['verdict']['outcome'], 'blocked')
         return (result['infrastructure']['reason'], result['verdict']['attribution']), line, result['infrastructure']['remedy']
 
+    def test_the_compiled_plan_is_read_from_its_source_once(self):
+        """The offline check loads the plan and hands it over: the run does not load the source again."""
+        sources = []
+        real = dispatch.preparation.load_compiled
+
+        def spy(path, **options):
+            sources.append(Path(path))
+            return real(path, **options)
+        argv = ['run', '--compiled-plan', str(self.plan), '--results-dir', str(self.root / 'runs'), '--lock-file', str(self.root / 'lease'),
+                '--secrets-dir', str(self.store), '--session', 'fixture', '--project', str(self.project)]
+        saved = (lab.normalize_endpoint(self.fixture.endpoint), {})
+        with contextlib.ExitStack() as stack:
+            for patch in (mock.patch.object(lab_env, 'evaluate', return_value={'state': 'ready'}),
+                          mock.patch.object(lab_env, 'load_saved', return_value=saved),
+                          mock.patch.object(lab, 'docker_info', side_effect=lambda: self.docker),
+                          mock.patch.object(lab, 'command', side_effect=context),
+                          mock.patch.object(lab, 'probe_image', side_effect=lambda *a: copy.deepcopy(self.image)),
+                          mock.patch.object(lab, 'run_stage', side_effect=AssertionError('a stage started')),
+                          mock.patch.object(dispatch.preparation, 'load_compiled', side_effect=spy),
+                          contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                stack.enter_context(patch)
+            lab.cli(argv)
+        self.assertEqual(sources.count(self.plan), 1, sources)
+
     def test_options_that_the_compiled_plan_fixes_are_named(self):
         for options, named in ((('--plan', 'plan.json'), '--plan'), (('--endpoint', 'e.json'), '--endpoint'), (('--in-place',), '--in-place'),
                                (('--memory', '4g'), '--memory'), (('--uid', '7'), '--uid')):

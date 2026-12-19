@@ -61,7 +61,7 @@ def check_options(args,lab):
 
 def prepare(args,attempt,lab):
     check_options(args,lab)
-    selected=preparation.load_compiled(args.compiled_plan,verify_runner=True)
+    selected=getattr(args,'_checked_compiled',None) or preparation.load_compiled(args.compiled_plan,verify_runner=True)
     owner=_variant_cell(args,attempt,selected,lab)
     root=Path(selected['root']);frozen=attempt.root/'compiled';frozen.mkdir(mode=0o700)
     manifest=selected['manifest']

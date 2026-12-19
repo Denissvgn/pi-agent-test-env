@@ -654,7 +654,7 @@ def probe_image(args, image: str) -> dict:
         control = top / 'control'
         workspace.mkdir()
         control.mkdir()
-        environment = read_input(load_environment, 'invalid-environment-file', Path(args.environment)) if getattr(args, 'environment', None) else validate_environment({})
+        environment = environment_for_run(args)
         save(control / 'environment.json', environment)
         (control / 'environment.json').chmod(0o644)
         control_channels(control, args.uid)
@@ -785,8 +785,13 @@ def read_input(loader, code, *arguments, **options):
         raise LabError(str(exc), code) from exc
 
 
+def load_endpoint_document(path: Path) -> dict:
+    """The endpoint file as written: JSON, before its `${NAME}` templates are expanded."""
+    return json.loads(path.expanduser().read_text())
+
+
 def load_endpoint(path: Path) -> dict:
-    return normalize_endpoint(json.loads(path.expanduser().read_text()))
+    return normalize_endpoint(load_endpoint_document(path))
 
 
 def normalize_endpoint(value: dict) -> dict:
@@ -1885,6 +1890,43 @@ def resolve_endpoint_path(args) -> Path:
         raise LabError(str(exc), ENVIRONMENT_STATE_CODES.get(exc.state, 'environment-broken'), steps.get(exc.state, '')) from None
 
 
+def profile_for_run(args) -> dict:
+    """The agent profile of the command line: the one its offline check read, else the file it names."""
+    handed = getattr(args, '_checked_profile', None)
+    if handed is not None:
+        return copy.deepcopy(handed)
+    return load_agent_profile(args.agent_profile) if getattr(args, 'agent_profile', None) else agent_profiles.builtin()
+
+
+def plan_for_run(args, raw: dict, base: Path, profile: dict, external_bindings=False) -> dict:
+    """The validated plan: the one the offline check validated, else the validation of `raw`.
+
+    The check hands over what it read once (prompt files and scorer files included), so the run uses
+    what was checked; the caller may change the copy it gets."""
+    handed = getattr(args, '_checked_plan', None)
+    if handed is not None and not external_bindings:
+        return copy.deepcopy(handed)
+    return validate_plan(raw, base, profile, external_bindings=external_bindings)
+
+
+def endpoint_for_run(args) -> dict:
+    """The endpoint of the command line: the file its offline check read, else the file or saved environment."""
+    handed = getattr(args, '_checked_endpoint', None)
+    if handed is not None:
+        return copy.deepcopy(handed)
+    return read_input(load_endpoint, 'invalid-endpoint', resolve_endpoint_path(args))
+
+
+def environment_for_run(args) -> dict:
+    """The project environment of the image probe: the file the offline check read, else the file or the default."""
+    handed = getattr(args, '_checked_environment', None)
+    if handed is not None:
+        return copy.deepcopy(handed)
+    if getattr(args, 'environment', None):
+        return read_input(load_environment, 'invalid-environment-file', Path(args.environment))
+    return validate_environment({})
+
+
 def require_project_directory(project: Path) -> None:
     """Refuse a project that is not a directory, or that is / or the complete home."""
     if not project.is_dir() or project == Path('/') or project == Path.home():
@@ -2048,12 +2090,12 @@ def _execute_suite(args,attempt,smoke=False):
         return application_dispatch.execute(args,attempt,sys.modules[__name__])
     runroot=attempt.root;summary=attempt.record
     summary['event_contract']=args.event_contract
-    profile=load_agent_profile(args.agent_profile) if getattr(args,'agent_profile',None) else agent_profiles.builtin()
+    profile=profile_for_run(args)
     args.frozen_agent_profile=agent_profiles.freeze(profile,runroot/'agent-profile')
     summary['agent_profile']={'id':profile['id'],'kind':profile['kind'],'sha256':agent_profiles.identity(profile),'requested':profile,'loading':'unverified'}
     summary['infrastructure']['phase']='endpoint'
     indexed=getattr(args,'_indexed_session',None)
-    endpoint = copy.deepcopy(indexed.original) if indexed else read_input(load_endpoint, 'invalid-endpoint', resolve_endpoint_path(args))
+    endpoint = copy.deepcopy(indexed.original) if indexed else endpoint_for_run(args)
     upstream_endpoint=copy.deepcopy(endpoint)
     preflight_arguments=['preflight'];preflight_timeout=150
     if indexed:
@@ -2084,7 +2126,7 @@ def _execute_suite(args,attempt,smoke=False):
     stage_credentials = {}
     if not smoke and project is not None and args.plan:
         planpath, raw = getattr(args, '_loaded_plan', None) or read_input(load_plan, 'invalid-plan', args.plan)
-        admitted_plan = validate_plan(raw, planpath.parent, profile,external_bindings=bool(indexed and getattr(args,'_indexed_bindings',None)))
+        admitted_plan = plan_for_run(args, raw, planpath.parent, profile, external_bindings=bool(indexed and getattr(args,'_indexed_bindings',None)))
         overrides = budget_overrides(args, admitted_plan)
         if overrides: summary['budget_overrides'] = overrides
         secret_store_outside(project, args)

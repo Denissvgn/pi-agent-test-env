@@ -295,6 +295,61 @@ class RefusalTests(Fixture):
         self.assertEqual(list(self.home.iterdir()), [])
 
 
+class HandOverTests(Fixture):
+    """What the check read is what the run uses, and the check does not change what it hands over."""
+
+    def checked(self, *extra):
+        args = lab.parser().parse_args(self.options(*extra, '--environment', self.environment_file))
+        with self.untouchable():
+            admitted = lab.validate_run_args(args)
+        return args, admitted
+
+    def setUp(self):
+        super().setUp()
+        self.environment_file = self.root / 'environment.json'
+        self.environment_file.write_text(json.dumps({'schema': 1, 'required_commands': [], 'probes': []}))
+
+    def test_the_run_does_not_read_a_checked_file_again(self):
+        args, admitted = self.checked('--max-turns', 7)
+        for name in ('load_agent_profile', 'validate_plan', 'load_endpoint', 'load_environment'):
+            self.assertTrue(hasattr(lab, name), name)
+        with mock.patch.object(lab, 'load_agent_profile', side_effect=forbidden('load_agent_profile')), \
+                mock.patch.object(lab, 'validate_plan', side_effect=forbidden('validate_plan')), \
+                mock.patch.object(lab, 'load_endpoint', side_effect=forbidden('load_endpoint')), \
+                mock.patch.object(lab, 'load_environment', side_effect=forbidden('load_environment')):
+            profile = lab.profile_for_run(args)
+            plan = lab.plan_for_run(args, args._loaded_plan[1], self.root, profile)
+            endpoint = lab.endpoint_for_run(args)
+            environment = lab.environment_for_run(args)
+        self.assertEqual((profile['kind'], endpoint['model'], environment['probes']), ('builtin', 'fixture-model', []))
+        # The plan is the one that was validated, before any command-line budget was applied to it.
+        self.assertEqual(plan['agents'][0]['max_turns'], 24)
+        self.assertEqual(admitted.plan['agents'][0]['max_turns'], 7)
+        self.assertEqual(args._resource_request, admitted.policy)
+
+    def test_a_caller_may_change_what_it_is_handed(self):
+        args, _ = self.checked()
+        for take, change in ((lab.profile_for_run, lambda value: value.update(id='changed')),
+                             (lab.endpoint_for_run, lambda value: value.update(model='changed')),
+                             (lab.environment_for_run, lambda value: value.update(probes=['changed']))):
+            with self.subTest(take.__name__):
+                before = take(args)
+                change(take(args))
+                self.assertEqual(take(args), before)
+        change = lab.plan_for_run(args, args._loaded_plan[1], self.root, lab.profile_for_run(args))
+        change['agents'][0]['name'] = 'changed'
+        self.assertEqual(lab.plan_for_run(args, args._loaded_plan[1], self.root, lab.profile_for_run(args))['agents'][0]['name'], 'dev')
+        self.assertEqual(lab.endpoint_for_run(args)['model'], 'fixture-model')
+        self.assertEqual(lab.profile_for_run(args)['id'], 'builtin')
+
+    def test_a_library_caller_that_hands_nothing_over_reads_the_files(self):
+        args = lab.parser().parse_args(self.options('--environment', self.environment_file))
+        self.assertEqual(lab.endpoint_for_run(args)['model'], 'fixture-model')
+        self.assertEqual(lab.environment_for_run(args)['schema'], 1)
+        self.assertEqual(lab.profile_for_run(args)['kind'], 'builtin')
+        self.assertEqual(lab.plan_for_run(args, PLAN, self.root, lab.profile_for_run(args))['name'], 'fixture')
+
+
 class OptionOnlyRefusalTests(Fixture):
     """What the host check decides from the options alone is decided before the host is asked."""
 

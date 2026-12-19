@@ -1,0 +1,152 @@
+"""A fake `docker` executable for tests that run the real command line.
+
+`install(root)` writes an executable named `docker` into a new directory and returns the directory, the
+state directory and the environment to put in front of a child process. The fake answers the calls that a
+`run` makes (`info`, `context`, `image inspect`, `inspect`, `rm`) and treats `docker run` like the stage
+containers do: it appends the complete argument list of every launch to `launches.jsonl` (the names of the
+variables that carry a value, never the values) and prints what the worker would print:
+
+    probe                          the capabilities of an image that carries Pi 0.87.1
+    boundary, preflight, browser,
+    check                          nothing, exit 0
+    agent                          a trace that verifies for the tools the task requires
+
+`run_command_line(...)` starts the real `pi_lab.py` with that environment. It wraps `stream_run` only to
+note each launch's time limit in `timeouts.jsonl`; the launch itself is the real one. Nothing here starts a
+real container.
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / 'skill' / 'scripts'
+RUNTIME = ROOT / 'skill' / 'runtime'
+EXAMPLES = ROOT / 'skill' / 'references' / 'pi-0.87.1.examples.json'
+RELEASE = '0.87.1'
+
+SCRIPT = '''#!{python}
+import copy, json, os, sys
+from pathlib import Path
+sys.path.insert(0, {runtime!r})
+import release_contracts
+state = Path(os.environ['FAKE_DOCKER_STATE'])
+args = sys.argv[1:]
+arch = os.environ.get('FAKE_DOCKER_ARCH', 'aarch64')
+image_arch = os.environ.get('FAKE_DOCKER_IMAGE_ARCH', {{'aarch64': 'arm64', 'x86_64': 'amd64'}}.get(arch, arch))
+chromium = os.environ.get('FAKE_DOCKER_CHROMIUM', '/usr/bin/chromium')
+
+def log(name, value):
+    with open(state / name, 'a') as stream:
+        stream.write(json.dumps(value) + '\\n')
+
+def trace(model, tools):
+    records = json.load(open({examples!r}))['event_examples'][0]['records']
+    out = [copy.deepcopy(item) for item in records[:2]]
+    for number, tool in enumerate(tools, 1):
+        block = [records[2]] + (records[3:5] if number == 1 else []) + records[5:12]
+        for item in block:
+            out.append(json.loads(json.dumps(item).replace('call-1', 'call-%d' % number).replace('"read"', '"%s"' % tool)))
+    out += [copy.deepcopy(item) for item in records[12:]]
+    end = next(item for item in out if item['type'] == 'agent_end')
+    messages = [end['messages'][0]]
+    for number, tool in enumerate(tools, 1):
+        for message in end['messages'][1:3]:
+            messages.append(json.loads(json.dumps(message).replace('call-1', 'call-%d' % number).replace('"read"', '"%s"' % tool)))
+    messages.append(end['messages'][3])
+    end['messages'] = messages
+    return json.loads(json.dumps(out).replace('example/model', model))
+
+def probe():
+    release = {release!r}
+    selected = release_contracts._selected(release)
+    pins = {{field: ([selected[field]['version']] if selected[field] else []) for field in release_contracts.VALIDATOR_PACKAGES}}
+    result = {{'pi': release, 'node': 'v24.0.0', 'release_contract': release_contracts.identity(release),
+              'validators': pins, 'required_flags': [], 'chromium_path': chromium}}
+    print(json.dumps(result))
+
+def agent(argv):
+    mount = next(item for item in argv if item.startswith('type=bind,') and ',dst=/opt/pi-control,' in item)
+    control = Path(mount.split('src=', 1)[1].split(',', 1)[0])
+    task_path = argv[argv.index('--task') + 1].replace('/opt/pi-control', str(control), 1)
+    task = json.load(open(task_path))
+    model = json.load(open(control / 'endpoint.json'))['model']
+    for item in trace(model, task.get('require_tools') or ['read']):
+        print(json.dumps(item), flush=True)
+
+if args[:1] == ['info']:
+    if '{{{{.ID}}}}' in args:
+        print('fake-daemon')
+    else:
+        print(json.dumps({{'ID': 'fake-daemon', 'ServerVersion': '27.0.0', 'OSType': 'linux', 'Architecture': arch,
+                          'NCPU': 8, 'MemTotal': 16 * 1024 ** 3, 'Warnings': []}}))
+elif args[:2] == ['context', 'show']:
+    print('default')
+elif args[:2] == ['context', 'inspect']:
+    print(json.dumps([{{'Endpoints': {{'docker': {{'Host': 'unix:///var/run/docker.sock'}}}}}}]))
+elif args[:2] == ['image', 'inspect']:
+    print(json.dumps([{{'Id': 'sha256:' + 'a' * 64, 'Os': 'linux', 'Architecture': image_arch, 'Config': {{'Env': []}},
+                       'RepoDigests': [], 'Created': '2026-01-01T00:00:00Z'}}]))
+elif args[:2] == ['container', 'inspect'] or args[:2] == ['network', 'inspect']:
+    print('Error response from daemon: No such container: ' + args[-1], file=sys.stderr)
+    sys.exit(1)
+elif args[:1] == ['inspect']:
+    print(json.dumps([{{'State': {{'ExitCode': 0, 'OOMKilled': False, 'Error': ''}}, 'HostConfig': {{}}}}]))
+elif args[:1] == ['rm']:
+    print(args[-1])
+elif args[:1] == ['run']:
+    worker = args.index('/opt/pi-lab/worker.py')
+    operation = args[worker + 1:]
+    log('launches.jsonl', {{'argv': ['docker', *args], 'operation': operation, 'environment_names': sorted(
+        name for name in os.environ if name.startswith('PI_') and os.environ[name])}})
+    if operation[:1] == ['probe']:
+        probe()
+    elif operation[:1] == ['agent']:
+        agent(args)
+else:
+    log('other.jsonl', {{'argv': ['docker', *args]}})
+'''
+
+WRAPPER = '''
+import json, os, sys
+sys.path.insert(0, {scripts!r})
+import pi_lab as lab
+original = lab.stream_run
+def recording(argv, logdir, timeout, name, *args, **options):
+    with open(os.path.join(os.environ['FAKE_DOCKER_STATE'], 'timeouts.jsonl'), 'a') as stream:
+        stream.write(json.dumps({{'name': name, 'timeout': timeout}}) + '\\n')
+    return original(argv, logdir, timeout, name, *args, **options)
+lab.stream_run = recording
+sys.argv = ['pi_lab.py', *sys.argv[1:]]
+sys.exit(lab.cli())
+'''
+
+
+def install(root, **options):
+    """A fake docker under `root`; returns (bin directory, state directory, environment for a child)."""
+    root = Path(root)
+    bin_dir, state = root / 'fake-bin', root / 'fake-state'
+    bin_dir.mkdir()
+    state.mkdir()
+    docker = bin_dir / 'docker'
+    docker.write_text(SCRIPT.format(python=sys.executable, runtime=str(RUNTIME), examples=str(EXAMPLES), release=RELEASE))
+    docker.chmod(0o755)
+    environment = {'FAKE_DOCKER_STATE': str(state), 'PATH': str(bin_dir) + os.pathsep + '/usr/bin' + os.pathsep + '/bin'}
+    environment.update({f'FAKE_DOCKER_{name.upper()}': str(value) for name, value in options.items()})
+    return bin_dir, state, environment
+
+
+def read_lines(path):
+    path = Path(path)
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
+
+
+def run_command_line(argv, *, home, environment, cwd=None, stdin=None, pass_fds=(), timeout=120, prelude='', input=None):
+    """The real pi_lab.py with a fake docker first on PATH and a private home; returns the CompletedProcess."""
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(('PI_APP_', 'PI_LAB_')) and key not in ('PI_API_KEY', 'DOCKER_HOST', 'PATH')}
+    env.update(PYTHONPATH=str(SCRIPTS), PYTHONDONTWRITEBYTECODE='1', HOME=str(home), **environment)
+    return subprocess.run([sys.executable, '-c', prelude + WRAPPER.format(scripts=str(SCRIPTS)), *[str(item) for item in argv]],
+                          env=env, cwd=cwd, stdin=stdin, capture_output=True, text=True, timeout=timeout, pass_fds=pass_fds, input=input)

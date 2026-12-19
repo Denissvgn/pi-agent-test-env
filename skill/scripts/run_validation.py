@@ -10,6 +10,7 @@ endpoint, and the copy of the project.
 
 It reads files (the plan, the endpoint, the profile, the project) and writes nothing.
 """
+import copy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +26,7 @@ class Admitted:
     plan: dict | None = None          # the plan a run would use: overrides and profile tools applied
     profile: dict | None = None
     endpoint: dict | None = None      # only when --endpoint names a file
+    endpoint_document: dict | None = None  # the same file as written, before templates are expanded
     policy: dict | None = None        # the requested resource policy, before the Docker allocation clamps it
     overrides: dict | None = None
     compiled: dict | None = None
@@ -57,6 +59,7 @@ def _compiled(lab, args, project) -> Admitted:
     application_dispatch.check_options(args, lab)
     overrides = lab.budget_overrides(args)
     selected = application_preparation.load_compiled(args.compiled_plan, verify_runner=True)
+    args._checked_compiled = selected
     if not project.is_dir():
         raise LabError('Choose a project directory', 'invalid-project')
     policy = lab.requested_policy(args)
@@ -73,12 +76,14 @@ def _plan(lab, args, project) -> Admitted:
     overrides = lab.budget_overrides(args)
     policy = lab.requested_policy(args)
     lab.require_lease_outside_project(args)
-    profile = lab.load_agent_profile(args.agent_profile) if args.agent_profile else agent_profiles.builtin()
+    profile = lab.profile_for_run(args)
+    args._checked_profile = copy.deepcopy(profile)
     args._loaded_plan = getattr(args, '_loaded_plan', None) or lab.read_input(lab.load_plan, 'invalid-plan', args.plan)
     path, raw = args._loaded_plan
     if raw.get('schema') == 2:
         args._indexed_plan_selection = not bool(getattr(args, 'inference_env', None))
     plan = lab.validate_plan(raw, path.parent, profile)
+    args._checked_plan = copy.deepcopy(plan)
     if getattr(args, 'inference_env', None) or getattr(args, '_indexed_plan_selection', False):
         indexed_execution.check_selection(args)
         indexed_execution.check_plan_selection(args, plan, None)
@@ -88,14 +93,16 @@ def _plan(lab, args, project) -> Admitted:
     if args.platform is not None:
         lab.require_supported_platform(args.platform)
     browser_security.requested(args)
-    endpoint = None
+    endpoint = document = None
     if args.endpoint:
-        endpoint = lab.read_input(lab.load_endpoint, 'invalid-endpoint', lab.checked_path(Path(args.endpoint)))
+        document = lab.read_input(lab.load_endpoint_document, 'invalid-endpoint', lab.checked_path(Path(args.endpoint)))
+        endpoint = lab.read_input(lab.normalize_endpoint, 'invalid-endpoint', document)
+        args._checked_endpoint = copy.deepcopy(endpoint)
         if args.network == egress.MODE:
             egress.admit(lab, args, endpoint, plan)
     _some_release(lab, args, profile, endpoint)
     if getattr(args, 'environment', None):
-        lab.read_input(lab.load_environment, 'invalid-environment-file', Path(args.environment))
+        args._checked_environment = lab.read_input(lab.load_environment, 'invalid-environment-file', Path(args.environment))
     if not project.is_dir():
         raise LabError(f'The project is not a directory: {project}', 'invalid-project')
     lab.require_project_directory(project)
@@ -109,8 +116,9 @@ def _plan(lab, args, project) -> Admitted:
                        'evidence_destination_unavailable') from None
     lab.check_project_contract(project, plan)
     lab.require_stage_networking(plan, args)
+    args._resource_request = copy.deepcopy(policy)  # the run takes the limits it was checked with
     return Admitted(project=project, plan_path=path, plan=plan, profile=profile, endpoint=endpoint,
-                    policy=policy, overrides=overrides)
+                    endpoint_document=document, policy=policy, overrides=overrides)
 
 
 def _some_release(lab, args, profile, endpoint) -> None:

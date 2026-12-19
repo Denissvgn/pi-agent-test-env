@@ -278,10 +278,9 @@ def admission(lab,args,attempt,registry,smoke=False):
     elif args.op in ('preflight','doctor','env'):names=['preflight'];plan=None
     elif smoke:names=['smoke-agent'];plan=None
     else:
-        import agent_profiles
-        profile=lab.load_agent_profile(args.agent_profile) if getattr(args,'agent_profile',None) else agent_profiles.builtin()
+        profile=lab.profile_for_run(args)
         planpath, raw = getattr(args, '_loaded_plan', None) or lab.load_plan(args.plan)
-        plan=lab.validate_plan(raw,planpath.parent,profile,external_bindings=bool(frozen))
+        plan=lab.plan_for_run(args,raw,planpath.parent,profile,external_bindings=bool(frozen))
         lab.budget_overrides(args,plan)  # admission below must see the budgets the stages will run with
         names=[t['name'] for t in plan['agents']]
     if frozen and set(frozen)!=set(names):raise IndexedError('selection-conflict')
