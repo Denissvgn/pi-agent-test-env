@@ -132,6 +132,10 @@ def create(runroot, workspace, label, operation, task, control, state, stage_id,
         identity = read(identity_path)
         folder = root / stage_id; folder.mkdir()
         plan = read(runroot / 'plan.json') if (runroot / 'plan.json').exists() else {}
+        protected = list(plan.get('protected_paths', []))
+        if (runroot / 'protected-links.json').exists():
+            # The targets of the links under protected paths, found before any agent started.
+            protected += [row['path'] for row in read(runroot / 'protected-links.json')['added']]
         st = os.stat(workspace, follow_symlinks=False)
         if not stat.S_ISDIR(st.st_mode): raise ControlError('Workspace must be a real directory', 'invalid-project')
         desc = {'document_type':'stage', 'schema':2, **identity, 'stage_id':stage_id,
@@ -139,7 +143,7 @@ def create(runroot, workspace, label, operation, task, control, state, stage_id,
                 'segment_id':None, 'label':label, 'kind':operation, 'workspace':str(workspace),
                 'workspace_identity':[st.st_dev,st.st_ino], 'control':str(control),
                 'inbox':str(control/'inbox'), 'outbox':str(control/'outbox'), 'runtime':str(state),
-                'container':container, 'protected_paths':plan.get('protected_paths',[]),
+                'container':container, 'protected_paths':protected,
                 'original_limits':{k:task[k] for k in (*LIMIT_MAX, *NATIVE_LIMIT_MAX) if task and k in task}}
         atomic(folder/'descriptor.json', desc)
         atomic(folder/'state.json', {'schema':2, 'status':'pending', 'revision':0, 'cleanup_confirmed':False})

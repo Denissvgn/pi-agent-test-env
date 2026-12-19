@@ -143,6 +143,7 @@ SITES = {
     ('pi_lab.py', 'state_dir', "f'Refusing symlinked runtime directory: {p}'"): (('symlink-refused',), ('configuration',)),
     ('pi_lab.py', 'trusted_runtime', "'Runtime helper sources must be non-linked reviewed files'"): (('runtime-modified',), ('infrastructure',)),
     ('pi_lab.py', 'trusted_runtime', "'Runtime snapshot changed'"): (('runtime-modified',), ('infrastructure',)),
+    ('pi_lab.py', 'unreadable', "f'Project path cannot be read: {printable(rel)}; fix its permissions o"): (('project-unreadable',), ('configuration',)),
     ('pi_lab.py', 'validate_environment', "'At most 12 environment probes are allowed'"): (('invalid-environment-file',), ('configuration',)),
     ('pi_lab.py', 'validate_environment', "'Environment probe argv must be a nonempty string array'"): (('invalid-environment-file',), ('configuration',)),
     ('pi_lab.py', 'validate_environment', "'Environment probe timeout must be 1..120 seconds'"): (('invalid-environment-file',), ('configuration',)),

@@ -142,6 +142,7 @@ and paste the output between the markers.
 | `project-invalid` | configuration | The --project path is not a directory. | Pass the project directory with --project. |
 | `project-missing` | configuration | A file or directory the plan requires is missing from the project. | Create the path in the project, or adapt required_paths, protected_paths and the stage cwd values of the plan. |
 | `project-too-large` | configuration | The project copy exceeds the size limit. | Add --exclude patterns for generated or vendored files, stage a smaller checkout, or raise --max-project-mb if the host can afford it. |
+| `project-unreadable` | configuration | A file or directory of the project cannot be read, so the project cannot be copied. | Fix the permissions of the path named in the message, or add an --exclude pattern for it, then re-run. |
 | `protect-invalid` | configuration | A --protect path does not exist in the project or leaves it. | Pass paths relative to the project that exist and stay inside it. |
 | `python-version` | configuration | The Python interpreter is older than the supported floor. | Install Python 3.12 or later, then re-run `doctor`. |
 | `resource-policy-invalid` | configuration | The resource policy or admission wait is invalid | Review the resource policy and CLI overrides against RESOURCES.md. Use finite supported limits and a lock wait in 0..3600 seconds; correct the input before dispatch. |

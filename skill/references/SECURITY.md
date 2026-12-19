@@ -56,7 +56,13 @@ resolves, in the copy, to a regular file of the copy; it never copies a link tha
 leaves the project, passes through another link or a directory link, or points at a
 skipped file. `--include` can restore a path that a secret pattern skipped, such as
 `.env.example`, but never `*.pem`, `*.key` or `id_*`, a version-control directory
-or a path outside the project, and the record lists every include.
+or a path outside the project, and the record lists every include; the three name patterns
+stay out below a restored directory too. A protected path that is a link, or a directory that
+holds one, also protects the file the link names: before the first agent starts the runner adds
+the target of each such link to the protected set and lists the added paths under
+`protected_inputs.link_targets`; no link is followed after an agent has run. A project path that
+cannot be read stops the run with `project-unreadable`; only an entry that vanished while it
+was copied is skipped.
 An explicitly selected in-place run checks the complete mounted tree before any
 writable project stage. Metadata inspection rejects symlinks (including dangling
 links), multiply linked regular files, and inspection/enumeration failures, even

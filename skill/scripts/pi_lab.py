@@ -1054,6 +1054,22 @@ def copy_record(report: dict, patterns: list[str]) -> dict:
             'include_unmatched': unmatched}
 
 
+def report_copy(copied: dict, report: dict, includes: list[str], summary: dict | None = None) -> dict:
+    """Tell the user what a project copy left out, and record it when a run record is given.
+
+    One stderr line with the counts, then one line for each `--include` pattern that matched no skipped
+    path. Every caller that copies a project for a user goes through here, so none loses the report."""
+    if summary is not None:
+        summary['copy'] = copied
+        copied.update(copy_record(report, includes))
+    print(snapshot_line(report), file=sys.stderr)
+    for index, pattern in enumerate(includes):
+        if index not in report['matched']:
+            print(f"--include '{printable(pattern)}': no skipped path matches it; "
+                  'only paths a secret pattern skipped can come back', file=sys.stderr)
+    return copied
+
+
 def check_in_place_tree(project: Path) -> None:
     """Inspect every mounted entry, independently of snapshot/hash exclusions.
 
@@ -1170,17 +1186,22 @@ def snapshot(src: Path, dst: Path, additional: list[str], limit_mb: int, score_c
         return all(getattr(before, key) == getattr(after, key)
                    for key in ('st_dev', 'st_ino', 'st_mode', 'st_size', 'st_mtime_ns'))
 
+    def unreadable(rel):
+        return LabError(f'Project path cannot be read: {printable(rel)}; fix its permissions or add --exclude for it',
+                        'project-unreadable')
+
     dst.mkdir()
-    def walk(folder: Path, target: Path, identity):
+    def walk(folder: Path, target: Path, identity, restored=False):
         try:
             children = sorted(folder.iterdir())
             listed = os.stat(folder)
-        except OSError:
-            if not score_copy:
-                raise
-            # A directory the agent made unreadable cannot stop its checks from running.
-            skip(folder.relative_to(src).as_posix(), 'unreadable path', ' [unreadable]')
-            return
+        except OSError as exc:
+            where = folder.relative_to(src).as_posix() or '.'
+            if score_copy:
+                # A directory the agent made unreadable cannot stop its checks from running.
+                skip(where, 'unreadable path', ' [unreadable]')
+                return
+            raise unreadable(where) from exc
         if (listed.st_dev, listed.st_ino) != identity:
             # Replaced while it was listed: the names may belong to another directory.
             skip(folder.relative_to(src).as_posix(), 'changed during copy', ' [changed during copy]')
@@ -1190,20 +1211,32 @@ def snapshot(src: Path, dst: Path, additional: list[str], limit_mb: int, score_c
             rel = child.relative_to(src).as_posix()
             try:
                 info = os.lstat(child)
-            except OSError:
+            except FileNotFoundError:
                 skip(rel, 'changed during copy', ' [changed during copy]')
                 continue
+            except OSError as exc:
+                # Only an entry that vanished is a change; a permission error is the project's.
+                if score_copy:
+                    skip(rel, 'unreadable path', ' [unreadable]')
+                    continue
+                raise unreadable(rel) from exc
             kind = skip_class(child.name, additional)
             if score_copy and child.name in {'node_modules', '.venv', 'venv', '__pycache__'}:
                 kind = None
+            took_back = False
+            if restored and not kind and never_included(child.name):
+                # Below a directory that --include restored, the names that are never restored stay out.
+                report['refused'].append(rel)
+                skip(rel, 'secret pattern')
+                continue
             if kind == 'secret pattern' and patterns:
                 hits = [i for i, pattern in enumerate(patterns) if pattern not in ('', '.') and include_matches(pattern, child.name, rel)]
                 report['matched'].update(hits)
                 if hits and never_included(child.name):
                     report['refused'].append(rel)
                 elif hits:
-                    report['included'].append(rel)
                     kind = None
+                    took_back = True
             if kind:
                 skip(rel, kind)
                 continue
@@ -1217,19 +1250,23 @@ def snapshot(src: Path, dst: Path, additional: list[str], limit_mb: int, score_c
                 # Absolute host links, traversal and platform caches are not portable: only a relative
                 # link that lands on a regular file of the copy is made, after all files are copied.
                 if links:
-                    pending.append((child, rel))
+                    pending.append((child, rel, took_back))
                 else:
                     skip(rel, 'symbolic link', ' [symlink]')
             elif stat.S_ISDIR(info.st_mode):
+                if took_back:
+                    report['included'].append(rel)
                 (target / child.name).mkdir()
-                walk(child, target / child.name, (info.st_dev, info.st_ino))
+                walk(child, target / child.name, (info.st_dev, info.st_ino), restored or took_back)
             elif stat.S_ISREG(info.st_mode):
+                if took_back:
+                    report['included'].append(rel)
                 add(info.st_size, rel)
                 try:
                     shutil.copy2(child, target / child.name)  # New inode, not a hard link.
-                except PermissionError:
+                except PermissionError as exc:
                     if not score_copy:
-                        raise
+                        raise unreadable(rel) from exc
                     skip(rel, 'unreadable path', ' [unreadable]')
                     continue
                 try:
@@ -1245,7 +1282,7 @@ def snapshot(src: Path, dst: Path, additional: list[str], limit_mb: int, score_c
                 skip(rel, 'special file', ' [special file]')
     root = os.stat(src)
     walk(src, dst, (root.st_dev, root.st_ino))
-    for child, rel in pending:
+    for child, rel, took_back in pending:
         try:
             text = os.readlink(child)
         except OSError:
@@ -1262,6 +1299,8 @@ def snapshot(src: Path, dst: Path, additional: list[str], limit_mb: int, score_c
             skip(rel, 'symbolic link', ' [symlink]')
             continue
         report['links_copied'] += 1
+        if took_back:
+            report['included'].append(rel)
     return {'copied_bytes': total, 'skipped': skipped}
 
 
@@ -1387,6 +1426,60 @@ def change_line(record: dict) -> str:
         first = ', '.join(f'{row["path"]} ({row["rule"]})' for row in record['omitted'][:3])
         line += f'; omitted {record.get("omitted_total", len(record["omitted"]))}: {first}'
     return line
+
+
+def protected_link_targets(workspace: Path, declared: list[str]) -> list[dict]:
+    """The paths that a link under the declared protected paths leads to, inside the copy.
+
+    A link is protected by its text only: the hash of a link at a protected path, or below a protected
+    directory, says where it points but not what is there. Run once, when the copy is complete and no
+    agent has started; the answer is kept in `protected-links.json` and used wherever the declared set
+    was used. Every link is read at this moment only: a link is never followed after an agent has run.
+    A link the container cannot resolve inside the workspace (absolute, or above it) names nothing the
+    agent can write, so it adds nothing. Each target is protected as a path in its own right, so a link
+    to a link is followed hop by hop and a target that holds links is walked too."""
+    root = Path(os.path.abspath(workspace))
+    seen = {os.path.normpath(name) for name in declared}
+    queue = list(seen)
+    added = []
+
+    def add(link: str, text: str, rest: tuple = ()):
+        if os.path.isabs(text) or '\0' in text:
+            return
+        target = os.path.normpath(os.path.join(os.path.dirname(link), text, *rest))
+        if target in ('.', '..') or target.startswith('../') or target in seen:
+            return
+        seen.add(target)
+        queue.append(target)
+        added.append({'path': Path(target).as_posix(), 'link': link})
+
+    while queue and len(added) < 10000:
+        name = queue.pop(0)
+        parts = Path(name).parts
+        current = root
+        for index, part in enumerate(parts):
+            current = current / part
+            if current.is_symlink():
+                link = current.relative_to(root).as_posix()
+                add(link, os.readlink(current), parts[index + 1:])
+                break
+        else:
+            if current.is_dir():
+                for base, dirs, files in os.walk(current, followlinks=False):
+                    for entry in sorted(dirs + files):
+                        path = Path(base) / entry
+                        if path.is_symlink():
+                            link = path.relative_to(root).as_posix()
+                            add(link, os.readlink(path))
+    return added
+
+
+def effective_protected(runroot: Path, declared: list[str]) -> list[str]:
+    """The declared protected paths plus the link targets that `protected-links.json` recorded."""
+    path = Path(runroot) / 'protected-links.json'
+    if not path.exists():
+        return list(declared)
+    return list(declared) + [row['path'] for row in controls.read(path)['added']]
 
 
 def protected_hashes(workspace: Path, paths: list[str]) -> dict:
@@ -1855,14 +1948,9 @@ def _execute_suite(args,attempt,smoke=False):
                 report = {}
                 # A credential-bearing or indexed snapshot is inspected for secret values, and that scan
                 # accepts no link: those runs keep skipping links.
-                summary['copy'] = snapshot(project, workspace, args.exclude, args.max_project_mb, include=includes,
-                                           links=not (stage_credentials or indexed), report=report)
-                summary['copy'].update(copy_record(report, includes))
-                print(snapshot_line(report), file=sys.stderr)
-                for index in range(len(includes)):
-                    if index not in report['matched']:
-                        print(f"--include '{printable(includes[index])}': no skipped path matches it; "
-                              'only paths a secret pattern skipped can come back', file=sys.stderr)
+                copied = snapshot(project, workspace, args.exclude, args.max_project_mb, include=includes,
+                                  links=not (stage_credentials or indexed), report=report)
+                report_copy(copied, report, includes, summary)
                 summary['workspace_mode'] = 'isolated-copy'
         plan=agent_profiles.apply(plan,profile)
         if stage_credentials or indexed:
@@ -1895,7 +1983,11 @@ def _execute_suite(args,attempt,smoke=False):
             plan_sha256=provenance.digest(plan),scorers={str(k):v for k,v in scorer_receipts.items()})
         summary['provenance']['source_scope']='included project tree (runner exclusions apply); symlinks recorded without following'
         attempt.persist()
-        expected_protected = protected_hashes(workspace, plan['protected_paths'])
+        added = protected_link_targets(workspace, plan['protected_paths']) if not args.in_place else []
+        if added:
+            save(runroot / 'protected-links.json', {'schema': 1, 'added': added})
+        summary['protected_inputs']['link_targets'] = added
+        expected_protected = protected_hashes(workspace, effective_protected(runroot, plan['protected_paths']))
         save(runroot / 'protected-before.json', expected_protected)
         for phase in ('setup', 'checks'):
             for t in plan[phase]:
@@ -2022,7 +2114,8 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
     if reason:
         summary['scoring'].update(status='skipped',reason=reason,results=skipped(reason));return
     expected=controls.read(runroot/'protected-before.json')
-    current=protected_hashes(workspace,plan['protected_paths'])
+    protected=effective_protected(runroot,plan['protected_paths'])
+    current=protected_hashes(workspace,protected)
     summary['protected_paths_unchanged']=current==expected
     summary['protected_inputs']['status']='unchanged' if current==expected else 'changed'
     save(runroot/'protected-after.json',current)
@@ -2037,7 +2130,7 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
         # Every verifier sees the same stopped artifact snapshot in its own copy.
         copy_root=runroot/('score-subject-'+str(index))
         snapshot(frozen,copy_root,[],args.max_project_mb,score_copy=True,include=getattr(args,'include',None))
-        protected_before=protected_hashes(copy_root,plan['protected_paths'])
+        protected_before=protected_hashes(copy_root,protected)
         subject=copy_root/check.get('cwd','.')
         if not subject.resolve().is_relative_to(copy_root.resolve()) or not subject.resolve().is_dir():
             # The agent removed or replaced the directory the check runs in: record the check as failed
@@ -2068,7 +2161,7 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
             process={'exit_code':2,'cleanup_confirmed':False}
         output=(runroot/label/'stdout.jsonl').read_text() if (runroot/label/'stdout.jsonl').exists() else ''
         result=scoring.evaluate(check.get('scorer'),receipts.get(index),process,output,summary['run_id'],summary['attempt_id'])
-        if process.get('cleanup_confirmed') is True and protected_hashes(copy_root,plan['protected_paths'])!=protected_before:
+        if process.get('cleanup_confirmed') is True and protected_hashes(copy_root,protected)!=protected_before:
             result.update(status='error',reason='acceptance_inputs_changed',task_status='unknown',score=None,test_counts=None)
         result['command_sha256']=hashlib.sha256(json.dumps(check['argv']).encode()).hexdigest()
         result['post_cancellation']=post_cancel
@@ -2865,7 +2958,7 @@ def parser():
                            if name == 'run' else 'Accept an extra project exclusion glob (default: none). Smoke takes no project snapshot.')
             q.add_argument('--include', action='append', default=[], metavar='PATTERN',
                            help='Copy paths into the project snapshot that a secret pattern (.env, .env.*, *.pem, *.key, '
-                                'id_rsa*, id_ed25519*) would skip, for example .env.example. Matches a file name, or a '
+                                'id_rsa*, id_ed25519*, id_ecdsa*, id_dsa*) would skip, for example .env.example. Matches a file name, or a '
                                 'project-relative path when it holds a slash; case is ignored. Never restores *.pem, *.key or '
                                 'id_*, a version-control directory, a built-in exclusion or a --exclude match. Repeatable '
                                 '(default: none; snapshots only).'

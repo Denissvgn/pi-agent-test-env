@@ -232,6 +232,10 @@ TABLE = (
            'A file or directory the plan requires is missing from the project.',
            ('Create the path in the project, or adapt required_paths, protected_paths and the stage '
             'cwd values of the plan.')),
+    Reason('project-unreadable', CONFIGURATION,
+           'A file or directory of the project cannot be read, so the project cannot be copied.',
+           ('Fix the permissions of the path named in the message, or add an --exclude pattern for it, '
+            'then re-run.')),
     Reason('project-too-large', CONFIGURATION,
            'The project copy exceeds the size limit.',
            ('Add --exclude patterns for generated or vendored files, stage a smaller checkout, or '

@@ -191,7 +191,9 @@ def execute(args,attempt,lab):
     if admission is not None:admission.revalidate()
     workspace=runroot/'workspace';summary['workspace']=str(workspace)
     # Credential inspection of this snapshot accepts no link, so none is copied.
-    lab.snapshot(project,workspace,args.exclude,args.max_project_mb,include=getattr(args,'include',None),links=False)
+    includes=list(getattr(args,'include',None) or []);report={}
+    copied=lab.snapshot(project,workspace,args.exclude,args.max_project_mb,include=includes,links=False,report=report)
+    lab.report_copy(copied,report,includes,summary)
     try:
         if admission is not None:admission.ensure_snapshot_clean()
         _reserved_outputs(workspace,plan)
@@ -216,7 +218,10 @@ def execute(args,attempt,lab):
     args.frozen_agent_profile=agent_profiles.freeze(profile,runroot/'agent-profile')
     summary['agent_profile']={'id':profile['id'],'kind':profile['kind'],'sha256':agent_profiles.identity(profile),'loading':'unverified'}
     before=lab.tree_hashes(workspace);lab.save(runroot/'files-before.json',before)
-    protected=list(before);lab.save(runroot/'protected-before.json',lab.protected_hashes(workspace,protected))
+    protected=list(before);added=lab.protected_link_targets(workspace,protected)
+    if added:lab.save(runroot/'protected-links.json',{'schema':1,'added':added})
+    summary['protected_inputs']['link_targets']=added
+    lab.save(runroot/'protected-before.json',lab.protected_hashes(workspace,lab.effective_protected(runroot,protected)))
     summary['provenance']={'plan_sha256':plan['plan_sha256'],'input_manifest_sha256':manifest['manifest_sha256'],
         'runner_content_sha256':manifest['runner']['sha256'],'snapshot_sha256':provenance.digest(before),
         'configuration_sha256':provenance.digest({k:v for k,v in args._application_endpoint.items() if k!='api_key_env'}),
