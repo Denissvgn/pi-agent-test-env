@@ -111,8 +111,8 @@ record the result in a `PI-<release>.md` reference. Then:
 4. Append the line that `python3 tests/test_release_registry.py --freeze <release>`
    prints to `REVIEWED_IDENTITIES`. Never edit an earlier line: receipts bind
    those identities.
-5. Update the documentation and add a changelog fragment. The manifest is
-   regenerated when the release is prepared, as described below.
+5. Update the documentation, add a changelog fragment and regenerate
+   `skill/MANIFEST.sha256`, because steps 1–3 change files under `skill/`.
 
 The maintainer suite fails until steps 1–4 are complete. A stable claim still
 needs a native campaign on exact images (**needs Docker** and a person; see
@@ -185,8 +185,9 @@ Record the dated outcome, its cell counts, limits and lease choice in
 ## Review and merge
 
 Several agents change this repository at the same time. Every change takes the
-same path: one task, one branch, one pull request, one review of record and one
-merge.
+same path: a task, a branch, a pull request, a review of record and a merge.
+Each task normally has its own branch and pull request; the batch described
+below lets related tasks share them.
 
 ### What a pull request may touch
 

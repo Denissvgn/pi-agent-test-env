@@ -37,6 +37,11 @@ def assert_absent(case, pattern, text, flags=0):
     case.assertIsNone(re.search(pattern, text, flags), 'Unexpected: ' + pattern)
 
 
+def prose(text):
+    """The text without fenced code blocks, so a command cannot stand in for a sentence."""
+    return re.sub(r'```.*?```', '', text, flags=re.S)
+
+
 def sentences(text):
     return [part for part in re.split(r'(?<=[.;:])\s+', squash(text)) if part]
 
@@ -97,7 +102,6 @@ RULES = {
     ],
     'merge on the exact head with a merge commit': [
         r'every required check is green',
-        r'--require-check ci-ok',
         r'gh pr merge \S+ --merge --match-head-commit \S+',
         r'keep the branch',
     ],
@@ -106,6 +110,7 @@ RULES = {
     ],
     'manifest regenerated for package changes': [
         r'pull request that changes (package )?files( under skill/)? regenerates (skill/)?MANIFEST\.sha256',
+        r'other pull requests leave (skill/)?MANIFEST\.sha256 alone',
     ],
     'new commands are modules': [
         r'new commands are added as modules, not by editing the parser',
@@ -152,6 +157,50 @@ class WorkingRuleTests(unittest.TestCase):
                 assert_found(self, r'automatic Copilot review is read when one arrives.{0,200}?(absence|quota).{0,150}?does not block a merge', flat, re.I)
 
 
+    def test_the_merge_rule_names_the_ci_gate_in_prose(self):
+        # The command blocks also carry the option, so the sentences are checked without them.
+        for document, text in DOCUMENTS.items():
+            with self.subTest(document=document):
+                assert_found(self, r'--require-check ci-ok', squash(prose(text)), re.I)
+        rule = unit_with(CONTRIBUTING, 'the review gate passes with')
+        assert_found(self, r'review gate passes with --require-check ci-ok and the review of record', rule)
+
+    def test_the_manifest_rule_has_no_contrary_statement(self):
+        for document, text in DOCUMENTS.items():
+            with self.subTest(document=document):
+                for sentence in sentences(prose(text)):
+                    if re.match(r'other pull requests', sentence, re.I):
+                        assert_found(self, r'^other pull requests leave (skill/)?MANIFEST\.sha256 alone[.;]?$', sentence, re.I)
+                    assert_absent(self, r'\b(every|each|all|any) pull requests? (also )?(regenerates?|must regenerate)\b', sentence, re.I)
+                    assert_absent(self, r'\bMANIFEST\.sha256\b.*\b(is|are) (regenerated|rewritten) (only )?(when|at|by) (the )?release', sentence, re.I)
+
+    def test_adopting_a_release_regenerates_the_manifest_in_the_same_pull_request(self):
+        # Adoption steps 1 to 3 change files under skill/, so the strict package check needs a new manifest.
+        step = unit_with(CONTRIBUTING, 'Update the documentation')
+        assert_found(self, r'regenerate skill/MANIFEST\.sha256', step)
+        assert_absent(self, r'when the release is prepared', step)
+        steps = section(CONTRIBUTING, 'Adopting a new Pi release')
+        self.assertIn('skill/runtime/release_contracts.py', steps)
+
+    def test_the_code_freeze_is_stated_consistently_wherever_it_appears(self):
+        for document, text in DOCUMENTS.items():
+            blocks = [squash(unit) for unit in units(prose(text)) if re.search(r'code freeze', unit, re.I)]
+            self.assertTrue(blocks, document)
+            for block in blocks:
+                with self.subTest(document=document, block=block[:60]):
+                    assert_found(self, r'only documentation outside (those|the campaign identity) paths merges', block, re.I)
+                    assert_found(self, r'until (its|the) campaign is finished', block, re.I)
+                    for sentence in sentences(block):
+                        if re.search(r'\bmerges?\b', sentence) and re.search(r'freeze|campaign is finished', sentence, re.I):
+                            assert_found(self, r'only documentation', sentence, re.I)
+
+    def test_the_section_opening_does_not_deny_the_batch_exception(self):
+        opening = squash(section(CONTRIBUTING, 'Review and merge').strip().split('\n\n')[0])
+        assert_found(self, r'^Several agents change this repository at the same time', opening)
+        assert_found(self, r'batch', opening, re.I)
+        assert_absent(self, r'one task, one branch, one pull request, one review of record and one merge', opening, re.I)
+
+
 class ChecksBlockTests(unittest.TestCase):
     def commands(self):
         body = section(CONTRIBUTING, 'Checks')
@@ -194,6 +243,14 @@ class ChecksBlockTests(unittest.TestCase):
         for text, anchor in person_steps:
             with self.subTest(step=anchor):
                 assert_found(self, needs_person.pattern, unit_with(text, anchor), re.I)
+
+
+class CampaignApprovalTests(unittest.TestCase):
+    def test_a_person_confirms_the_environment_and_approves_the_frozen_manifest(self):
+        step = unit_with(CONTRIBUTING, 'a person confirms the model environment')
+        assert_found(self, r'needs a person', step, re.I)
+        assert_found(self, r'a person confirms the model environment before a campaign', step)
+        assert_found(self, r'and approves the frozen campaign manifest.{0,80}before run', step)
 
 
 class CampaignArithmeticTests(unittest.TestCase):

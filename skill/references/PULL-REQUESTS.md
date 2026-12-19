@@ -86,8 +86,8 @@ needs a person.
 A pull request adds one changelog fragment under `changes/` and never edits
 `CHANGELOG.md`. A pull request that changes package files regenerates
 `MANIFEST.sha256` (`scripts/export_skill.py --manifest-only`), because this
-repository's CI checks it strictly; on a conflict, regenerate it from the merged
-tree. New commands are added as modules, not by editing the parser. A native
+repository's CI checks it strictly; other pull requests leave `MANIFEST.sha256`
+alone. On a conflict, regenerate it from the merged tree. New commands are added as modules, not by editing the parser. A native
 qualification campaign binds `skill/scripts`, `skill/runtime`, `skill/assets`,
 `skill/docker`, `skill/examples` and `tools/qualification` into its source
 identity; after the code freeze, until the campaign is finished, only
