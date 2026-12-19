@@ -1,4 +1,9 @@
-"""Retention selection for sealed run logs. See SPEC.md."""
+"""Retention selection for sealed run logs.
+
+select returns the ids of the sealed, unprotected runs that a prune may delete,
+oldest first, after keep and older_than_days are applied. The full specification
+is the header comment of tests/test_run_retention.py.
+"""
 
 
 def select(runs, keep=None, older_than_days=None, now=None):
