@@ -238,7 +238,8 @@ class TableTests(Fixture):
                 # Another container of the same session must not stand in for this one.
                 engine.add(session.network + '-canary', {**labels, egress.ROLE_LABEL: 'canary'})
                 if inspect == 'found':
-                    engine.add(name, labels)
+                    # Found by its name alone: without its labels only the inspect says that it is still there.
+                    engine.add(name, labels if query == ONE else {})
                 elif query == ONE:
                     engine.add('renamed', labels)
                 session.containers[name] = None

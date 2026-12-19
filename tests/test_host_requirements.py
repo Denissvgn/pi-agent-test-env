@@ -218,6 +218,29 @@ class EnsureImageTests(Host):
                 self.assertFalse([call for call in self.calls() if call[0] in ('buildx', 'build', 'pull')])
                 self.assertFalse([call for call in self.calls() if 'another-candidate' in call])
 
+    def test_a_docker_command_that_fails_or_times_out_at_a_candidate_starts_no_build(self):
+        receipt = {'id': 'sha256:' + 'a' * 64, 'capabilities': {}}
+        refused = argparse.Namespace(returncode=1, stdout='', stderr='synthetic refusal of the daemon')
+        cases = {'a silent inspect': (['docker', 'image', 'inspect', 'first'], subprocess.TimeoutExpired('docker', 30), None),
+                 'a failed start': (['docker', 'image', 'inspect', 'first'], OSError('synthetic start failure'), None),
+                 'a refused tag': (['docker', 'image', 'tag', receipt['id'], 'wanted'], [refused], receipt)}
+        for name, (argv, answer, probed) in cases.items():
+            with self.subTest(case=name), contextlib.ExitStack() as stack:
+                args = lab.parser().parse_args(['ensure-image', '--policy', 'auto', '--pi-version', '1.5.2', '--image', 'first',
+                                                '--reuse', 'second'])
+                stack.enter_context(mock.patch.object(lab, 'require_host', return_value={}))
+                if probed:  # the first candidate is suitable, and only naming it as the wanted image fails
+                    args.image, args.reuse = 'wanted', ['second']
+                    stack.enter_context(mock.patch.object(lab, 'probe_image', side_effect=[lab.LabError('not here', 'image-missing'), probed]))
+                    stack.enter_context(mock.patch.object(lab, 'admit_image', return_value={}))
+                docker = stack.enter_context(mock.patch.object(lab.subprocess, 'run', side_effect=answer))
+                build = stack.enter_context(mock.patch.object(lab, 'limited_build', side_effect=AssertionError('a build started')))
+                with self.assertRaises(lab.LabError) as caught:
+                    lab.ensure_image(args)
+                self.assertEqual(caught.exception.reason, 'command-failed')
+                self.assertEqual([call.args[0] for call in docker.call_args_list], [argv])
+                build.assert_not_called()
+
     def test_a_remote_engine_starts_no_build(self):
         self.engine(host='ssh://builder.invalid')
         done = self.ensure()
@@ -452,6 +475,8 @@ class ReasonTests(unittest.TestCase):
                          {'docker-too-old': 'infrastructure', 'unsupported-engine': 'infrastructure', 'feature-requires-arm64': 'configuration'})
         self.assertTrue(reasons.remedy('docker-too-old').startswith(UPGRADE))
         self.assertIn(host_support.MINIMUM_ENGINE_TEXT, reasons.meaning('docker-too-old'))
+        # An old command in front of a new engine gets the same reason, so the remedy names both.
+        self.assertIn('`docker` command', reasons.remedy('docker-too-old'))
         self.assertLessEqual(lab.ENGINE_REASONS, reasons.CODES)
 
     def test_a_compiled_plan_warns_offline(self):

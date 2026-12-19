@@ -118,9 +118,9 @@ TABLE = (
             'Run the orchestrator on that host.')),
     Reason('docker-too-old', INFRASTRUCTURE,
            'The Docker engine is older than 25.0, the minimum of this runner.',
-           ('Upgrade Docker Engine or Docker Desktop to 25.0 or later, then re-run `doctor`. (25.0 is the '
-            'version of the engine, which `docker version` shows under Server; Docker Desktop has its own '
-            'version number.)')),
+           ('Upgrade Docker Engine or Docker Desktop to 25.0 or later, and the `docker` command itself when it '
+            'is older, then re-run `doctor`. (`docker version` shows the version of the engine under Server '
+            'and that of the command under Client; Docker Desktop has its own version number.)')),
     Reason('unsupported-engine', INFRASTRUCTURE,
            'The container engine behind the docker command is Podman, not Docker.',
            ('Install Docker Engine or Docker Desktop and make the `docker` command use it: remove the '
