@@ -40,6 +40,12 @@ atexit.register(lambda: open(os.environ['COUNTS'], 'w').write(json.dumps(counts)
 '''
 
 
+def resolves(path, **options):
+    """Whether a child process that is given the same descriptors finds something at `path` once it is resolved."""
+    probe = 'from pathlib import Path; import sys; sys.exit(0 if Path(sys.argv[1]).resolve().exists() else 1)'
+    return subprocess.run([sys.executable, '-c', probe, path], **options).returncode == 0
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -68,6 +74,20 @@ class Fixture(unittest.TestCase):
     def launched(self):
         return [item['operation'][0] for item in fake_docker.read_lines(self.state / 'launches.jsonl')]
 
+    def assertAsTheBaseDid(self, result, resolvable, reason, text):
+        """What the base did with a descriptor that is a pipe, decided by trying its path in a child.
+
+        macOS resolves /dev/fd/N and /dev/stdin to a path that can be opened, so the run reads the pipe once and
+        launches every stage. Linux resolves them to /proc/PID/fd/pipe:[N], which does not exist: the base refuses
+        such a path (c97a654 does exactly this) and so does the check; nothing is launched."""
+        if resolvable:
+            self.assertLaunchedEverything(result)
+            return
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(f'BLOCKED [{reason}]', result.stderr)
+        self.assertIn(text, result.stderr)
+        self.assertEqual(self.launched(), [])
+
     def assertLaunchedEverything(self, result):
         self.assertNotIn('BLOCKED', result.stderr)
         self.assertEqual(self.launched(), STAGES, result.stderr)
@@ -82,15 +102,19 @@ class OnePassInputTests(Fixture):
         os.write(writer, json.dumps(ENDPOINT).encode())
         os.close(writer)
         try:
-            result = self.run_cli('--endpoint', f'/dev/fd/{reader}', endpoint=False, pass_fds=(reader,))
+            name = f'/dev/fd/{reader}'
+            resolvable = resolves(name, pass_fds=(reader,))
+            result = self.run_cli('--endpoint', name, endpoint=False, pass_fds=(reader,))
         finally:
             os.close(reader)
-        self.assertLaunchedEverything(result)
+        self.assertAsTheBaseDid(result, resolvable, 'invalid-endpoint', 'No such file or directory')
 
-    def test_an_endpoint_from_standard_input_as_a_pipe_and_as_a_file(self):
+    def test_an_endpoint_from_standard_input_as_a_pipe(self):
+        resolvable = resolves('/dev/stdin', input='')
         result = self.run_cli('--endpoint', '/dev/stdin', endpoint=False, input=json.dumps(ENDPOINT))
-        self.assertLaunchedEverything(result)
-        (self.state / 'launches.jsonl').unlink()
+        self.assertAsTheBaseDid(result, resolvable, 'invalid-endpoint', 'No such file or directory')
+
+    def test_an_endpoint_from_standard_input_as_a_file(self):
         with open(self.endpoint) as redirected:
             result = self.run_cli('--endpoint', '/dev/stdin', endpoint=False, stdin=redirected)
         self.assertLaunchedEverything(result)
@@ -120,9 +144,18 @@ class OnePassInputTests(Fixture):
             os.close(reader)
         self.assertLaunchedEverything(result)
 
-    def test_a_prompt_file_from_standard_input(self):
+    def test_a_prompt_file_from_standard_input_as_a_pipe(self):
         self.plan.write_text(json.dumps({**PLAN, 'agents': [{'name': 'dev', 'prompt_file': '/dev/stdin', 'require_tools': ['read']}]}))
+        resolvable = resolves('/dev/stdin', input='')
         result = self.run_cli(input='Read the specification')
+        self.assertAsTheBaseDid(result, resolvable, 'invalid-plan', 'FileNotFoundError')
+
+    def test_a_prompt_file_from_standard_input_as_a_file(self):
+        self.plan.write_text(json.dumps({**PLAN, 'agents': [{'name': 'dev', 'prompt_file': '/dev/stdin', 'require_tools': ['read']}]}))
+        prompt = self.root / 'prompt.md'
+        prompt.write_text('Read the specification')
+        with open(prompt) as redirected:
+            result = self.run_cli(stdin=redirected)
         self.assertLaunchedEverything(result)
 
     def test_each_input_is_opened_as_often_as_before_the_check_existed(self):
