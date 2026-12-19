@@ -14,6 +14,10 @@ import uuid
 from resources import memory_bytes
 import ownership_registry
 
+class BuildError(ValueError):
+    """The bounded build was refused, failed, timed out or could not be cleaned up."""
+
+
 DOCKER_DIR = Path(__file__).resolve().parents[1] / 'docker'
 PINS_FILE = DOCKER_DIR / 'pins.json'
 BUNDLED_DOCKERFILE = DOCKER_DIR / 'Dockerfile'
@@ -107,9 +111,9 @@ def builder_options(name, limits, config_path, image, platform=None):
 def verify_builder(data, limits):
     host = data.get('HostConfig', {})
     if host.get('CpuPeriod') != 100000 or host.get('CpuQuota') != int(limits['cpus'] * 100000):
-        raise ValueError('BuildKit CPU quota was not applied; refusing the build')
+        raise BuildError('BuildKit CPU quota was not applied; refusing the build')
     if host.get('Memory') != memory_bytes(limits['memory']) or host.get('MemorySwap') != memory_bytes(limits['memory']):
-        raise ValueError('BuildKit memory/swap quota was not applied; refusing the build')
+        raise BuildError('BuildKit memory/swap quota was not applied; refusing the build')
     return {'container_id': data['Id'], 'image_id': data['Image'],
             'cpu_period': host['CpuPeriod'], 'cpu_quota': host['CpuQuota'],
             'memory_bytes': host['Memory'], 'memory_swap_bytes': host['MemorySwap']}
@@ -124,7 +128,7 @@ def limited_build(args, dockerfile, context, command):
     command(['docker','pull','--platform',args.platform,buildkit_image],timeout=300)
     buildkit=json.loads(command(['docker','image','inspect',buildkit_image]).stdout)[0]
     if buildkit.get('Os')+'/'+buildkit.get('Architecture')!=args.platform:
-        raise ValueError('BuildKit image architecture differs from selected native platform; refusing bootstrap')
+        raise BuildError('BuildKit image architecture differs from selected native platform; refusing bootstrap')
     name = 'pi-agentic-build-' + uuid.uuid4().hex[:12]
     registry=ownership_registry.CURRENT.get();registered=None
     if registry is not None:registered=registry.builder_intent(name,buildkit['Id'])
@@ -159,17 +163,17 @@ def limited_build(args, dockerfile, context, command):
                 result = subprocess.run(argv, stdout=sys.stderr, stderr=sys.stderr,
                                         timeout=limits['timeout_seconds'])
             except subprocess.TimeoutExpired as exc:
-                raise ValueError('Image build exceeded its wall-time budget; bounded builder is being removed') from exc
+                raise BuildError('Image build exceeded its wall-time budget; bounded builder is being removed') from exc
             if result.returncode:
-                raise ValueError(f'Image build failed ({result.returncode}); no unrestricted build fallback')
+                raise BuildError(f'Image build failed ({result.returncode}); no unrestricted build fallback')
         return receipt
     finally:
         if created:
             result = command(['docker', 'buildx', 'rm', '--force', name], timeout=120, required=False)
             if registered is not None and not result.returncode:
-                if not registry.confirm_absent(registered):raise ValueError('Builder absence unconfirmed')
+                if not registry.confirm_absent(registered):raise BuildError('Builder absence unconfirmed')
                 registry.release(registered,True)
             if result.returncode:
                 # Do not leave the build consuming resources merely because rm failed.
                 command(['docker', 'stop', 'buildx_buildkit_' + name + '0'], timeout=30, required=False)
-                raise ValueError(f'Builder cleanup failed; inspect/remove {name} before another run: {result.stderr.strip()}')
+                raise BuildError(f'Builder cleanup failed; inspect/remove {name} before another run: {result.stderr.strip()}')

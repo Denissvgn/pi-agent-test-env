@@ -49,7 +49,8 @@ class AttemptTests(unittest.TestCase):
                     self.assertEqual(initial['invocation']['status'],'not_started')
                     raise lab.LabError('synthetic-key private endpoint', 'missing-secret' if name=='endpoint_secret' else 'fixture-prerequisite')
                 stack.enter_context(mock.patch.object(lab,name,side_effect=fail))
-                self.assertEqual(lab.run_suite(a),2)
+                # A missing key is exit 3 (the epilog's "missing key"); the other prerequisites are blocked (2).
+                self.assertEqual(lab.run_suite(a),3 if name=='endpoint_secret' else 2)
                 result=lab.controls.read((top/'results/latest').resolve()/'result.json')
                 self.assertEqual(result['status'],'BLOCKED');self.assertTrue(result['sealed'])
                 self.assertIsNone(result['workspace']);self.assertIsNone(result['task_result']['score'])
@@ -72,14 +73,15 @@ class AttemptTests(unittest.TestCase):
     def test_unsafe_and_unwritable_output_emit_sanitized_record_without_fallback_writes(self):
         with tempfile.TemporaryDirectory() as td:
             top=Path(td);a=fixture(top);a.results_dir=str(top/'project/evidence')
+            # The evidence-free record is the command's stdout document.
             error=io.StringIO()
-            with contextlib.redirect_stderr(error),mock.patch.object(lab,'load_endpoint') as endpoint:
+            with contextlib.redirect_stdout(error),mock.patch.object(lab,'load_endpoint') as endpoint:
                 self.assertEqual(lab.run_suite(a),2)
             record=json.loads(error.getvalue());self.assertTrue(record['attempt_id'])
             self.assertEqual(record['persistence'],'unavailable');endpoint.assert_not_called()
             self.assertFalse((top/'project/evidence').exists())
             a.results_dir=str(top/'results');error=io.StringIO()
-            with mock.patch.object(outcomes.os,'mkdir',side_effect=PermissionError),contextlib.redirect_stderr(error):
+            with mock.patch.object(outcomes.os,'mkdir',side_effect=PermissionError),contextlib.redirect_stdout(error):
                 self.assertEqual(lab.run_suite(a),2)
             self.assertEqual(json.loads(error.getvalue())['infrastructure']['reason'],'evidence_destination_unavailable')
 

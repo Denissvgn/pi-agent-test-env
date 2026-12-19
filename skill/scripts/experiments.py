@@ -22,6 +22,10 @@ import release_contracts
 import parallel_contract
 
 class ExperimentError(ValueError):pass
+class ExperimentBusy(ExperimentError):
+    """Another controller holds the lease of the experiment."""
+class ExperimentStateError(ExperimentError):
+    """A record, sealed result or cleanup state of a prepared experiment is missing, changed or unconfirmed."""
 
 
 def object_fields(value,allowed,required=()):
@@ -202,9 +206,9 @@ def prepare(path,destination,lab,endpoint_path=None,session=None,catalog=None,*,
         for case in definition['cases']:
             name=case['name'];source=Path(case['project']);frozen=inputs/'sources'/name
             frozen.parent.mkdir(parents=True,exist_ok=True)
-            before=lab.tree_hashes(source)
-            copied=lab.snapshot(source,frozen,[],256)
-            if before!=lab.tree_hashes(source):raise ExperimentError('Source changed during freezing')
+            before=lab.project_hashes(source)
+            report={};copied=lab.snapshot(source,frozen,[],256,report=report);lab.report_copy(copied,report,[])
+            if before!=lab.project_hashes(source):raise ExperimentError('Source changed during freezing')
             source_receipts[name]={'source_sha256':provenance.digest(before),'snapshot_sha256':provenance.digest(lab.tree_hashes(frozen)),'copy':copied}
             for variant in definition['variants']:
                 plan=agent_profiles.apply(case['plan'],variant['agent_profile'])
@@ -277,15 +281,15 @@ def verify_plan_ownership(root,metadata,matrix,manifest,lab):
     by_pair={};owners={}
     for cell,pair in zip(matrix['cells'],pairs):
         path=cell.get('plan')
-        if not isinstance(path,str):raise ExperimentError('Missing frozen plan path')
+        if not isinstance(path,str):raise ExperimentStateError('Missing frozen plan path')
         try:lab.safe_relative(path)
-        except lab.LabError as exc:raise ExperimentError('Escaping frozen plan path') from exc
+        except lab.LabError as exc:raise ExperimentStateError('Escaping frozen plan path') from exc
         legacy='inputs/plans/'+pair[0]+'--'+pair[1]+'.json'
-        if path not in (expected[pair],legacy):raise ExperimentError('Frozen plan path does not belong to its case/variant pair')
-        if path in owners and owners[path]!=pair:raise ExperimentError('Cross-pair frozen plan alias rejected')
-        if pair in by_pair and by_pair[pair]!=path:raise ExperimentError('Inconsistent repetition plan paths')
+        if path not in (expected[pair],legacy):raise ExperimentStateError('Frozen plan path does not belong to its case/variant pair')
+        if path in owners and owners[path]!=pair:raise ExperimentStateError('Cross-pair frozen plan alias rejected')
+        if pair in by_pair and by_pair[pair]!=path:raise ExperimentStateError('Inconsistent repetition plan paths')
         owners[path]=pair;by_pair[pair]=path
-        if path not in manifest['files'] or not (root/path).is_file():raise ExperimentError('Missing frozen plan: '+path)
+        if path not in manifest['files'] or not (root/path).is_file():raise ExperimentStateError('Missing frozen plan: '+path)
     normalized={}
     for cell,pair in zip(matrix['cells'],pairs):
         profile_path=cell.get('agent_profile')
@@ -293,8 +297,8 @@ def verify_plan_ownership(root,metadata,matrix,manifest,lab):
             profile=agent_profiles.builtin() # Unambiguous older built-in archives.
         else:
             try:lab.safe_relative(profile_path)
-            except (lab.LabError,TypeError) as exc:raise ExperimentError('Unsafe frozen profile path') from exc
-            if profile_path not in manifest['files']:raise ExperimentError('Missing frozen agent profile')
+            except (lab.LabError,TypeError) as exc:raise ExperimentStateError('Unsafe frozen profile path') from exc
+            if profile_path not in manifest['files']:raise ExperimentStateError('Missing frozen agent profile')
             profile=agent_profiles.load(root/profile_path)
         key=(cell['plan'],agent_profiles.identity(profile))
         if key not in normalized:
@@ -306,55 +310,55 @@ def verify_plan_ownership(root,metadata,matrix,manifest,lab):
                 or any(not isinstance(agent,dict) or 'prompt_file' in agent for agent in plan['agents'])):
                 raise ExperimentError('Frozen plans require inline agent prompts')
             normalized[key]=provenance.digest(lab.validate_plan(plan,base,profile,external_bindings=metadata['schema']==3))
-        if normalized[key]!=cell.get('plan_sha256'):raise ExperimentError('Frozen normalized plan hash mismatch')
+        if normalized[key]!=cell.get('plan_sha256'):raise ExperimentStateError('Frozen normalized plan hash mismatch')
 
 
 def verify(root,lab):
     root=Path(root).absolute()
-    if root.is_symlink() or not root.is_dir():raise ExperimentError('Expected parent-held experiment directory')
+    if root.is_symlink() or not root.is_dir():raise ExperimentStateError('Expected parent-held experiment directory')
     if read_json(root/'experiment.json').get('document_type')=='application_experiment':
         import application_experiments
         return application_experiments.verify(root,lab)
     manifest=read_json(root/'integrity.json')
-    if provenance.digest(manifest['files'])!=manifest['fingerprint']:raise ExperimentError('Invalid experiment integrity fingerprint')
+    if provenance.digest(manifest['files'])!=manifest['fingerprint']:raise ExperimentStateError('Invalid experiment integrity fingerprint')
     for name,expected in manifest['files'].items():
         lab.safe_relative(name)
         current=root
         for part in Path(name).parts:
             current=current/part
-            if current.is_symlink():raise ExperimentError('Frozen input link rejected')
-        if lab.tree_hashes(current,include_ignored=True).get('.')!=expected:raise ExperimentError('Frozen experiment inputs changed: '+name)
+            if current.is_symlink():raise ExperimentStateError('Frozen input link rejected')
+        if lab.tree_hashes(current,include_ignored=True).get('.')!=expected:raise ExperimentStateError('Frozen experiment inputs changed: '+name)
     expected={name for name in manifest['files'] if name.startswith('inputs/')}
     actual={'inputs/'+name for name in lab.tree_hashes(root/'inputs',include_ignored=True)}
-    if expected!=actual:raise ExperimentError('Frozen input set changed')
+    if expected!=actual:raise ExperimentStateError('Frozen input set changed')
     metadata=read_json(root/'experiment.json');matrix=read_json(root/'matrix.json')
     if type(metadata.get('schema')) is not int or metadata['schema'] not in (1,2,3) or matrix.get('schema')!=metadata['schema']:
         raise ExperimentError('Unsupported experiment/matrix schema')
     if metadata['schema']==2:
         contract=parallel_contract.validate(metadata.get('concurrency'))
         if 'inputs/concurrency.json' not in manifest['files'] or read_json(root/'inputs/concurrency.json')!=contract:
-            raise ExperimentError('Frozen concurrency contract mismatch')
+            raise ExperimentStateError('Frozen concurrency contract mismatch')
     elif 'concurrency' in metadata and not (metadata['schema']==3 and metadata.get('mode')=='parallel'):
         raise ExperimentError('Serial experiment cannot acquire parallel mode')
     if metadata['schema']==3:
         import indexed_contract
         selected=indexed_contract.helper_contract(metadata.get('indexed_execution'))
         if metadata.get('mode')=='parallel':indexed_contract.parallel(metadata.get('concurrency'))
-        if read_json(root/'inputs/indexed-contract.json')!=selected:raise ExperimentError('Indexed contract changed')
+        if read_json(root/'inputs/indexed-contract.json')!=selected:raise ExperimentStateError('Indexed contract changed')
         for cell in matrix['cells']:
             bindingpath=cell.get('inference_bindings')
-            if bindingpath not in manifest['files']:raise ExperimentError('Missing frozen inference bindings')
+            if bindingpath not in manifest['files']:raise ExperimentStateError('Missing frozen inference bindings')
             bindings=read_json(root/bindingpath)
             plan=read_json(root/cell['plan']);names=[a['name'] for a in plan['agents']]
-            if not isinstance(bindings,dict) or set(bindings)!=set(names):raise ExperimentError('Ambiguous stage bindings')
+            if not isinstance(bindings,dict) or set(bindings)!=set(names):raise ExperimentStateError('Ambiguous stage bindings')
             for binding in bindings.values():
                 selected_binding=copy.deepcopy(binding);authority=selected_binding.pop('authority_id',None)
                 indexed_contract.identity(authority);indexed_contract.entry(selected_binding,lab.normalize_endpoint)
             import indexed_experiments
-            if cell['configuration_digest']!=indexed_experiments.cell_digest(root,metadata,cell,bindings):raise ExperimentError('Indexed configuration identity mismatch')
+            if cell['configuration_digest']!=indexed_experiments.cell_digest(root,metadata,cell,bindings):raise ExperimentStateError('Indexed configuration identity mismatch')
             first=bindings[plan['agents'][0]['name']]['configuration']['endpoint']
-            if read_json(root/cell['endpoint'])!=first:raise ExperimentError('Indexed first-stage endpoint mismatch')
-    if metadata['experiment_id']!=matrix['experiment_id']:raise ExperimentError('Matrix identity mismatch')
+            if read_json(root/cell['endpoint'])!=first:raise ExperimentStateError('Indexed first-stage endpoint mismatch')
+    if metadata['experiment_id']!=matrix['experiment_id']:raise ExperimentStateError('Matrix identity mismatch')
     verify_plan_ownership(root,metadata,matrix,manifest,lab)
     return metadata,matrix
 
@@ -429,9 +433,9 @@ def controller_lock(root):
     fd=os.open(Path(root)/'controller.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
     try:
         info=os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:raise ExperimentError('Unsafe experiment controller lease')
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:raise ExperimentStateError('Unsafe experiment controller lease')
         try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:raise ExperimentError('Another controller owns this experiment') from None
+        except BlockingIOError:raise ExperimentBusy('Another controller owns this experiment') from None
         yield
     finally:
         os.close(fd)
@@ -440,27 +444,27 @@ def controller_lock(root):
 def directory(root,name):
     current=Path(root)
     for part in Path(name).parts:
-        if part in ('.','..') or Path(name).is_absolute():raise ExperimentError('Unsafe experiment record path')
+        if part in ('.','..') or Path(name).is_absolute():raise ExperimentStateError('Unsafe experiment record path')
         current=current/part
-        if current.is_symlink():raise ExperimentError('Linked experiment record directory rejected')
+        if current.is_symlink():raise ExperimentStateError('Linked experiment record directory rejected')
         current.mkdir(exist_ok=True)
-        if not current.is_dir():raise ExperimentError('Expected experiment record directory')
+        if not current.is_dir():raise ExperimentStateError('Expected experiment record directory')
     return current
 
 
 def attempt_intents(root,cell):
     folder=Path(root)/'attempts'/cell['trial_id']
     if not folder.exists():return []
-    if folder.is_symlink():raise ExperimentError('Linked attempt directory')
+    if folder.is_symlink():raise ExperimentStateError('Linked attempt directory')
     intents=[read_json(p) for p in sorted(folder.glob('*.json'))]
-    if len({i['attempt_index'] for i in intents})!=len(intents):raise ExperimentError('Duplicate attempt index')
+    if len({i['attempt_index'] for i in intents})!=len(intents):raise ExperimentStateError('Duplicate attempt index')
     for intent in intents:
-        if intent['trial_id']!=cell['trial_id'] or not controls.valid_id(intent['attempt_id']) or not controls.valid_id(intent['run_id']):raise ExperimentError('Invalid attempt identity')
+        if intent['trial_id']!=cell['trial_id'] or not controls.valid_id(intent['attempt_id']) or not controls.valid_id(intent['run_id']):raise ExperimentStateError('Invalid attempt identity')
     intents=sorted(intents,key=lambda x:x['attempt_index'])
-    if [i['attempt_index'] for i in intents]!=list(range(1,len(intents)+1)) or len(intents)>3:raise ExperimentError('Missing primary/gapped attempt indices')
+    if [i['attempt_index'] for i in intents]!=list(range(1,len(intents)+1)) or len(intents)>3:raise ExperimentStateError('Missing primary/gapped attempt indices')
     experiment_id=read_json(Path(root)/'experiment.json')['experiment_id']
     for index,intent in enumerate(intents):
-        if intent['experiment_id']!=experiment_id or intent['configuration_digest']!=cell['configuration_digest'] or intent['retry_of_attempt_id']!=(intents[index-1]['attempt_id'] if index else None):raise ExperimentError('Attempt chain/configuration mismatch')
+        if intent['experiment_id']!=experiment_id or intent['configuration_digest']!=cell['configuration_digest'] or intent['retry_of_attempt_id']!=(intents[index-1]['attempt_id'] if index else None):raise ExperimentStateError('Attempt chain/configuration mismatch')
     return intents
 
 
@@ -502,15 +506,15 @@ def trial_args(root,metadata,cell,lab,session):
 def sealed_result(root,intent):
     path=Path(root)/'runs'/intent['run_id']/'result.json'
     if not path.exists():
-        if intent.get('result_sha256') or intent.get('status')=='finalized':raise ExperimentError('Sealed attempt result missing')
+        if intent.get('result_sha256') or intent.get('status')=='finalized':raise ExperimentStateError('Sealed attempt result missing')
         return None
     value=read_json(path)
-    if not isinstance(value,dict):raise ExperimentError('Malformed sealed attempt result')
-    if intent.get('result_sha256') and hashlib.sha256(path.read_bytes()).hexdigest()!=intent['result_sha256']:raise ExperimentError('Sealed attempt result changed')
+    if not isinstance(value,dict):raise ExperimentStateError('Malformed sealed attempt result')
+    if intent.get('result_sha256') and hashlib.sha256(path.read_bytes()).hexdigest()!=intent['result_sha256']:raise ExperimentStateError('Sealed attempt result changed')
     for field in ('experiment_id','trial_id','attempt_id','run_id','attempt_index','retry_of_attempt_id','configuration_digest'):
-        if value.get(field)!=intent[field]:raise ExperimentError('Sealed result identity/configuration mismatch')
-    if value.get('document_type')!='run_result' or value.get('schema')!=2 or value.get('sealed') is not True:raise ExperimentError('Incomplete/unsupported sealed attempt result')
-    if not isinstance(value.get('status'),str) or value['status'] not in {'PASS','FAIL','BLOCKED','INTERRUPTED','ASSISTED','RECOVERED'}:raise ExperimentError('Invalid sealed attempt outcome')
+        if value.get(field)!=intent[field]:raise ExperimentStateError('Sealed result identity/configuration mismatch')
+    if value.get('document_type')!='run_result' or value.get('schema')!=2 or value.get('sealed') is not True:raise ExperimentStateError('Incomplete/unsupported sealed attempt result')
+    if not isinstance(value.get('status'),str) or value['status'] not in {'PASS','FAIL','BLOCKED','INTERRUPTED','ASSISTED','RECOVERED'}:raise ExperimentStateError('Invalid sealed attempt outcome')
     dimensions={'infrastructure':{'not_started','ready','failed'},
         'invocation':{'not_started','invalid','verified','recovered'},
         'scoring':{'not_started','running','completed','skipped','error','cancelled'},
@@ -519,18 +523,18 @@ def sealed_result(root,intent):
     for section,allowed in dimensions.items():
         dimension=value.get(section)
         if (not isinstance(dimension,dict) or not isinstance(dimension.get('status'),str)
-            or dimension['status'] not in allowed):raise ExperimentError('Malformed sealed attempt dimension: '+section)
+            or dimension['status'] not in allowed):raise ExperimentStateError('Malformed sealed attempt dimension: '+section)
     if (not isinstance(value['infrastructure'].get('phase'),str)
         or not isinstance(value.get('termination'),dict)
         or not isinstance(value['termination'].get('reason'),str)):
-        raise ExperimentError('Malformed sealed attempt termination/infrastructure')
+        raise ExperimentStateError('Malformed sealed attempt termination/infrastructure')
     try:
         derived=outcomes.status(value)
         rows=value['agents']+value['checks']
         valid_rows=isinstance(value['agents'],list) and isinstance(value['checks'],list) and all(
             isinstance(row,dict) and isinstance(row.get('process'),dict) for row in rows)
-    except (KeyError,TypeError):raise ExperimentError('Malformed sealed attempt result') from None
-    if not valid_rows or type(value.get('exit_code')) is not int or derived!=(value['status'],value['exit_code']):raise ExperimentError('Inconsistent sealed attempt outcome')
+    except (KeyError,TypeError):raise ExperimentStateError('Malformed sealed attempt result') from None
+    if not valid_rows or type(value.get('exit_code')) is not int or derived!=(value['status'],value['exit_code']):raise ExperimentStateError('Inconsistent sealed attempt outcome')
     return value
 
 
@@ -552,13 +556,13 @@ def cleanup_known(root,intent,result):
 
 def controller_state(root):
     try:value=read_json(Path(root)/'state.json')
-    except (ValueError,OSError) as exc:raise ExperimentError('Missing/malformed experiment controller state') from exc
+    except (ValueError,OSError) as exc:raise ExperimentStateError('Missing/malformed experiment controller state') from exc
     if (not isinstance(value,dict) or type(value.get('schema')) is not int or value['schema'] not in (1,2)
         or not isinstance(value.get('status'),str) or value['status'] not in {'prepared','running','blocked','interrupted','completed','halted'}
         or (value['schema']==1 and ('active_attempt_id' not in value or value['active_attempt_id'] is not None and not controls.valid_id(value['active_attempt_id'])))
         or (value['schema']==2 and (not isinstance(value.get('active_attempts'),dict) or any(not controls.valid_id(k) or not isinstance(v,dict) or not controls.valid_id(v.get('trial_id')) or not controls.valid_id(v.get('run_id')) for k,v in value['active_attempts'].items())))
         or value.get('interruption_kind') not in (None,'explicit_controller_cancel')):
-        raise ExperimentError('Malformed experiment controller state')
+        raise ExperimentStateError('Malformed experiment controller state')
     return value
 
 
@@ -568,12 +572,12 @@ def stop_from_history(root,metadata,matrix,previous_state):
     for cell in matrix['cells']:
         for intent in attempt_intents(root,cell):
             result=sealed_result(root,intent)
-            if result is None:raise ExperimentError('Attempt result unavailable after reconciliation')
-            if not cleanup_known(root,intent,result):raise ExperimentError('Attempt cleanup unconfirmed; no new reservation admitted')
+            if result is None:raise ExperimentStateError('Attempt result unavailable after reconciliation')
+            if not cleanup_known(root,intent,result):raise ExperimentStateError('Attempt cleanup unconfirmed; no new reservation admitted')
             nonpass=nonpass or result['status']!='PASS'
     stop=metadata['policies']['on_failure']=='stop'
     if previous_state['status']=='halted' and (not stop or not nonpass):
-        raise ExperimentError('Inconsistent halted controller state: no supporting stop-policy failure history')
+        raise ExperimentStateError('Inconsistent halted controller state: no supporting stop-policy failure history')
     return stop and nonpass
 
 
@@ -661,7 +665,7 @@ def execute(root,lab,session=None,runner=None,resume=False,retry_trial=None,clea
                 with (root/'logs'/(intent['attempt_id']+'.txt')).open('w') as output,contextlib.redirect_stdout(output):
                     runner(args,initial_record=copy.deepcopy(intent['initial_record']))
                 result=sealed_result(root,intent)
-                if result is None:raise ExperimentError('Attempt result unavailable; later cells retained, no new runtime admitted')
+                if result is None:raise ExperimentStateError('Attempt result unavailable; later cells retained, no new runtime admitted')
                 relative='runs/'+intent['run_id']+'/result.json'
                 intent.update(status='finalized',result=relative,result_sha256=hashlib.sha256((root/relative).read_bytes()).hexdigest())
                 controls.atomic(path,intent);completed+=1;state['active_attempt_id']=None;controls.atomic(root/'state.json',state)
@@ -685,36 +689,36 @@ def cleanup_owned(root,intent,metadata,lab):
     run=Path(root)/'runs'/intent['run_id'];owned=[]
     for path in (run/'stages').glob('*/descriptor.json'):
         desc=read_json(path)
-        if desc.get('run_id')!=intent['run_id'] or desc.get('attempt_id')!=intent['attempt_id'] or desc.get('stage_id')!=path.parent.name or not controls.valid_id(desc['stage_id']):raise ExperimentError('Invalid abandoned stage identity')
+        if desc.get('run_id')!=intent['run_id'] or desc.get('attempt_id')!=intent['attempt_id'] or desc.get('stage_id')!=path.parent.name or not controls.valid_id(desc['stage_id']):raise ExperimentStateError('Invalid abandoned stage identity')
         expected=run/'controls'/desc['stage_id']
-        if Path(desc['control']).resolve()!=expected.resolve():raise ExperimentError('Invalid abandoned stage control source')
+        if Path(desc['control']).resolve()!=expected.resolve():raise ExperimentStateError('Invalid abandoned stage control source')
         state=read_json(path.parent/'state.json')
         owned.append({'container':desc['container'],'control':str(expected.resolve()),'image':metadata['execution']['image'],
                       'already_clean':state.get('status')=='finalized' and state.get('cleanup_confirmed') is True})
     for path in (run/'image-probes').glob('*.json'):
         desc=read_json(path)
-        if any(desc.get(k)!=intent[k] for k in ('run_id','attempt_id')) or desc.get('image')!=metadata['execution']['image']:raise ExperimentError('Invalid abandoned probe identity')
+        if any(desc.get(k)!=intent[k] for k in ('run_id','attempt_id')) or desc.get('image')!=metadata['execution']['image']:raise ExperimentStateError('Invalid abandoned probe identity')
         owned.append({'container':desc['container'],'control':desc['control'],'image':desc['image'],
                       'already_clean':(desc.get('process') or {}).get('cleanup_confirmed') is True})
     if not owned and run.exists():
         progress=read_json(run/'summary.json') if (run/'summary.json').exists() else intent['initial_record']
-        if progress.get('probe_receipt_contract')!=1:raise ExperimentError('Unregistered legacy runtime ownership cannot be proven; no cleanup or new trial admitted')
+        if progress.get('probe_receipt_contract')!=1:raise ExperimentStateError('Unregistered legacy runtime ownership cannot be proven; no cleanup or new trial admitted')
     observations=[]
     with resources.admission_lock(lab.default_lock_file(),0):
         for item in owned:
             name=item['container']
-            if not re.fullmatch(r'pi-lab-(?:probe-)?[a-f0-9]{10,12}',name):raise ExperimentError('Unsafe abandoned container name')
+            if not re.fullmatch(r'pi-lab-(?:probe-)?[a-f0-9]{10,12}',name):raise ExperimentStateError('Unsafe abandoned container name')
             if item['already_clean']:observations.append({'container':name,'cleanup':'previously_confirmed'});continue
             result=lab.command(['docker','container','inspect',name,'--format','{{json .Mounts}}\n{{.Image}}'],timeout=10,required=False)
             if result.returncode:
-                if 'No such container' not in result.stderr:raise ExperimentError('Cannot independently inspect abandoned writer; pending cells retained')
+                if 'No such container' not in result.stderr:raise ExperimentStateError('Cannot independently inspect abandoned writer; pending cells retained')
                 observations.append({'container':name,'cleanup':'confirmed_absent'});continue
             lines=result.stdout.splitlines();mounts=json.loads(lines[0])
-            if len(lines)!=2 or lines[1]!=item['image'] or not any(m.get('Destination')=='/opt/pi-control' and m.get('Source')==item['control'] and m.get('RW') is False for m in mounts):raise ExperimentError('Abandoned container ownership did not match; refusing to remove it')
+            if len(lines)!=2 or lines[1]!=item['image'] or not any(m.get('Destination')=='/opt/pi-control' and m.get('Source')==item['control'] and m.get('RW') is False for m in mounts):raise ExperimentStateError('Abandoned container ownership did not match; refusing to remove it')
             removed=lab.command(['docker','rm','--force',name],timeout=30,required=False)
-            if removed.returncode:raise ExperimentError('Abandoned writer cleanup failed; pending cells retained')
+            if removed.returncode:raise ExperimentStateError('Abandoned writer cleanup failed; pending cells retained')
             absent=lab.command(['docker','container','inspect',name],timeout=10,required=False)
-            if absent.returncode==0 or 'No such container' not in absent.stderr:raise ExperimentError('Abandoned writer absence unconfirmed')
+            if absent.returncode==0 or 'No such container' not in absent.stderr:raise ExperimentStateError('Abandoned writer absence unconfirmed')
             observations.append({'container':name,'cleanup':'matched_removed_and_absent'})
         # Keep sensitive filesystem cleanup under the same host writer lease.
         import application_credentials
@@ -731,7 +735,7 @@ def reconcile(root,metadata,matrix,lab,cleanup=None):
             incomplete=None
             try:result=sealed_result(root,intent)
             except json.JSONDecodeError:
-                if intent.get('result_sha256') or intent.get('status')=='finalized':raise ExperimentError('Sealed attempt result corrupted; original attempt will not be replaced') from None
+                if intent.get('result_sha256') or intent.get('status')=='finalized':raise ExperimentStateError('Sealed attempt result corrupted; original attempt will not be replaced') from None
                 bad=run/'result.json';archive=run/('interrupted-result-'+str(uuid.uuid4())+'.json')
                 os.rename(bad,archive);incomplete={'path':str(archive.relative_to(root)),'sha256':hashlib.sha256(archive.read_bytes()).hexdigest()};result=None
             if result is not None:
@@ -744,7 +748,7 @@ def reconcile(root,metadata,matrix,lab,cleanup=None):
                 if (run/'summary.json').exists():
                     try:record=read_json(run/'summary.json')
                     except json.JSONDecodeError:record=copy.deepcopy(intent['initial_record'])
-                    if any(record.get(k)!=intent[k] for k in ('run_id','attempt_id','experiment_id','trial_id','configuration_digest')):raise ExperimentError('Abandoned progress identity mismatch')
+                    if any(record.get(k)!=intent[k] for k in ('run_id','attempt_id','experiment_id','trial_id','configuration_digest')):raise ExperimentStateError('Abandoned progress identity mismatch')
                     attempt=outcomes.Attempt.attach_unsealed(run,record)
                 else:
                     args=trial_args(root,metadata,cell,lab,None)

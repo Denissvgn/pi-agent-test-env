@@ -262,7 +262,7 @@ def admission(lab,args,attempt,registry,smoke=False):
     elif smoke:names=['smoke-agent'];plan=None
     else:
         import agent_profiles
-        profile=agent_profiles.load(args.agent_profile) if getattr(args,'agent_profile',None) else agent_profiles.builtin()
+        profile=lab.load_agent_profile(args.agent_profile) if getattr(args,'agent_profile',None) else agent_profiles.builtin()
         planpath, raw = getattr(args, '_loaded_plan', None) or lab.load_plan(args.plan)
         plan=lab.validate_plan(raw,planpath.parent,profile,external_bindings=bool(frozen))
         lab.budget_overrides(args,plan)  # admission below must see the budgets the stages will run with

@@ -250,7 +250,7 @@ class DispatchTests(unittest.TestCase):
 
     def test_compiled_tamper_and_explicit_runtime_override_reject_zero_execution_effects(self):
         self.build();args,attempt=self.attempt();args._explicit_options={'--image'}
-        with self.assertRaises(ValueError):dispatch.prepare(args,attempt,lab)
+        with self.assertRaises(lab.LabError):dispatch.prepare(args,attempt,lab)
         args,attempt=self.attempt();plan=Path(args.compiled_plan);plan.chmod(0o600);plan.write_bytes(plan.read_bytes()+b' ')
         with self.assertRaises(ValueError):dispatch.prepare(args,attempt,lab)
         self.host.assert_not_called();self.probe.assert_not_called();self.assertEqual(self.calls,[])
@@ -259,7 +259,7 @@ class DispatchTests(unittest.TestCase):
         self.build()
         for flag,field,value in [('--uid','uid',0),('--gid','gid',0),('--host-gateway','host_gateway',True)]:
             args,attempt=self.attempt();args._explicit_options={flag};setattr(args,field,value)
-            with self.subTest(flag=flag),self.assertRaises(ValueError):dispatch.prepare(args,attempt,lab)
+            with self.subTest(flag=flag),self.assertRaises(lab.LabError):dispatch.prepare(args,attempt,lab)
         self.host.assert_not_called();self.probe.assert_not_called();self.assertEqual(self.calls,[])
 
     def test_empty_segment_list_cannot_claim_observed_profile_loading(self):
@@ -313,7 +313,7 @@ class DispatchTests(unittest.TestCase):
         (self.project/'.env').write_text('PRIVATE_TEST_KEY='+APP_KEY+'\n')
         original={str(path.relative_to(self.project)):path.read_bytes() for path in self.project.rglob('*') if path.is_file()}
         with mock.patch.object(lab,'snapshot',side_effect=AssertionError('Sensitive source must never be copied')) as snapshot:
-            with self.assertRaises(ValueError):dispatch.prepare(args,attempt,lab)
+            with self.assertRaises(lab.LabError):dispatch.prepare(args,attempt,lab)
         snapshot.assert_not_called();self.host.assert_not_called();self.probe.assert_not_called()
         self.assertEqual(self.calls,[])
         self.assertFalse((attempt.root/'workspace').exists())

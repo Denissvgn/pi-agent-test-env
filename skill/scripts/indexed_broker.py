@@ -41,9 +41,7 @@ def doctor(args,lab):
     catalog=Catalog(lab.normalize_endpoint,args.catalog_dir,args.secrets_dir)
     status=catalog.status(args.inference_env,args.session)
     if status['state']!='ready' or args.skip_network:
-        import json
-        print(json.dumps(status));return 0 if status['state']=='ready' else 2
+        lab.emit_document({'schema':1,'document_type':'doctor_report',**status},indent=None);return 0 if status['state']=='ready' else 2
     selected=copy.deepcopy(args);selected.id=args.inference_env
     value=health(selected,catalog)
-    import json
-    print(json.dumps(value));return 0 if value['state']=='ready' else 2
+    lab.emit_document({'schema':1,'document_type':'doctor_report',**value},indent=None);return 0 if value['state']=='ready' else 2

@@ -104,8 +104,10 @@ class AdmissionDiagnosticsTests(unittest.TestCase):
             error=ValueError(resources.ADMISSION_FAILURES['host-admission-busy'][0])
             error.reason='host-admission-busy';error.remedy=PRIVATE_URL
             attempt.fail(error);result=attempt.finalize()
-            self.assertEqual(result['infrastructure']['reason'],'ValueError')
-            self.assertNotIn('remedy',result['infrastructure'])
+            # The spoofed code and remedy are not trusted: the record holds a code, the table's own remedy and the class name.
+            self.assertEqual(result['infrastructure']['reason'],'internal-error')
+            self.assertEqual(result['infrastructure']['error_class'],'ValueError')
+            self.assertNotEqual(result['infrastructure'].get('remedy'),PRIVATE_URL)
             self.assertNotIn(PRIVATE_URL,json.dumps(result))
         for code in (CANARY, None, []):
             with self.subTest(code=code),self.assertRaises(ValueError) as caught:
@@ -245,7 +247,8 @@ class AdmissionDiagnosticsTests(unittest.TestCase):
                     policy=root/'policy';policy.write_text(PRIVATE_URL);argv+=['--resources',str(policy)]
                 with resources.admission_lock(lock) if fault=='busy' else contextlib.nullcontext():
                     result=subprocess.run(argv,env=env,capture_output=True,text=True,timeout=5)
-                self.assertEqual(result.returncode,2);self.assertEqual(result.stdout,'')
+                # Stdout is one image receipt document with the reason; the admission line stays on stderr.
+                self.assertEqual(result.returncode,2);self.assertEqual(json.loads(result.stdout)['document_type'],'image_receipt')
                 # A busy failure adds one text line that names the holder after the JSON line.
                 lines=result.stderr.splitlines();self.assertEqual(len(lines),2 if fault=='busy' else 1)
                 value=json.loads(lines[0]);self.assertEqual(value['document_type'],'admission_failure')

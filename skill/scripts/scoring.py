@@ -47,11 +47,15 @@ def freeze(contract,root):
     root.mkdir()
     hashes={};total=0
     for asset in contract['assets']:
-        fd=os.open(asset['source'],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
-        with os.fdopen(fd,'rb') as f:
-            info=os.fstat(f.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:raise ScorerError('Scorer sources must be regular non-linked files')
-            content=f.read(16*1024*1024+1)
+        try:
+            fd=os.open(asset['source'],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            with os.fdopen(fd,'rb') as f:
+                info=os.fstat(f.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:raise ScorerError('Scorer sources must be regular non-linked files')
+                content=f.read(16*1024*1024+1)
+        except OSError as exc:
+            # The asset is a file the plan names: a missing, linked or unreadable one is the plan's fault.
+            raise ScorerError('Scorer asset cannot be read: '+asset['target']+' ('+type(exc).__name__+')') from None
         total+=len(content)
         if total>16*1024*1024:raise ScorerError('Scorer assets exceed 16 MiB')
         dest=root/asset['target'];dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(content);dest.chmod(0o444)

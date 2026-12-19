@@ -42,14 +42,20 @@ def _variant_cell(args,attempt,selected,lab):
     return root,metadata,cell
 
 
+COMBINED='Run --compiled-plan with --project and without the options that the message names: the compiled plan fixes them. To change one, edit the source and compile a new plan with `compile-application-plan`.'
+
+
 def prepare(args,attempt,lab):
-    if not args.project or args.in_place or args.plan or args.endpoint or args.agent_profile or args.inference_env:
-        raise ValueError('Compiled application execution requires an isolated project and no competing selectors')
+    competing=[option for option,value in (('--plan',args.plan),('--endpoint',args.endpoint),('--agent-profile',args.agent_profile),
+        ('--inference-env',args.inference_env),('--in-place',args.in_place)) if value]
+    if competing or not args.project:
+        raise lab.LabError('--compiled-plan '+('cannot be combined with '+', '.join(competing) if competing else 'needs --project'),
+                           'invalid-arguments',COMBINED)
     forbidden={'--image','--profile','--platform','--browser-sandbox-policy','--environment','--resources',
         '--memory','--cpus','--pids-limit','--jobs','--network','--allow-browser-no-sandbox','--software-webgl',
         '--allow-setup-network','--allow-check-network','--score-after-cancel','--uid','--gid','--host-gateway'}
-    if forbidden & set(getattr(args,'_explicit_options',())):
-        raise ValueError('Compiled runtime and policy overrides are not permitted')
+    overrides=sorted(forbidden & set(getattr(args,'_explicit_options',())))
+    if overrides:raise lab.LabError('--compiled-plan fixes the runtime and its policies; omit '+', '.join(overrides),'invalid-arguments',COMBINED)
     selected=preparation.load_compiled(args.compiled_plan,verify_runner=True)
     owner=_variant_cell(args,attempt,selected,lab)
     root=Path(selected['root']);frozen=attempt.root/'compiled';frozen.mkdir(mode=0o700)
@@ -143,8 +149,19 @@ def prepare(args,attempt,lab):
         redactor=credentials.Redactor(args._application_values)
         if (redactor.contains(c.canonical(manifest)) or not credentials.workspace_inspected_clean(project,redactor)
                 or not credentials.workspace_inspected_clean(frozen,redactor)):
-            raise ValueError('Credential-bearing or uninspectable prepared inputs rejected')
+            # The scan answers only yes or no. Two plain mistakes have a reason of their own.
+            if not project.is_dir():raise lab.LabError('Choose a project directory','invalid-project')
+            omitted=[];lab.tree_hashes(project,omitted=omitted)
+            for row in omitted:
+                if row['rule'].startswith('unreadable:'):
+                    raise lab.LabError('Project path cannot be read: '+lab.printable(row['path']),'project-unreadable',lab.WHOLE_PROJECT_REMEDY)
+            raise lab.LabError('Credential-bearing or uninspectable prepared inputs rejected','application-credentials',
+                'Keep credential values out of the project and of the source of the compiled plan. The scan for them also refuses links, special files and unreadable paths in the project, more than 10,000 entries and more than 256 MiB.')
     attempt.persist()
+
+
+class DeclaredOutputError(ValueError):
+    """A report or artifact path of the compiled plan is already taken in the project."""
 
 
 def _reserved_outputs(workspace,plan):
@@ -154,8 +171,8 @@ def _reserved_outputs(workspace,plan):
             for part in Path(relative).parts:
                 current=current/part
                 if current.is_symlink() or current.exists() and not current.is_dir():
-                    raise ValueError('Declared output collides with original project input')
-            if current.exists():raise ValueError('Declared output already exists')
+                    raise DeclaredOutputError('Declared output collides with original project input')
+            if current.exists():raise DeclaredOutputError('Declared output already exists')
 
 
 def _copy_outputs(workspace,stage,context,values):
@@ -186,7 +203,10 @@ def execute(args,attempt,lab):
     admission=args._application_authority;remote=getattr(args,'_parallel_session',None)
     if admission is not None:admission.revalidate()
     workspace=runroot/'workspace';summary['workspace']=str(workspace)
-    lab.snapshot(project,workspace,args.exclude,args.max_project_mb)
+    # Credential inspection of this snapshot accepts no link, so none is copied.
+    includes=list(getattr(args,'include',None) or []);report={}
+    copied=lab.snapshot(project,workspace,args.exclude,args.max_project_mb,include=includes,links=False,report=report)
+    lab.report_copy(copied,report,includes,summary)
     try:
         if admission is not None:admission.ensure_snapshot_clean()
         _reserved_outputs(workspace,plan)
@@ -196,13 +216,15 @@ def execute(args,attempt,lab):
         raise
     summary['infrastructure']['phase']='host';summary['host']=lab.require_host(args)
     if not application_execution._same_policy(args.resource_report['effective'],plan['runtime']['resources']):
-        raise ValueError('Host capacity cannot preserve the frozen resource policy')
+        raise lab.LabError('Host capacity cannot preserve the frozen resource policy','docker-resources-unusable',
+            'Give Docker the CPU and memory that the plan was compiled for (Docker Desktop: Settings, Resources), or compile a new plan with limits that this host can hold and with jobs and max_parallelism no higher than the CPU limits.')
     args.frozen_browser_security=lab.browser_security.freeze(args,runroot/'browser-security')
     summary['browser_security']=copy.deepcopy(args.frozen_browser_security)
     image=lab.probe_image(args,args.image);summary['image']=image
     args.release_contract=lab.admit_image(image,plan['runtime']['pi_release']);args.observed_pi_version=args.release_contract['release']
     if image['id']!=plan['runtime']['image_id'] or image['platform']!=plan['runtime']['platform']:
-        raise ValueError('Observed runtime differs from compiled runtime')
+        raise lab.LabError('Observed runtime differs from compiled runtime: image '+image['id']+' for '+image['platform'],'image-missing',
+            'Load the exact image '+plan['runtime']['image_id']+' that the plan was compiled for, or compile a new plan with a runtime receipt of the image you have.')
     summary['release_contract']=args.release_contract
     observation=c.loads(agent_profiles.read_asset(root/'runtime-receipt.json'))
     browser_admission=observation['browser_admission']
@@ -211,7 +233,10 @@ def execute(args,attempt,lab):
     args.frozen_agent_profile=agent_profiles.freeze(profile,runroot/'agent-profile')
     summary['agent_profile']={'id':profile['id'],'kind':profile['kind'],'sha256':agent_profiles.identity(profile),'loading':'unverified'}
     before=lab.tree_hashes(workspace);lab.save(runroot/'files-before.json',before)
-    protected=list(before);lab.save(runroot/'protected-before.json',lab.protected_hashes(workspace,protected))
+    protected=list(before);added=lab.protected_link_targets(workspace,protected)
+    if added:lab.save(runroot/'protected-links.json',{'schema':1,'added':added})
+    summary['protected_inputs']['link_targets']=added
+    lab.save(runroot/'protected-before.json',lab.protected_hashes(workspace,lab.effective_protected(runroot,protected)))
     summary['provenance']={'plan_sha256':plan['plan_sha256'],'input_manifest_sha256':manifest['manifest_sha256'],
         'runner_content_sha256':manifest['runner']['sha256'],'snapshot_sha256':provenance.digest(before),
         'configuration_sha256':provenance.digest({k:v for k,v in args._application_endpoint.items() if k!='api_key_env'}),
@@ -230,7 +255,7 @@ def execute(args,attempt,lab):
     values=args._application_values
     boundary=lab.run_stage(args,image['id'],runroot,workspace,'boundary',['boundary'],network='none',redaction_secrets=values)
     attempt.process(boundary)
-    if boundary['exit_code'] or boundary.get('cleanup_confirmed') is not True:raise ValueError('Application boundary admission failed')
+    if boundary['exit_code'] or boundary.get('cleanup_confirmed') is not True:raise lab.LabError('Application boundary admission failed; inspect boundary/stderr.log','isolation-probe-failed')
     indexed=getattr(args,'_indexed_session',None)
     if indexed:
         summary['inference_admission']={'contract_sha256':provenance.digest(indexed.contract),
@@ -245,7 +270,7 @@ def execute(args,attempt,lab):
     key=lab.endpoint_secret(endpoint,args) if indexed or remote else args._application_key
     preflight=lab.run_stage(args,image['id'],runroot,workspace,'preflight',['preflight'],endpoint=endpoint,secret=key,timeout=150,redaction_secrets=values)
     attempt.process(preflight)
-    if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:raise ValueError('Application inference admission failed')
+    if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:raise lab.LabError('Application inference admission failed; inspect preflight/stderr.log','preflight-failed')
     summary['infrastructure'].update(status='ready',phase='agents')
     completed={};projections={};sealed_inputs={};any_failed=False;any_recovered=False
     incoming={(item['stage_id'],item['artifact_id']) for stage in plan['stages'] for item in stage['input_artifacts']}

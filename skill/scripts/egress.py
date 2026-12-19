@@ -27,6 +27,7 @@ from urllib.parse import urlsplit, urlunsplit
 import uuid
 
 import ownership_registry
+import reasons
 import stage_control as controls
 
 MODE = 'endpoint-only'
@@ -52,31 +53,10 @@ CANARY_BLOCKED = ('unreachable', 'timeout')
 HOST_BLOCKED = ('unreachable',)
 NAME_BLOCKED = ('unresolved', 'timeout')
 
-REMEDIES = {
-    'network-mode-refused': 'Use --network none, bridge, endpoint-only or the name of an existing user-defined '
-                            'Docker network. host and container:<id> remove the network boundary of the child; '
-                            'they are accepted only with --allow-host-network after reading SECURITY.md.',
-    'feature-conflict': 'Use --network endpoint-only only with a plain run, smoke or preflight and an explicit or '
-                        'saved endpoint. Experiment commands, --inference-env and indexed or parallel execution, '
-                        'compiled application plans and native tool budgets manage their own networks: keep '
-                        '--network bridge for them.',
-    'egress-route-unsupported': 'Give the endpoint a host name in base_url (for a server on this host: '
-                                'host.docker.internal, with --host-gateway on Linux). An https URL with an IP '
-                                'literal cannot be relayed without failing the certificate check, and a loopback '
-                                'address means the container itself.',
-    'egress-not-contained': 'No key entered a container. Read network.proof in the run record, or run '
-                            '`doctor --egress-proof`, to see which probe reached what. Do not use endpoint-only '
-                            'on this Docker engine until the proof passes; update Docker, or choose another '
-                            'network mode knowing that it does not restrict destinations.',
-    'egress-relay-exited': 'The relay between the stage containers and the model endpoint is not running. Read '
-                           'egress/relay.log in the run directory and start a new run; no stage is started '
-                           'without the relay.',
-    'egress-proof-unavailable': 'Run `doctor` without --egress-proof to check Docker and the image, then repeat '
-                                'the proof with an admitted local image.',
-    'egress-cleanup-unconfirmed': 'Run `docker ps -a` and `docker network ls` with the filter '
-                                  f'label={SESSION_LABEL} and remove what is listed, or start any run under the '
-                                  'same host lock: the ownership registry reconciles its own leftovers.',
-}
+# Each reason's remedy is the one in reasons.py.
+REMEDIES = {code: reasons.remedy(code) for code in (
+    'network-mode-refused', 'feature-conflict', 'egress-route-unsupported', 'egress-not-contained',
+    'egress-relay-exited', 'egress-proof-unavailable', 'egress-cleanup-unconfirmed')}
 
 
 def _blocker(lab, message, reason):
@@ -247,7 +227,7 @@ class Session:
 
     def __init__(self, lab, args, image, helpers, upstream=None, mapped_host=None, evidence=None):
         if re.fullmatch(r'sha256:[a-f0-9]{64}', image or '') is None:
-            raise lab.LabError('The endpoint-only mode needs an immutable image identifier')
+            raise lab.LabError('The endpoint-only mode needs an immutable image identifier', 'internal-error')
         self.lab = lab
         self.args = args
         self.image = image

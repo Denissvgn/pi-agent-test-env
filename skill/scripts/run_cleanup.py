@@ -436,17 +436,25 @@ def cmd_cleanup(args):
     return report['exit_code']
 
 
-def status_line(runroot):
-    """One status line: how many labelled containers and networks of this run still exist."""
+def labelled_resources(runroot):
+    """The labelled containers and networks of this run that still exist, or why they cannot be counted."""
     run_id = run_identity(runroot)
     if run_id is None:
-        return 'Labelled Docker Resources: unknown (run identity unavailable)'
+        return {'state': 'unknown', 'detail': 'run identity unavailable'}
     try:
         containers = len(labelled('container', run_id, timeout=STATUS_SECONDS))
         networks = len(labelled('network', run_id, timeout=STATUS_SECONDS))
     except DockerUnavailable:
-        return 'Labelled Docker Resources: unknown (Docker cannot be asked)'
-    return f'Labelled Docker Resources: {containers} container(s), {networks} network(s) still exist for run {run_id}'
+        return {'state': 'unknown', 'detail': 'Docker cannot be asked'}
+    return {'state': 'counted', 'run_id': run_id, 'containers': containers, 'networks': networks}
+
+
+def labelled_line(value):
+    """The status line of labelled_resources(): built from the value, so one read serves the text and the JSON."""
+    if value['state'] == 'unknown':
+        return f"Labelled Docker Resources: unknown ({value['detail']})"
+    return (f"Labelled Docker Resources: {value['containers']} container(s), {value['networks']} network(s) "
+            f"still exist for run {value['run_id']}")
 
 
 def add_arguments(sub, default_lock, default_results=None):

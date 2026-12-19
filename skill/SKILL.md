@@ -381,6 +381,8 @@ separate /pi-state. Child outbox acknowledgements are untrusted observations.
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" status --run /path/to/run
+python3 "$SKILL_DIR/scripts/pi_lab.py" status --run /path/to/run --format json
+python3 "$SKILL_DIR/scripts/pi_lab.py" status --run /path/to/run --watch --interval 5
 python3 "$SKILL_DIR/scripts/pi_lab.py" extend-budget --run /path/to/run \
   --turns +10 --timeout +300 --wait-seconds 2
 python3 "$SKILL_DIR/scripts/pi_lab.py" steer --run /path/to/run --message "Focus on the declared acceptance cases"
@@ -431,6 +433,9 @@ host admission with --lock-wait-seconds rather than bypassing its lock.
 Known admission reasons and bounded nonsecret next actions are documented in
 [RESOURCES.md](references/RESOURCES.md); preserve sealed blocked outcomes instead
 of treating a busy lease as permission to dispatch through another lock.
+Every blocked run records one reason code in `result.json` (`infrastructure.reason`,
+repeated in `verdict.reason`); [REASON-CODES.md](references/REASON-CODES.md) lists each
+code with its meaning, attribution and remedy.
 Repair Docker/sandbox access on the parent; do not mount Docker into children or install
 packages into the model server. Browser sandbox/software rendering exceptions
 require explicit approval for trusted local tests.
@@ -443,7 +448,14 @@ image/Pi/model/configuration, budgets, actual invocations, test counts, assistan
 failed/unscorable cells, remaining findings and artifact links.
 
 Run exit/status: clean autonomous PASS=0; FAIL/ASSISTED/RECOVERED=1;
-BLOCKED/INTERRUPTED=2. doctor/secrets missing key uses 3; run/smoke seal BLOCKED/2.
+BLOCKED/INTERRUPTED=2. A missing key exits 3 from doctor, secrets, preflight, run and
+smoke; run/smoke still seal BLOCKED with exit_code 2 in their record.
+`status --watch` waits for the run to be sealed, so a run whose supervisor died is
+watched until Ctrl-C (exit 130); with `--format json` it prints one compact object
+per poll, and it exits with the sealed exit code (2 for a missing key). A
+`--watch` on a path that is not a run directory, or on a directory removed during
+the watch, fails at once as `run-not-found`; a directory without a summary yet is
+watched.
 Invocation validity, task correctness, assistance and infrastructure are separate.
 Compiled application completion is an additional independent gate; report
 incompleteness remains a failure even with valid invocation and a passing task

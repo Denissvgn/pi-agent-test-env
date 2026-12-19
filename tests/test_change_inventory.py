@@ -215,8 +215,9 @@ class ShapesOfChange(unittest.TestCase):
             source = Path(td) / 'source'
             source.mkdir()
             (source / 'locked.txt').write_text('synthetic')
-            with mock.patch.object(lab.shutil, 'copy2', side_effect=copy), self.assertRaises(PermissionError):
+            with mock.patch.object(lab.shutil, 'copy2', side_effect=copy), self.assertRaises(lab.LabError) as stopped:
                 lab.snapshot(source, Path(td) / 'copy', [], 10)
+            self.assertEqual(stopped.exception.reason, 'project-unreadable')
             with mock.patch.object(lab.shutil, 'copy2', side_effect=copy):
                 result = lab.snapshot(source, Path(td) / 'scored', [], 10, score_copy=True)
             self.assertEqual(result['skipped'], ['locked.txt [unreadable]'])

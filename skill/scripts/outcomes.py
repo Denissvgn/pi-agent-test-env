@@ -4,28 +4,75 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import uuid
 
 import stage_control as controls
-from diagnostics import LabError, failure_text
+from diagnostics import ENVIRONMENT_STATE_CODES, LabError, default_remedy, failure_text
+import reasons
 import lab_env
 import secret_store
 from resources import admission_diagnostic
 from application_credentials import CredentialError, Redactor
 
 
+def _budget_cause(exc):
+    """A budget or contract error names its own cause: a document that is not valid is the plan's fault,
+    an accounting that is unavailable is the runner's, and any other answer is not a blocker."""
+    reason = getattr(exc, 'reason', None)
+    if reason in ('contract_invalid', 'request_invalid'):
+        return 'invalid-plan'
+    return 'accounting-unavailable' if reason == 'accounting_unavailable' else reasons.INTERNAL_ERROR
+
+
+# Classes the runner defines, by what went wrong. Matched by name along the class hierarchy, so a
+# subclass follows its parent; a class that mixes causes has a subclass for each, made where the
+# error is raised. A class not listed here is internal-error. A value may be a function of the error.
+CAUSES={'ProfileError':'unsupported-agent-profile','ScorerError':'invalid-plan','ContractError':_budget_cause,
+        'PreparationError':'invalid-plan','VariantError':'invalid-experiment','ApplicationExecutionError':'accounting-unavailable',
+        'ApplicationExperimentError':'invalid-experiment','ExperimentError':'invalid-experiment',
+        'ExperimentBusy':'experiment-busy','ExperimentStateError':'experiment-state-unsafe',
+        'BudgetError':_budget_cause,'PatchError':'unsafe-workspace-patch','EndpointResponseError':'endpoint-error',
+        'BuildError':'image-build-failed','BrowserPolicySelectionError':'browser-policy-invalid',
+        'BrowserPolicyFileError':'runtime-modified','DeclaredOutputError':'invalid-plan'}
+CLASS_NAME=re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
+
+
+# The output state of the running command, shared with pi_lab (which reads and updates this object).
+OUTPUT = {'format': 'text', 'op': None, 'document': False}
+
+
+def reason_of(exc):
+    """The reason code of any exception: always a code from reasons.py, never a class name.
+
+    A LabError, EnvError, SecretError or ControlError names its own code; any other class is mapped by
+    what it says went wrong, and what the runner does not expect is internal-error."""
+    if isinstance(exc, (LabError, lab_env.EnvError, secret_store.SecretError, controls.ControlError)):
+        code = exc.reason if isinstance(exc.reason, str) else ''
+        if code in reasons.CODES:
+            return code
+        if isinstance(exc, lab_env.EnvError):
+            return ENVIRONMENT_STATE_CODES.get(exc.state, reasons.INTERNAL_ERROR)
+        return reasons.INTERNAL_ERROR
+    if isinstance(exc, CredentialError):
+        return CredentialError.reason
+    for kind in type(exc).__mro__:
+        cause = CAUSES.get(kind.__name__)
+        if callable(cause) and kind.__module__ != 'builtins':
+            cause = cause(exc)
+        if cause in reasons.CODES and kind.__module__ != 'builtins':
+            return cause
+    return reasons.INTERNAL_ERROR
+
+
 def failure_fields(exc, admission):
     """Only the admission catalog and runner-owned errors supply diagnostic fields."""
     if admission is not None:
         return admission
-    if isinstance(exc, LabError):
-        return {'reason': exc.reason or type(exc).__name__, 'remedy': exc.remedy}
-    if type(exc) is CredentialError:
-        return {'reason': CredentialError.reason}
-    if type(exc) is lab_env.EnvError:
-        return {'reason': exc.reason or type(exc).__name__}
-    return {'reason': type(exc).__name__}
+    code = reason_of(exc)
+    remedy = exc.remedy if isinstance(exc, LabError) and exc.remedy else default_remedy(code)
+    return {'reason': code, 'remedy': remedy}
 
 
 def error_digest(exc):
@@ -105,30 +152,10 @@ OUTCOME_ATTRIBUTION={'pass':'none','pass_recovered':'none','pass_assisted':'none
 # caller's input (plan, project, endpoint, key, image choice, options); infrastructure is the
 # host (Docker, admission lock, launch registry, inference queue, the runner itself). A reason
 # absent from this closed table, including any other exception class name, is infrastructure.
-BLOCKED_CONFIGURATION=frozenset((
-    # Class names recorded for uncoded errors whose raise sites validate caller input.
-    'LabError','ScorerError','ProfileError','JSONDecodeError',
-    'application-credentials','browser-policy-invalid','browser-sandbox-blocked','budget-override-invalid',
-    'image-incompatible','image-missing','in-place-inspection-error','in-place-linked-entry','invalid-project','missing-secret',
-    'model-not-found','resource-policy-invalid','secret-store-insecure','unsupported-agent-profile',
-    'python-version',
-    'unsupported-event-contract','unsupported-pi-release','unsupported-pi-settings',
-    'environment-broken','environment-invalid-input','environment-missing','environment-needs-confirmation',
-    'environment-needs-session','environment-no-environment',
-    'confirmation-conflict','confirmation-invalid','context-too-small','environment-corrupt',
-    'invalid-base-url','invalid-endpoint','invalid-session','missing-session',
-    'catalog-insecure','catalog-invalid','credential-unavailable','environment-configuration-changed',
-    'environment-index-stale','environment-not-found','environment-revoked','environment-unconfirmed',
-    'inference-authority-changed','inference-configuration-secret','inference-input-unsafe',
-    'selection-conflict','transient-retries-unsupported','unsupported-api-adapter',
-    'egress-route-unsupported','feature-conflict','network-mode-refused'))
-BLOCKED_INFRASTRUCTURE=frozenset((
-    'docker-cli-missing','docker-context-invalid','docker-daemon-unavailable','docker-error',
-    'docker-permission-denied','docker-remote',
-    'admission-error','admission-lock-insecure','admission-lock-unavailable','host-admission-busy',
-    'host-registry-capacity','host-registry-unsafe','inference-queue-expired','inference-quarantined',
-    'controller_lost','evidence_destination_unavailable','evidence_finalization_failed',
-    'egress-not-contained','egress-relay-exited','egress-cleanup-unconfirmed','egress-proof-unavailable'))
+# Both sets come from reasons.py. The class names are what records of earlier releases carry for
+# errors without a code; they stay configuration so that those records keep their attribution.
+BLOCKED_CONFIGURATION=reasons.codes_with(reasons.CONFIGURATION)|{'LabError','ScorerError','ProfileError','JSONDecodeError'}
+BLOCKED_INFRASTRUCTURE=reasons.codes_with(reasons.INFRASTRUCTURE)
 # Reason codes that name the model endpoint; either spelling of the separator is read.
 ENDPOINT_REASONS={'endpoint-unreachable':'endpoint_unreachable','endpoint-auth-failed':'endpoint_auth_failed',
                   'endpoint-error':'endpoint_error','chat-failed':'endpoint_error'}
@@ -465,8 +492,10 @@ class Attempt:
         reason = diagnostic['reason']
         guidance = diagnostic.get('remedy', '')
         if isinstance(exc, LabError):
+            # The remedy of a raise site may name a value; the table's own text is fixed.
             redactor = Redactor(secret_store.diagnostic_secrets())
-            reason, guidance = failure_text(reason, redactor), failure_text(guidance, redactor)
+            reason = failure_text(reason, redactor)
+            if exc.remedy:guidance = failure_text(guidance, redactor)
         self.record['infrastructure']['reason'] = reason
         if guidance:self.record['infrastructure']['remedy']=guidance
         else:self.record['infrastructure'].pop('remedy',None)
@@ -474,6 +503,12 @@ class Attempt:
             self.record['infrastructure']['registry_diagnostic']=diagnostic['registry_diagnostic']
         else:self.record['infrastructure'].pop('registry_diagnostic',None)
         self.record['infrastructure']['error_digest']=error_digest(exc)
+        # The class name of an unexpected error is not lost with its reason; it is a name and never a message.
+        name=type(exc).__name__
+        if (reason==reasons.INTERNAL_ERROR and not isinstance(exc,(LabError,controls.ControlError)) and admission_diagnostic(exc) is None
+                and CLASS_NAME.fullmatch(name)):
+            self.record['infrastructure']['error_class']=name
+        else:self.record['infrastructure'].pop('error_class',None)
         if self.record['scoring']['status']=='not_started':
             self.record['scoring'].update(status='skipped',reason='infrastructure_failure')
         elif self.record['scoring']['status']=='running':
@@ -522,8 +557,10 @@ class Attempt:
         try:controls.atomic(self.root/'summary.json',self.sealed)
         except (OSError,ValueError,controls.ControlError):
             import sys
-            print(json.dumps({'schema':2,'attempt_id':self.record['attempt_id'],
-                              'reason':'progress_view_unavailable','result_persisted':True}),file=sys.stderr)
+            # In json format stderr holds one failure object at most; this text line is for a person.
+            if OUTPUT['format'] != 'json':
+                print(json.dumps({'schema':2,'attempt_id':self.record['attempt_id'],
+                                  'reason':'progress_view_unavailable','result_persisted':True}),file=sys.stderr)
         return copy.deepcopy(self.sealed)
 
 

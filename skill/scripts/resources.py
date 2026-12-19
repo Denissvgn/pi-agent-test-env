@@ -17,28 +17,13 @@ import stat
 import threading
 import time
 from types import MappingProxyType
+import reasons
 import registry_diagnostics
 
-ADMISSION_FAILURES = MappingProxyType({
-    'host-registry-capacity': (
-        'The bounded host launch registry has insufficient capacity',
-        'Keep dependent execution stopped. Run `registry-compact` with the same lease to archive released records that no retained ownership needs; if pending, quarantined or owner-proof records still fill the registry, resolve them with registry-recover or the owner cleanup procedure. Do not delete records by hand or bypass the host lease.'),
-    'host-registry-unsafe': (
-        'Prior owned execution cannot be safely reconciled',
-        'Keep dependent execution stopped. Inspect the owner-only launch registry and confirm owned writer absence and sensitive cleanup before requesting recovery; do not delete records or bypass the host lease.'),
-    'host-admission-busy': (
-        'Another pi-agent-test-env operation holds the host lock; wait or use --lock-wait-seconds',
-        'Wait for the owning operation to finish, or use --lock-wait-seconds with a bounded value up to 3600. A holder record whose pid no longer exists is not a stuck lock: the kernel releases the lease when its process dies. Do not delete the lock or use another lock file to bypass admission.'),
-    'resource-policy-invalid': (
-        'The resource policy or admission wait is invalid',
-        'Review the resource policy and CLI overrides against RESOURCES.md. Use finite supported limits and a lock wait in 0..3600 seconds; correct the input before dispatch.'),
-    'admission-lock-insecure': (
-        'Refusing a symlinked admission-lock file',
-        'Use the reviewed same-user admission lock outside the project. Resolve the unsafe lock path with its owner before retrying; do not delete an active lock or substitute a bypass lock.'),
-    'admission-lock-unavailable': (
-        'The admission lock could not be accessed',
-        'Check access to the reviewed admission-lock directory and file on the parent host. Preserve existing lock ownership and do not bypass the lease.'),
-})
+# The codes of a failed admission, each with its message (the meaning) and remedy from reasons.py.
+ADMISSION_CODES = ('host-registry-capacity', 'host-registry-unsafe', 'host-admission-busy', 'resource-policy-invalid',
+                   'admission-lock-insecure', 'admission-lock-unavailable')
+ADMISSION_FAILURES = MappingProxyType({code: (reasons.meaning(code), reasons.remedy(code)) for code in ADMISSION_CODES})
 
 
 class AdmissionError(ValueError):
@@ -57,6 +42,10 @@ class AdmissionError(ValueError):
     @property
     def remedy(self):
         return admission_diagnostic(self).get('remedy', '')
+
+
+class DockerResourcesError(ValueError):
+    """Docker cannot hold the resource limits of the run; pi_lab.require_host gives it its reason code."""
 
 
 def admission_diagnostic(exc):
@@ -358,15 +347,15 @@ def configure(args, docker_info):
     cpus = docker_info.get('NCPU')
     memory = docker_info.get('MemTotal')
     if type(cpus) is not int or cpus < 1 or type(memory) is not int or memory <= 0:
-        raise ValueError('Docker did not report NCPU/MemTotal; cannot establish the resource budget')
+        raise DockerResourcesError('Docker did not report NCPU/MemTotal; cannot establish the resource budget')
     warnings = '\n'.join(docker_info.get('Warnings') or []).lower()
     if any(text in warnings for text in ('no memory limit support', 'no cpu cfs quota support', 'no swap limit support')):
-        raise ValueError('Docker reports missing CPU/memory/swap limit support; fix the daemon, not an unlimited fallback')
+        raise DockerResourcesError('Docker reports missing CPU/memory/swap limit support; fix the daemon, not an unlimited fallback')
     effective = copy.deepcopy(requested)
     cap_cpu = math.floor(cpus * requested['host_budget']['cpu_fraction'] * 1000) / 1000
     cap_mem = int(memory * requested['host_budget']['memory_fraction']) // (1024 ** 2) * (1024 ** 2)
     if cap_cpu < 0.1 or cap_mem < 64 * 1024 ** 2:
-        raise ValueError('Docker allocation is too small for the configured host-budget fractions')
+        raise DockerResourcesError('Docker allocation is too small for the configured host-budget fractions')
     for section in ('runtime', 'build'):
         effective[section]['cpus'] = min(float(requested[section]['cpus']), cap_cpu)
         effective[section]['memory'] = str(min(memory_bytes(requested[section]['memory']), cap_mem) // (1024 ** 2)) + 'm'

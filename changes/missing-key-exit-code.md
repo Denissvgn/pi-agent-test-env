@@ -1,0 +1,2 @@
+kind: upgrade-note
+A `run` or `smoke` whose endpoint key is missing now exits 3 (missing key), not 2, and still seals its record as BLOCKED with `exit_code` 2. Scripts that branch on exit code 2 for a missing key must test for 3. A blocked `run`, `smoke`, `preflight`, `doctor` or `ensure-image` prints its JSON document on stdout, where a few of these printed nothing before; the failure text stays on stderr.

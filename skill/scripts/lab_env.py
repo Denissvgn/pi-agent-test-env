@@ -34,6 +34,10 @@ EXIT_NO_ENV, EXIT_NEEDS_CONFIRM, EXIT_BROKEN = 10, 11, 12
 DUMMY_KEY = 'local-no-auth'
 
 
+class EndpointResponseError(ValueError):
+    """The model server answered, but not in the shape its API promises."""
+
+
 class EnvError(RuntimeError):
     def __init__(self, message, state='broken', reason=''):
         super().__init__(message)
@@ -333,7 +337,7 @@ def discover(base_url: str, api_key_env: str, timeout: float = 10.0, store=None)
 
 def model_entries(listing):
     if not isinstance(listing, dict) or not isinstance(listing.get('data'), list):
-        raise ValueError('/models must return a JSON object with a data array')
+        raise EndpointResponseError('/models must return a JSON object with a data array')
     return listing['data']
 
 

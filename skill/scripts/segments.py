@@ -21,7 +21,7 @@ from tool_repetition import REPEATED_TOOL_CALL_LIMIT
 def activate(runroot,desc,segment_id,logs):
     with controls.lock(runroot,desc['stage_id']):
         path=Path(runroot)/'stages'/desc['stage_id']/'state.json';state=controls.read(path)
-        if state['status']!='running':raise controls.ControlError('Segment requires running stage')
+        if state['status']!='running':raise controls.ControlError('Segment requires running stage', 'internal-error')
         state.update(segment_id=segment_id,logs=str(logs),revision=state['revision']+1)
         controls.atomic(path,state)
     return state
@@ -45,25 +45,25 @@ def freeze_session(runtime,session_id,cwd,model,target):
         folder=os.open('sessions',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=root)
         with os.scandir(folder) as entries:
             for index,entry in enumerate(entries):
-                if index>=128:raise controls.ControlError('Too many session candidates')
+                if index>=128:raise controls.ControlError('Too many session candidates', 'session-unusable')
                 if not entry.name.endswith('.jsonl'):continue
                 fd=os.open(entry.name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=folder)
                 with os.fdopen(fd,'rb') as stream:
                     info=os.fstat(stream.fileno())
-                    if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:raise controls.ControlError('Unsafe session file')
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:raise controls.ControlError('Unsafe session file', 'session-unusable')
                     body=stream.read(32*1024*1024+1)
-                if len(body)>32*1024*1024:raise controls.ControlError('Session exceeds limit')
+                if len(body)>32*1024*1024:raise controls.ControlError('Session exceeds limit', 'session-unusable')
                 records=[json.loads(line) for line in body.split(b'\n') if line.strip()]
-                if not all(isinstance(r,dict) for r in records):raise controls.ControlError('Malformed session records')
+                if not all(isinstance(r,dict) for r in records):raise controls.ControlError('Malformed session records', 'session-unusable')
                 if not records or records[0].get('id')!=session_id:continue
                 header=records[0]
-                if header.get('type')!='session' or header.get('version')!=3 or header.get('cwd')!=cwd:raise controls.ControlError('Unrelated session header')
+                if header.get('type')!='session' or header.get('version')!=3 or header.get('cwd')!=cwd:raise controls.ControlError('Unrelated session header', 'session-unusable')
                 for record in records[1:]:
                     msg=record.get('message',{})
-                    if isinstance(msg,dict) and msg.get('role')=='assistant' and (msg.get('provider')!='local-lab' or msg.get('model')!=model):raise controls.ControlError('Session model identity mismatch')
-                    if record.get('type')=='model_change' and (record.get('provider')!='local-lab' or record.get('modelId')!=model):raise controls.ControlError('Session model switch rejected')
+                    if isinstance(msg,dict) and msg.get('role')=='assistant' and (msg.get('provider')!='local-lab' or msg.get('model')!=model):raise controls.ControlError('Session model identity mismatch', 'session-unusable')
+                    if record.get('type')=='model_change' and (record.get('provider')!='local-lab' or record.get('modelId')!=model):raise controls.ControlError('Session model switch rejected', 'session-unusable')
                 matches.append(body)
-        if len(matches)!=1:raise controls.ControlError('Missing/ambiguous exact session')
+        if len(matches)!=1:raise controls.ControlError('Missing/ambiguous exact session', 'session-unusable')
         target.write_bytes(matches[0]);target.chmod(0o644)
         return hashlib.sha256(matches[0]).hexdigest()
     finally:
@@ -188,7 +188,7 @@ def execute(lab,args,image,runroot,workspace,label,task,endpoint,secret,desc,acc
             segment_task['release_contract'] = release_contracts.identity(segment_task['pi_release'])
             if directive:
                 if records[-1].get('execution_identity') != execution_identity:
-                    raise controls.ControlError('Cannot continue across Pi release/image/contract identities')
+                    raise controls.ControlError('Cannot continue across Pi release/image/contract identities', 'session-unusable')
                 if task.get('application_execution'):
                     segment_task['application_continuation']={'schema':1,'command_id':directive['id'],
                         'continues_segment_id':records[-1]['segment_id'],'message':directive['message'],
@@ -246,7 +246,7 @@ def execute(lab,args,image,runroot,workspace,label,task,endpoint,secret,desc,acc
                 result['native_tool_manifest']={'schema':1,'tools':list(task['tools'])}
                 try:
                     result['native_tool_budget']=native.after_segment(result.get('cleanup_confirmed') is True)
-                    if result['native_tool_budget']['accounting']!='available':raise controls.ControlError('Native accounting unavailable')
+                    if result['native_tool_budget']['accounting']!='available':raise controls.ControlError('Native accounting unavailable', 'accounting-unavailable')
                 except ValueError:
                     result.update(exit_code=2,native_tool_budget_error='accounting_unavailable')
             ev=lab.analyze(logs/'stdout.jsonl',endpoint['model'],[],result['exit_code'],args.event_contract,release=getattr(args,'observed_pi_version',None),allowed_tools=task['tools'],

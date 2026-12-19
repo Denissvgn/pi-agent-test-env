@@ -12,26 +12,37 @@ BASE_SHA256 = '514c38e72edc5363e87287ea87212211172c6c3251a974ca21ebfd05a56c7f5d'
 POLICIES = ('docker-default', 'chromium-userns')
 
 
+class BrowserPolicySelectionError(ValueError):
+    """The browser profile or sandbox policy the caller selected is not valid here."""
+
+
+class BrowserPolicyFileError(ValueError):
+    """The pinned seccomp policy file of the installed skill is missing, changed or unsafe."""
+
+
 def selection(profile='core', policy='docker-default', platform=None, no_sandbox=False):
     if policy not in POLICIES:
-        raise ValueError('Unknown browser sandbox policy')
+        raise BrowserPolicySelectionError('Unknown browser sandbox policy')
     if policy == 'chromium-userns':
         if profile != 'browser' or no_sandbox or platform not in (None, 'linux/arm64'):
-            raise ValueError('chromium-userns requires the sandbox-enabled native ARM64 browser profile')
+            raise BrowserPolicySelectionError('chromium-userns requires the sandbox-enabled native ARM64 browser profile')
         return {'policy': policy, 'sha256': SHA256, 'base_sha256': BASE_SHA256, 'upstream_commit': UPSTREAM}
     return {'policy': policy, 'sha256': None}
 
 
 def verify(path):
     path = Path(path)
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, 'rb') as source:
-        info = os.fstat(source.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 128 * 1024:
-            raise ValueError('Unsafe browser seccomp policy file')
-        body = source.read(128 * 1024 + 1)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 128 * 1024:
+                raise BrowserPolicyFileError('Unsafe browser seccomp policy file')
+            body = source.read(128 * 1024 + 1)
+    except OSError:
+        raise BrowserPolicyFileError('Pinned browser seccomp policy changed or is unavailable') from None
     if hashlib.sha256(body).hexdigest() != SHA256:
-        raise ValueError('Pinned browser seccomp policy changed or is unavailable')
+        raise BrowserPolicyFileError('Pinned browser seccomp policy changed or is unavailable')
     return path
 
 
@@ -39,7 +50,7 @@ def for_args(args):
     selected = selection(getattr(args, 'profile', 'core'), getattr(args, 'browser_sandbox_policy', 'docker-default'),
                          getattr(args, 'platform', None), getattr(args, 'allow_browser_no_sandbox', False))
     if selected['policy'] == 'chromium-userns' and getattr(args, 'native_platform', None) != 'linux/arm64':
-        raise ValueError('chromium-userns requires a verified native ARM64 Docker daemon; emulation is unsupported')
+        raise BrowserPolicySelectionError('chromium-userns requires a verified native ARM64 Docker daemon; emulation is unsupported')
     return selected
 
 

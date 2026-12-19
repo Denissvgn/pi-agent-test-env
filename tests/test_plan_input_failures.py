@@ -8,9 +8,11 @@ import tempfile
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'skill' / 'scripts'
-UTF8_MESSAGE = "BLOCKED [UnicodeDecodeError]: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"
-SYMLINK_MESSAGE = 'BLOCKED [LabError]: Plan path is a symlink; pass the regular plan file'
-OBJECT_MESSAGE = 'BLOCKED [LabError]: Plan must be a JSON object'
+sys.path.insert(0, str(SCRIPTS))
+import reasons  # noqa: E402
+UTF8_MESSAGE = "BLOCKED [invalid-plan]: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"
+SYMLINK_MESSAGE = 'BLOCKED [invalid-plan]: Plan path is a symlink; pass the regular plan file'
+OBJECT_MESSAGE = 'BLOCKED [invalid-plan]: Plan must be a JSON object'
 NAME_MESSAGE = 'Agent names must be unique lowercase slugs'
 
 
@@ -35,12 +37,12 @@ class PlanInputFailureTests(unittest.TestCase):
             env = {**os.environ, 'PYTHONPATH': str(SCRIPTS), 'PI_LAB_DEBUG': '0',
                    'PI_LAB_SECRETS_DIR': str(root / 'secrets'), 'FIXTURE_INFERENCE_KEY': 'synthetic-inference'}
             # A numeric name is rejected by validation, which a run reaches in its secret phase.
-            numeric = f'BLOCKED [LabError]: {NAME_MESSAGE}'
+            numeric = f'BLOCKED [invalid-plan]: {NAME_MESSAGE}'
             rows = [
                 ('array', OBJECT_MESSAGE, OBJECT_MESSAGE),
                 ('encoding', UTF8_MESSAGE, UTF8_MESSAGE),
                 ('link', SYMLINK_MESSAGE, SYMLINK_MESSAGE),
-                ('numeric', numeric, numeric.replace('[LabError]', '[LabError] phase=secret')),
+                ('numeric', numeric, numeric.replace('[invalid-plan]', '[invalid-plan] phase=secret')),
             ]
             for name, validate_message, run_message in rows:
                 for command, expected in (('validate-plan', validate_message), ('run', run_message)):
@@ -52,7 +54,8 @@ class PlanInputFailureTests(unittest.TestCase):
                         result = subprocess.run([sys.executable, str(SCRIPTS / 'pi_lab.py'), *arguments], env=env,
                                                 capture_output=True, text=True, timeout=60)
                         self.assertEqual(result.returncode, 2, result.stderr)
-                        self.assertEqual(result.stderr.splitlines(), [expected])
+                        # Every blocker also prints the default remedy of its code.
+                        self.assertEqual(result.stderr.splitlines(), [expected, 'Remedy: ' + reasons.remedy('invalid-plan')])
 
 
 if __name__ == '__main__':

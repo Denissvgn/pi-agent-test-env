@@ -5,6 +5,8 @@ import json
 import re
 import uuid
 
+import reasons
+
 API='openai-completions'
 ADAPTER='chat-completions-v1'
 EXECUTION='indexed-inference-v1'
@@ -15,24 +17,13 @@ MAX_BYTES=1024*1024
 MAX_SELECTED=8
 ID=re.compile(r'[a-z][a-z0-9-]{0,63}')
 KEY=re.compile(r'[A-Z_][A-Z0-9_]*')
-REASONS={
-    'environment-not-found':'Select an existing named inference environment.',
-    'environment-index-stale':'List the catalog again and select the intended named environment.',
-    'selection-conflict':'Choose one explicit owner for each agent stage binding.',
-    'unsupported-api-adapter':'Select the reviewed Chat Completions adapter for the exact Pi release.',
-    'environment-unconfirmed':'Confirm the selected environment in this session before execution.',
-    'environment-configuration-changed':'Confirm the new configuration and prepare a fresh execution.',
-    'inference-authority-changed':'Reauthorize the selected credential source and prepare a fresh execution.',
-    'environment-revoked':'Select and confirm an active environment; retain existing sealed results.',
-    'credential-unavailable':'Configure the explicitly selected credential source securely.',
-    'catalog-insecure':'Use an owner-only catalog of regular, singly linked files.',
-    'catalog-invalid':'Repair the bounded catalog using the documented schema.',
-    'inference-input-unsafe':'Use inspectable, credential-free projects, plans and configuration inputs.',
-    'inference-configuration-secret':'Use nonsecret configuration values and named credential references only.',
-    'inference-queue-expired':'Inspect the frozen queue budget; prepare an explicitly approved adjustment.',
-    'inference-quarantined':'Reconcile upstream uncertainty before new inference admission.',
-    'transient-retries-unsupported':'Omit transient_retries: the indexed gateway quarantines an uncertain upstream request, so retries apply only to direct endpoints.',
-}
+# Each reason's guidance is its remedy in reasons.py.
+REASONS={code:reasons.remedy(code) for code in (
+    'environment-not-found','environment-index-stale','selection-conflict','unsupported-api-adapter',
+    'environment-unconfirmed','environment-configuration-changed','inference-authority-changed',
+    'environment-revoked','credential-unavailable','catalog-insecure','catalog-invalid',
+    'inference-input-unsafe','inference-configuration-secret','inference-queue-expired',
+    'inference-quarantined','transient-retries-unsupported')}
 
 
 class IndexedError(ValueError):

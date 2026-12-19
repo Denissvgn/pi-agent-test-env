@@ -6,6 +6,7 @@ See SKILL.md and references/SECURITY.md before use.
 """
 from __future__ import annotations
 import argparse
+import collections
 import copy
 import datetime as dt
 import errno
@@ -44,6 +45,7 @@ import lab_env
 import stage_control as controls
 import workspace_patch
 import outcomes
+import reasons
 import scoring
 import segments
 import experiments
@@ -54,7 +56,7 @@ from usage_contract import combine as combine_usage, summarize as summarize_usag
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'runtime'))
 import pi_contract
 import release_contracts
-from diagnostics import LabError, classify_docker_error, failure_text, first_line, remedy
+from diagnostics import ENVIRONMENT_STATE_CODES, LabError, classify_docker_error, failure_text, first_line, remedy
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'runtime'
@@ -63,9 +65,43 @@ DEFAULT_VERSION = ''  # Builds require an explicitly selected, verified Pi versi
 TOOLS = {'read', 'write', 'edit', 'bash', 'grep', 'find', 'ls'}
 EXCLUDES = {'.git', '.pi', '.agents', '.pi-runtime', '.pi-lab', 'node_modules',
             '.venv', 'venv', '__pycache__', '.DS_Store', '.npmrc', '.netrc', '.ssh', '.aws', '.kube'}
-SECRET_PATTERNS = ['.env', '.env.*', '*.pem', '*.key', 'id_rsa*', 'id_ed25519*']
+SECRET_PATTERNS = ['.env', '.env.*', '*.pem', '*.key', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*', 'id_dsa*']
+# A snapshot never takes these back, whatever --include says. Names are compared in lower case:
+# a case-insensitive file system lists ID_RSA and .ENV under the name that was created.
+NEVER_INCLUDED = ('*.pem', '*.key', 'id_*')
+VERSION_CONTROL = frozenset({'.git'})
+_BUILT_IN_EXCLUDES = frozenset(name.casefold() for name in EXCLUDES)
+_SECRET_FOLDED = tuple(pattern.casefold() for pattern in SECRET_PATTERNS)
+# The reasons a snapshot leaves a path out, in the order the one-line summary names them.
+SKIP_CLASSES = (('symbolic link', 'symbolic links'), ('version-control directory', 'version-control directories'),
+                ('secret pattern', 'secret patterns'), ('excluded name', 'excluded names'),
+                ('--exclude pattern', '--exclude patterns'), ('special file', 'special files'),
+                ('unreadable path', 'unreadable paths'), ('changed during copy', 'changed during copy'))
 ACTIVE: set[str] = set()
 EXIT_NEEDS_SECRET = 3
+# The output of the running command. main() sets it from --format and the command name; cli() resets it.
+# In json format a failure is one object on stderr, a document is one object on stdout, and human notes
+# are not printed on stderr at all, so a failing command's stderr parses as a single JSON document.
+OUTPUT = outcomes.OUTPUT
+# The commands whose stdout is always one JSON document, with the document type each prints.
+DOCUMENT_TYPES = {'ensure-image': 'image_receipt', 'doctor': 'doctor_report', 'preflight': 'preflight_report',
+                  'run': 'run_result', 'smoke': 'run_result'}
+
+
+def json_output() -> bool:
+    return OUTPUT['format'] == 'json'
+
+
+def note(text: str) -> None:
+    """Human text for the terminal: stderr, unless the command's output is JSON."""
+    if not json_output():
+        print(text, file=sys.stderr)
+
+
+def emit_document(value: dict, **options) -> None:
+    """Print one JSON document on stdout; the failure path checks that it printed one."""
+    OUTPUT['document'] = True
+    print(json.dumps(value, **{'indent': 2, **options}))
 
 
 def now() -> str:
@@ -76,7 +112,7 @@ def save(path: Path, value: Any) -> None:
     """Atomic parent-side JSON write. Never call this on a child-writable path."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
-        raise LabError(f'Refusing symlinked parent record: {path}')
+        raise LabError(f'Refusing symlinked parent record: {path}', 'symlink-refused')
     temp = path.with_name('.' + path.name + '-' + uuid.uuid4().hex)
     try:
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -93,9 +129,9 @@ def command(argv: list[str], timeout: int = 30, required: bool = True):
     try:
         result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise LabError(f'{argv[0]}: {exc}') from exc
+        raise LabError(f'{argv[0]}: {exc}', 'command-failed') from exc
     if required and result.returncode:
-        raise LabError(result.stderr.strip() or result.stdout.strip() or f'Command exited {result.returncode}: {argv[0]}')
+        raise LabError(result.stderr.strip() or result.stdout.strip() or f'Command exited {result.returncode}: {argv[0]}', 'command-failed')
     return result
 
 
@@ -139,7 +175,7 @@ def docker_info() -> dict:
 def require_host(args) -> dict:
     info = docker_info()
     if info.get('OSType') != 'linux':
-        raise LabError('A Linux container engine is required')
+        raise LabError('A Linux container engine is required', 'docker-unavailable')
     context = command(['docker', 'context', 'show']).stdout.strip()
     ctx = json.loads(command(['docker', 'context', 'inspect', context]).stdout)[0]
     endpoint = os.environ.get('DOCKER_HOST') or ctx.get('Endpoints', {}).get('docker', {}).get('Host', '')
@@ -147,7 +183,7 @@ def require_host(args) -> dict:
         raise LabError('Remote Docker daemon not supported by this runner: bind sources must exist on the daemon host.',
                        'docker-remote', remedy('docker-remote'))
     if args.uid <= 0 or args.gid < 0:
-        raise LabError('Use a non-root host user (or explicitly choose a nonzero --uid and prepare ownership).')
+        raise LabError('Use a non-root host user (or explicitly choose a nonzero --uid and prepare ownership).', 'root-user-refused')
     host_machine = norm_arch(platform.machine())
     daemon_arch = norm_arch(info.get('Architecture', ''))
     if getattr(args, 'browser_sandbox_policy', 'docker-default') == 'chromium-userns' and daemon_arch != 'arm64':
@@ -155,11 +191,14 @@ def require_host(args) -> dict:
     if args.platform is None:
         args.platform = 'linux/' + (daemon_arch or host_machine)
     if args.platform not in ('linux/arm64', 'linux/amd64'):
-        raise LabError(f'This skill supports linux/arm64 and linux/amd64, found {args.platform}')
+        raise LabError(f'This skill supports linux/arm64 and linux/amd64, found {args.platform}', 'platform-unsupported')
     args.native_platform = 'linux/' + (daemon_arch or host_machine)
     registry=ownership_registry.CURRENT.get()
     if registry is not None:registry.bind_daemon(info.get('ID'))
-    limits = configure(args, info)
+    try:
+        limits = configure(args, info)
+    except resources.DockerResourcesError as exc:
+        raise LabError(str(exc), 'docker-resources-unusable') from exc
     return {'docker_context': context, 'docker_version': info.get('ServerVersion'),
             'host_machine': host_machine, 'daemon_architecture': daemon_arch,
             'native_platform': args.native_platform, 'selected_platform': args.platform, 'resources': limits}
@@ -169,7 +208,7 @@ def checked_path(path: Path, *, follow_final=True) -> Path:
     path = path.expanduser()
     result = path.resolve() if follow_final else path.parent.resolve() / path.name
     if any(c in str(result) for c in ',\n\r'):
-        raise LabError('Docker bind source paths containing commas or newlines are not supported')
+        raise LabError('Docker bind source paths containing commas or newlines are not supported', 'path-unsupported')
     return result
 
 
@@ -179,12 +218,12 @@ def state_dir(workspace: Path, label: str, uid: int | None = None) -> Path:
     for part in ('.pi-lab', label):
         p = p / part
         if p.is_symlink():
-            raise LabError(f'Refusing symlinked runtime directory: {p}')
+            raise LabError(f'Refusing symlinked runtime directory: {p}', 'symlink-refused')
         p.mkdir(exist_ok=True)
     for name in ('agent', 'home', 'tmp', 'cache', 'config', 'run', 'sessions'):
         dest = p / name
         if dest.is_symlink():
-            raise LabError(f'Refusing symlink: {dest}')
+            raise LabError(f'Refusing symlink: {dest}', 'symlink-refused')
         dest.mkdir(exist_ok=True)
         if name == 'run':
             dest.chmod(0o700)
@@ -199,7 +238,7 @@ def control_channels(control: Path, uid: int | None = None) -> tuple[Path, Path]
     inbox, outbox = control / 'inbox', control / 'outbox'
     for path in (inbox, outbox):
         if path.is_symlink():
-            raise LabError(f'Refusing symlinked control channel: {path}')
+            raise LabError(f'Refusing symlinked control channel: {path}', 'symlink-refused')
         path.mkdir(parents=True, exist_ok=True)
     same_user = hasattr(os, 'getuid') and uid == os.getuid()
     outbox.chmod(0o700 if same_user else 0o777)
@@ -211,7 +250,7 @@ def docker_args(args, image: str, workspace: Path, control: Path, state: Path,
     runtime = '/pi-state'
     helpers = helpers or RUNTIME
     if workspace.resolve()==helpers.resolve() or workspace.resolve() in helpers.resolve().parents:
-        raise LabError('Runtime helpers must have no writable project alias')
+        raise LabError('Runtime helpers must have no writable project alias', 'path-inside-project')
     result = ['docker', 'run', '--name', name, '--init', '--platform', args.platform,
               '--label=org.pi-agent-test-env.managed=1',
               '--label=org.pi-agentic-development.managed=1',
@@ -473,19 +512,31 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
     return result
 
 
+def inspect_image(image: str):
+    """`docker image inspect` of one image. An image that is not present is image-missing; any other
+    Docker failure is classified like every other Docker fault."""
+    result = command(['docker', 'image', 'inspect', image], required=False)
+    if getattr(result, 'returncode', 0):
+        text = (getattr(result, 'stderr', '') or '') + '\n' + (getattr(result, 'stdout', '') or '')
+        if 'no such image' in text.lower():
+            raise LabError(f'Image not present locally: {image}', 'image-missing', remedy('image-missing', image=image))
+        raise docker_failure('Image inspection failed', getattr(result, 'stderr', '') or text, classify_docker_error(text))
+    return result
+
+
 def image_info(image: str, selected_platform: str) -> dict:
-    data = json.loads(command(['docker', 'image', 'inspect', image]).stdout)[0]
+    data = json.loads(inspect_image(image).stdout)[0]
     actual = data.get('Os', '') + '/' + norm_arch(data.get('Architecture', ''))
     if actual != selected_platform:
-        raise LabError(f'{image}: {actual}, required {selected_platform}. Do not mix Linux ARM64 with linux64/x86 Chrome.')
+        raise LabError(f'{image}: {actual}, required {selected_platform}. Do not mix Linux ARM64 with linux64/x86 Chrome.', 'image-platform-mismatch')
     if data.get('Config', {}).get('Volumes'):
-        raise LabError('Image declares VOLUME entries; implicit writable mounts violate this runtime contract')
+        raise LabError('Image declares VOLUME entries; implicit writable mounts violate this runtime contract', 'image-unsafe')
     for value in data.get('Config', {}).get('Env') or []:
         name, _, content = value.partition('=')
         if name.startswith('PI_APP_'):
-            raise LabError('Image declares the reserved application-credential namespace; use a clean image')
+            raise LabError('Image declares the reserved application-credential namespace; use a clean image', 'image-unsafe')
         if content and re.search(r'(API_KEY|ACCESS_TOKEN|AUTH_TOKEN|PASSWORD|SECRET)$', name):
-            raise LabError(f'Image contains potential baked credential variable {name}; use a clean image')
+            raise LabError(f'Image contains potential baked credential variable {name}; use a clean image', 'image-unsafe')
     return {'id': data['Id'], 'reference': image, 'platform': actual,
             'repo_digests': data.get('RepoDigests', []), 'created': data.get('Created')}
 
@@ -500,7 +551,7 @@ def probe_image(args, image: str) -> dict:
         control = top / 'control'
         workspace.mkdir()
         control.mkdir()
-        environment = load_environment(Path(args.environment)) if getattr(args, 'environment', None) else validate_environment({})
+        environment = read_input(load_environment, 'invalid-environment-file', Path(args.environment)) if getattr(args, 'environment', None) else validate_environment({})
         save(control / 'environment.json', environment)
         (control / 'environment.json').chmod(0o644)
         control_channels(control, args.uid)
@@ -523,11 +574,11 @@ def probe_image(args, image: str) -> dict:
                 controls.atomic(receipt_path,probe_receipt)
         if result['exit_code']:
             detail = (top / 'logs/stderr.log').read_text(errors='replace')[-6000:]
-            raise LabError(f'Image capability probe failed: {detail}')
+            raise LabError(f'Image capability probe failed: {detail}', 'image-probe-failed')
         try:
             info['capabilities'] = json.loads((top / 'logs/stdout.jsonl').read_text())
         except ValueError as exc:
-            raise LabError('Image probe did not produce valid JSON') from exc
+            raise LabError('Image probe did not produce valid JSON', 'image-probe-failed') from exc
         try:
             release_contracts.require_validator_report(info['capabilities'].get('validators')
                                                        if isinstance(info['capabilities'], dict) else None)
@@ -567,7 +618,7 @@ def ensure_image(args) -> dict:
                 receipt['release_contract'] = admit_image(receipt, args.pi_version or None)
                 if candidate != args.image:
                     command(['docker', 'image', 'tag', receipt['id'], args.image])
-                receipt.update(action='reused', alias=args.image, host=host,
+                receipt.update(schema=1, document_type='image_receipt', action='reused', alias=args.image, host=host,
                                package_list_sha256=receipt['capabilities'].get('package_list_sha256'))
                 if args.receipt:
                     save(checked_path(Path(args.receipt)), receipt)
@@ -575,27 +626,27 @@ def ensure_image(args) -> dict:
             except LabError as exc:
                 attempted.append({'candidate': candidate, 'reason': str(exc)})
     if args.policy == 'reuse':
-        raise LabError('No acceptable existing image: ' + json.dumps(attempted))
+        raise LabError('No acceptable existing image: ' + json.dumps(attempted), 'image-missing')
     if not re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?', args.pi_version):
-        raise LabError('A build needs --pi-version with an explicitly verified version (no default/latest/range). Reuse does not require a build pin.')
+        raise LabError('A build needs --pi-version with an explicitly verified version (no default/latest/range). Reuse does not require a build pin.', 'invalid-build-input')
     for package in args.apt_package:
         if not re.fullmatch(r'[a-z0-9][a-z0-9+.-]*(?:=[A-Za-z0-9.+:~_-]+)?', package):
-            raise LabError(f'Invalid apt package spec: {package}')
+            raise LabError(f'Invalid apt package spec: {package}', 'invalid-build-input')
     dockerfile = checked_path(Path(args.dockerfile)) if args.dockerfile else ROOT / 'docker/Dockerfile'
     context = checked_path(Path(args.build_context)) if args.build_context else (dockerfile.parent if args.dockerfile else ROOT / 'docker')
     if not dockerfile.is_file() or not context.is_dir() or context in (Path('/'), Path.home()):
-        raise LabError('Use an existing reviewed Dockerfile and a dedicated environment-only build context, not / or home')
+        raise LabError('Use an existing reviewed Dockerfile and a dedicated environment-only build context, not / or home', 'invalid-build-input')
     try:
         base = resolve_base(args, dockerfile)
         buildkit_image = buildkit_reference(args)
     except (OSError, ValueError) as exc:
-        raise LabError(str(exc)) from exc
+        raise LabError(str(exc), 'invalid-build-input') from exc
     build_receipt = limited_build(args, dockerfile, context, command)
     receipt = probe_image(args, args.image)
     receipt['release_contract'] = admit_image(receipt, args.pi_version)
     # The receipt names the base the build really used: the pinned or explicit
     # reference, or, for a project's own Dockerfile, its FROM lines as written.
-    receipt.update(action='built', host=host, prior_candidates=attempted,
+    receipt.update(schema=1, document_type='image_receipt', action='built', host=host, prior_candidates=attempted,
                    requested_pi_version=args.pi_version,
                    base_image=base['image'], base_source=base['source'], base_references=base['references'],
                    base_digest=digest_of(base['image']),
@@ -610,14 +661,22 @@ def ensure_image(args) -> dict:
 
 def expand_parameter(value: str) -> str:
     if not isinstance(value, str):
-        raise LabError('Expected a string parameter')
+        raise LabError('Expected a string parameter', 'invalid-endpoint')
     def replace(match):
         name = match.group(1)
         found = os.environ.get(name, '')
         if not found:
-            raise LabError(f'Export {name} or replace the template value before running')
+            raise LabError(f'Export {name} or replace the template value before running', 'invalid-endpoint')
         return found
     return re.sub(r'\$\{([A-Z_][A-Z0-9_]*)\}', replace, value)
+
+
+def read_input(loader, code, *arguments, **options):
+    """Run a loader of an input file; an unreadable, undecodable or malformed file becomes a blocker with `code`."""
+    try:
+        return loader(*arguments, **options)
+    except (OSError, ValueError) as exc:
+        raise LabError(str(exc), code) from exc
 
 
 def load_endpoint(path: Path) -> dict:
@@ -629,26 +688,26 @@ def normalize_endpoint(value: dict) -> dict:
     required = {'base_url', 'model', 'context_window', 'max_tokens', 'api_key_env'}
     allowed = required | {'input', 'compat', 'reasoning','host_base_url','sampling','server_provenance','transient_retries'}
     if not isinstance(c, dict) or not required.issubset(c) or set(c) - allowed:
-        raise LabError('Endpoint needs base_url, model, context_window, max_tokens, api_key_env; optional input, compat, reasoning, host_base_url, sampling, server_provenance, transient_retries. No literal keys or unknown fields.')
+        raise LabError('Endpoint needs base_url, model, context_window, max_tokens, api_key_env; optional input, compat, reasoning, host_base_url, sampling, server_provenance, transient_retries. No literal keys or unknown fields.', 'invalid-endpoint')
     for route in ('base_url','host_base_url'):
         value=c.get(route,c['base_url'])
-        if not isinstance(value,str):raise LabError(f'{route} must be a URL string')
+        if not isinstance(value,str):raise LabError(f'{route} must be a URL string', 'invalid-endpoint')
         c[route]=expand_parameter(value).rstrip('/')
         u=urlsplit(c[route])
         if u.scheme not in ('http','https') or not u.hostname or u.username or u.password or u.query or u.fragment:
-            raise LabError(f'Invalid {route}: use trusted http(s), without URL credentials/query/fragment')
+            raise LabError(f'Invalid {route}: use trusted http(s), without URL credentials/query/fragment', 'invalid-endpoint')
         try:u.port
-        except ValueError:raise LabError(f'Invalid {route} port') from None
-        if not u.path.rstrip('/').endswith('/v1'):raise LabError(f'{route} requires a Chat Completions URL ending in /v1')
+        except ValueError:raise LabError(f'Invalid {route} port', 'invalid-endpoint') from None
+        if not u.path.rstrip('/').endswith('/v1'):raise LabError(f'{route} requires a Chat Completions URL ending in /v1', 'invalid-endpoint')
     c['model'] = expand_parameter(c['model'])
     if not isinstance(c['api_key_env'], str) or not re.fullmatch(r'[A-Z_][A-Z0-9_]*', c['api_key_env']):
-        raise LabError('api_key_env must name an environment variable, not contain a secret')
+        raise LabError('api_key_env must name an environment variable, not contain a secret', 'invalid-endpoint')
     if not c['model'].strip() or c['model'].startswith('REPLACE_'):
-        raise LabError('Exact model ID is required; replace the example placeholder')
+        raise LabError('Exact model ID is required; replace the example placeholder', 'invalid-endpoint')
     if not all(type(c[k]) is int for k in ('context_window', 'max_tokens')) or not (0 < c['max_tokens'] < c['context_window']):
-        raise LabError('Require 0 < max_tokens < context_window, both integers')
+        raise LabError('Require 0 < max_tokens < context_window, both integers', 'invalid-endpoint')
     if c.get('input', ['text']) not in (['text'], ['text', 'image']):
-        raise LabError('input must be [text] or [text, image]')
+        raise LabError('input must be [text] or [text, image]', 'invalid-endpoint')
     if 'reasoning' in c:
         r = c['reasoning']
         if isinstance(r, bool):
@@ -656,65 +715,65 @@ def normalize_endpoint(value: dict) -> dict:
         elif isinstance(r, dict):
             allowed_r = {'enabled', 'level', 'budget_tokens'}
             if set(r) - allowed_r:
-                raise LabError("reasoning dict only accepts 'enabled', 'level', 'budget_tokens'")
+                raise LabError("reasoning dict only accepts 'enabled', 'level', 'budget_tokens'", 'invalid-endpoint')
             if 'enabled' in r and type(r['enabled']) is not bool:
-                raise LabError('reasoning.enabled must be a boolean')
+                raise LabError('reasoning.enabled must be a boolean', 'invalid-endpoint')
             if 'level' in r and r['level'] not in ('off', 'minimal', 'low', 'medium', 'high'):
-                raise LabError("reasoning.level must be one of 'off', 'minimal', 'low', 'medium', 'high'")
+                raise LabError("reasoning.level must be one of 'off', 'minimal', 'low', 'medium', 'high'", 'invalid-endpoint')
             if 'budget_tokens' in r:
                 if type(r['budget_tokens']) is not int or r['budget_tokens'] <= 0 or r['budget_tokens'] >= c['context_window']:
-                    raise LabError('reasoning.budget_tokens must be an integer between 1 and context_window')
+                    raise LabError('reasoning.budget_tokens must be an integer between 1 and context_window', 'invalid-endpoint')
         else:
-            raise LabError("reasoning must be a boolean or a dict with 'enabled', 'level', 'budget_tokens'")
+            raise LabError("reasoning must be a boolean or a dict with 'enabled', 'level', 'budget_tokens'", 'invalid-endpoint')
     try:pi_contract.sampling_settings(c);pi_contract.transient_retry_settings(c)
-    except ValueError as exc:raise LabError(str(exc)) from exc
+    except ValueError as exc:raise LabError(str(exc), 'invalid-endpoint') from exc
     declared=c.get('server_provenance',{})
     if not isinstance(declared,dict) or set(declared)-{'engine','version','weights','quantization','configuration_digest'} or any(not isinstance(x,str) or not x.strip() or len(x)>512 for x in declared.values()):
-        raise LabError('server_provenance accepts bounded user-declared engine/version/weights/quantization/configuration_digest strings only')
+        raise LabError('server_provenance accepts bounded user-declared engine/version/weights/quantization/configuration_digest strings only', 'invalid-endpoint')
     compat = c.get('compat', {})
     bool_fields = {'supportsStore', 'supportsDeveloperRole', 'supportsReasoningEffort', 'supportsUsageInStreaming'}
     if not isinstance(compat, dict) or set(compat) - (bool_fields | {'maxTokensField'}):
-        raise LabError('Unknown endpoint compat field; extend the adapter with tests instead of passing arbitrary request fields')
+        raise LabError('Unknown endpoint compat field; extend the adapter with tests instead of passing arbitrary request fields', 'invalid-endpoint')
     if any(type(compat[k]) is not bool for k in bool_fields & compat.keys()):
-        raise LabError('compat capability fields must be booleans')
+        raise LabError('compat capability fields must be booleans', 'invalid-endpoint')
     if compat.get('maxTokensField', 'max_tokens') not in ('max_tokens', 'max_completion_tokens'):
-        raise LabError('Unsupported maxTokensField')
+        raise LabError('Unsupported maxTokensField', 'invalid-endpoint')
     return c
 
 
 def validate_environment(value: dict) -> dict:
     """A trusted, offline, key-free image capability contract. Not project setup."""
     if not isinstance(value, dict) or set(value) - {'schema', 'required_commands', 'probes'} or value.get('schema', 1) != 1:
-        raise LabError('Environment schema 1 accepts required_commands and probes only')
+        raise LabError('Environment schema 1 accepts required_commands and probes only', 'invalid-environment-file')
     names = value.get('required_commands', [])
     if not isinstance(names, list) or len(names) > 40 or not all(isinstance(x, str) and re.fullmatch(r'[A-Za-z0-9_.+-]+', x) for x in names):
-        raise LabError('required_commands must be a list of executable names, not paths/shell expressions')
+        raise LabError('required_commands must be a list of executable names, not paths/shell expressions', 'invalid-environment-file')
     probes = value.get('probes', [])
     if not isinstance(probes, list) or len(probes) > 12:
-        raise LabError('At most 12 environment probes are allowed')
+        raise LabError('At most 12 environment probes are allowed', 'invalid-environment-file')
     output = {'schema': 1, 'required_commands': list(dict.fromkeys(names)), 'probes': []}
     seen = set()
     for probe in probes:
         if not isinstance(probe, dict) or set(probe) - {'name', 'argv', 'stdout_regex', 'timeout_seconds'}:
-            raise LabError('Unknown environment probe field')
+            raise LabError('Unknown environment probe field', 'invalid-environment-file')
         t = dict(probe)
         name = t.get('name', '')
         if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,50}', name) or name in seen:
-            raise LabError('Environment probes need unique lowercase names')
+            raise LabError('Environment probes need unique lowercase names', 'invalid-environment-file')
         seen.add(name)
         argv = t.get('argv')
         if not isinstance(argv, list) or not argv or not all(isinstance(x, str) and x and '\x00' not in x for x in argv):
-            raise LabError('Environment probe argv must be a nonempty string array')
+            raise LabError('Environment probe argv must be a nonempty string array', 'invalid-environment-file')
         t.setdefault('timeout_seconds', 30)
         if type(t['timeout_seconds']) is not int or not 0 < t['timeout_seconds'] <= 120:
-            raise LabError('Environment probe timeout must be 1..120 seconds')
+            raise LabError('Environment probe timeout must be 1..120 seconds', 'invalid-environment-file')
         if 'stdout_regex' in t:
             if not isinstance(t['stdout_regex'], str) or len(t['stdout_regex']) > 1000:
-                raise LabError('stdout_regex must be a short regular expression')
+                raise LabError('stdout_regex must be a short regular expression', 'invalid-environment-file')
             try:
                 re.compile(t['stdout_regex'])
             except re.error as exc:
-                raise LabError(f'Invalid stdout_regex: {exc}') from exc
+                raise LabError(f'Invalid stdout_regex: {exc}', 'invalid-environment-file') from exc
         output['probes'].append(t)
     return output
 
@@ -729,6 +788,18 @@ def working_directory(value: str) -> str:
     return safe_relative(value)
 
 
+def load_agent_profile(path):
+    """The profile file the caller chose. A file that is missing, unreadable, not JSON or not a valid
+    profile is the caller's input (`invalid-agent-profile`)."""
+    try:
+        return agent_profiles.load(path)
+    except OSError as exc:
+        raise LabError(f'Agent profile {path} cannot be read: {exc.strerror or type(exc).__name__}',
+                       'invalid-agent-profile') from None
+    except ValueError as exc:
+        raise LabError(f'Agent profile {path} is not valid: {exc}', 'invalid-agent-profile') from None
+
+
 def check_project_contract(workspace: Path, plan: dict, *, metadata_reader=None) -> None:
     # The operation SDK supplies a fixed scoped observer. Legacy CLI callers
     # retain their existing path checks; payload data cannot select an observer.
@@ -736,31 +807,31 @@ def check_project_contract(workspace: Path, plan: dict, *, metadata_reader=None)
         for name in list(dict.fromkeys(plan.get('required_paths', []) + plan['protected_paths'])):
             path = workspace / safe_relative(name)
             if not metadata_reader(path, 'exists'):
-                raise LabError('Required/protected project metadata unavailable')
+                raise LabError('Required/protected project metadata unavailable', 'project-missing')
         for stage in plan['agents'] + plan['setup'] + plan['checks']:
             relative = working_directory(stage.get('cwd', '.'))
             if not metadata_reader(workspace / relative, 'directory'):
-                raise LabError('Stage directory metadata unavailable')
+                raise LabError('Stage directory metadata unavailable', 'project-missing')
         return
     for name in list(dict.fromkeys(plan.get('required_paths', []) + plan['protected_paths'])):
         path = workspace / name
         if not path.exists():
-            raise LabError(f'Required/protected project path is missing: {name}; adapt the plan before execution')
+            raise LabError(f'Required/protected project path is missing: {name}; adapt the plan before execution', 'project-missing')
         if not path.resolve().is_relative_to(workspace.resolve()):
-            raise LabError(f'Project path escapes the workspace: {name}')
+            raise LabError(f'Project path escapes the workspace: {name}', 'invalid-plan')
     # Stage cwd must exist before setup; creating an output directory is part of a command.
     for stage in plan['agents'] + plan['setup'] + plan['checks']:
         path = (workspace / stage.get('cwd', '.')).resolve()
         if not path.is_relative_to(workspace.resolve()) or not path.is_dir():
-            raise LabError(f'Missing or escaping stage cwd: {stage.get("cwd", ".")}')
+            raise LabError(f'Missing or escaping stage cwd: {stage.get("cwd", ".")}', 'project-missing')
 
 
 def safe_relative(value: str) -> str:
     if not isinstance(value, str):
-        raise LabError('Expected a project-relative string path')
+        raise LabError('Expected a project-relative string path', 'invalid-plan')
     p = Path(value)
     if not value or not p.parts or p.is_absolute() or '..' in p.parts or '\x00' in value or '\\' in value or p.parts[0] == '.pi-lab':
-        raise LabError(f'Expected a project-relative path outside .pi-lab: {value!r}')
+        raise LabError(f'Expected a project-relative path outside .pi-lab: {value!r}', 'invalid-plan')
     return p.as_posix()
 
 
@@ -771,17 +842,17 @@ def load_plan(filename, *, max_chars=1024 * 1024):
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise LabError('Plan path is a symlink; pass the regular plan file') from None
+            raise LabError('Plan path is a symlink; pass the regular plan file', 'invalid-plan') from None
         raise
     with os.fdopen(fd, encoding='utf-8') as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-            raise LabError('Plan must be a regular file')
+            raise LabError('Plan must be a regular file', 'invalid-plan')
         body = source.read() if max_chars is None else source.read(max_chars + 1)
     if max_chars is not None and len(body) > max_chars:
-        raise LabError('Plan exceeds the size limit')
+        raise LabError('Plan exceeds the size limit', 'invalid-plan')
     value = json.loads(body)
     if not isinstance(value, dict):
-        raise LabError('Plan must be a JSON object')
+        raise LabError('Plan must be a JSON object', 'invalid-plan')
     if value.get('document_type') in ('application_plan_source', 'application_execution_plan'):
         import application_contracts
         value = application_contracts.loads(body)
@@ -791,7 +862,7 @@ def load_plan(filename, *, max_chars=1024 * 1024):
 def validate_plan(value: dict, base: Path, agent_profile=None,external_bindings=False, *, dependency_reader=None) -> dict:
     agent_profile=agent_profile or agent_profiles.builtin()
     if not isinstance(value, dict):
-        raise LabError('Plan must be a JSON object')
+        raise LabError('Plan must be a JSON object', 'invalid-plan')
     if type(value.get('schema')) is int and value['schema']==2:
         import indexed_contract
         if 'inference_bindings' not in value:raise indexed_contract.IndexedError('selection-conflict')
@@ -803,18 +874,18 @@ def validate_plan(value: dict, base: Path, agent_profile=None,external_bindings=
         else:mapping=indexed_contract.stage_map(mapping,names)
         return {**normalized,'schema':2,'inference_bindings':mapping}
     if value.get('schema') != 1:
-        raise LabError('Plan schema must be 1')
+        raise LabError('Plan schema must be 1', 'invalid-plan')
     if set(value) - {'schema', 'name', 'agents', 'setup', 'checks', 'protected_paths', 'required_paths'}:
-        raise LabError('Unknown plan field')
+        raise LabError('Unknown plan field', 'invalid-plan')
     for field in ('agents', 'checks', 'setup', 'protected_paths', 'required_paths'):
         if not isinstance(value.get(field, []), list):
-            raise LabError(f'Plan {field} must be an array')
+            raise LabError(f'Plan {field} must be an array', 'invalid-plan')
     if not value.get('agents') or not value.get('checks'):
-        raise LabError('A plan needs real agent stages AND independent checks; prose alone cannot pass')
+        raise LabError('A plan needs real agent stages AND independent checks; prose alone cannot pass', 'invalid-plan')
     if len(value['agents']) > 8 or len(value['checks']) > 20 or len(value.get('setup', [])) > 20:
-        raise LabError('Plan exceeds bounded agent/check count')
+        raise LabError('Plan exceeds bounded agent/check count', 'invalid-plan')
     if 'name' in value and not isinstance(value['name'], str):
-        raise LabError('Plan name must be a string')
+        raise LabError('Plan name must be a string', 'invalid-plan')
     result = {'schema': 1, 'name': value.get('name', 'agent-tests'), 'agents': [],
               'setup': [], 'checks': [], 'protected_paths': [], 'required_paths': []}
     for name in value.get('required_paths', []):
@@ -824,11 +895,11 @@ def validate_plan(value: dict, base: Path, agent_profile=None,external_bindings=
     names = set()
     for i, task in enumerate(value['agents']):
         if not isinstance(task, dict):
-            raise LabError('Each agent stage must be an object')
+            raise LabError('Each agent stage must be an object', 'invalid-plan')
         if set(task) - {'name', 'prompt', 'prompt_file', 'tools', 'require_tools', 'access',
                         'timeout_seconds', 'max_turns', 'max_total_tokens', 'cwd', 'application_secrets',
                         'max_tool_calls', 'reporting_reserve_calls', 'reporting_reserve_seconds'}:
-            raise LabError(f'Unknown field in agent {i}')
+            raise LabError(f'Unknown field in agent {i}', 'invalid-plan')
         t = dict(task)
         if 'application_secrets' in t:
             try:
@@ -836,26 +907,29 @@ def validate_plan(value: dict, base: Path, agent_profile=None,external_bindings=
             except application_credentials.CredentialError as exc:
                 raise LabError(str(exc), exc.reason) from None
         if ('prompt' in t) == ('prompt_file' in t):
-            raise LabError('Each agent needs exactly one of prompt or prompt_file')
+            raise LabError('Each agent needs exactly one of prompt or prompt_file', 'invalid-plan')
         if 'prompt_file' in t:
             selected = t.pop('prompt_file')
             if not isinstance(selected, str):
-                raise LabError('Prompt file must be a string path')
+                raise LabError('Prompt file must be a string path', 'invalid-plan')
             if dependency_reader is None:
-                source = (base / selected).resolve()
-                t['prompt'] = source.read_text()
+                try:  # A path with a NUL is a ValueError of resolve(), text that is not UTF-8 one of read_text().
+                    t['prompt'] = (base / selected).resolve().read_text()
+                except (OSError, ValueError) as exc:
+                    raise LabError(f'The prompt file of agent {t.get("name", "?")} cannot be read as UTF-8 text: '
+                                   f'{type(exc).__name__}', 'invalid-plan') from None
             else:
                 source = base / safe_relative(selected)
                 body = dependency_reader(source, 128 * 1024)
                 if type(body) is not bytes or len(body) > 128 * 1024:
-                    raise LabError('Prompt dependency exceeds its bound')
+                    raise LabError('Prompt dependency exceeds its bound', 'invalid-plan')
                 try: t['prompt'] = body.decode('utf-8')
-                except UnicodeError: raise LabError('Prompt dependency is not UTF-8') from None
+                except UnicodeError: raise LabError('Prompt dependency is not UTF-8', 'invalid-plan') from None
         if not isinstance(t['prompt'], str) or not t['prompt'].strip() or len(t['prompt'].encode()) > 128 * 1024:
-            raise LabError('Agent prompt must be nonempty and at most 128 KiB')
+            raise LabError('Agent prompt must be nonempty and at most 128 KiB', 'invalid-plan')
         t.setdefault('name', f'agent-{i+1}')
         if not isinstance(t['name'], str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,50}', t['name']) or t['name'] in names:
-            raise LabError('Agent names must be unique lowercase slugs')
+            raise LabError('Agent names must be unique lowercase slugs', 'invalid-plan')
         names.add(t['name'])
         t['cwd'] = working_directory(t.get('cwd', '.'))
         t.setdefault('tools', ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'])
@@ -868,46 +942,46 @@ def validate_plan(value: dict, base: Path, agent_profile=None,external_bindings=
                 native_budget_controls.native_limits({key: t[key] for key in native_fields if key in t},
                                                       timeout_seconds=t.get('timeout_seconds', 900))
             except ValueError as exc:
-                raise LabError('Invalid native tool budget: ' + str(exc)) from None
+                raise LabError('Invalid native tool budget: ' + str(exc), 'invalid-plan') from None
             if isinstance(t['tools'], list):
                 t['tools'] = [*t['tools']]
                 if 'budget_status' not in t['tools']: t['tools'].append('budget_status')
         if not isinstance(t['tools'], list) or not isinstance(t['require_tools'], list) or not all(isinstance(tool, str) for tool in t['tools'] + t['require_tools']):
-            raise LabError('Tool allowlists must be string arrays')
+            raise LabError('Tool allowlists must be string arrays', 'invalid-plan')
         allowed_tools = TOOLS | set(agent_profile['tools']) | ({'budget_status'} if budgeted else set())
         if not t['tools'] or set(t['tools']) - allowed_tools or set(t['require_tools']) - set(t['tools']):
-            raise LabError('Invalid tools/require_tools')
+            raise LabError('Invalid tools/require_tools', 'invalid-plan')
         if budgeted and len(set(t['tools'])) != len(t['tools']):
-            raise LabError('Budgeted tool names must be unique')
+            raise LabError('Budgeted tool names must be unique', 'invalid-plan')
         t.setdefault('access', 'rw')
         if t['access'] not in ('ro', 'rw'):
-            raise LabError('access must be ro or rw')
+            raise LabError('access must be ro or rw', 'invalid-plan')
         for name, default, maximum in [('timeout_seconds', 900, 3600), ('max_turns', 24, 100),
                                       ('max_total_tokens', 500000, 10000000)]:
             t.setdefault(name, default)
             if type(t[name]) is not int or not 0 < t[name] <= maximum:
-                raise LabError(f'Invalid {name}')
+                raise LabError(f'Invalid {name}', 'invalid-plan')
         result['agents'].append(t)
     for section in ('setup', 'checks'):
         for i, task in enumerate(value.get(section, [])):
             if not isinstance(task, dict):
-                raise LabError('Each setup/check stage must be an object')
+                raise LabError('Each setup/check stage must be an object', 'invalid-plan')
             if set(task) - {'name', 'argv', 'timeout_seconds', 'network', 'cwd', 'scorer'}:
-                raise LabError(f'Unknown {section} field')
+                raise LabError(f'Unknown {section} field', 'invalid-plan')
             t = dict(task)
             argv = t.get('argv')
             if not isinstance(argv, list) or not argv or not all(isinstance(x, str) and x and '\x00' not in x for x in argv):
-                raise LabError('Check argv must be a nonempty string array; not a shell string')
+                raise LabError('Check argv must be a nonempty string array; not a shell string', 'invalid-plan')
             t.setdefault('name', f'{section}-{i+1}')
             if not isinstance(t['name'], str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,50}', t['name']):
-                raise LabError('Check names must be lowercase slugs')
+                raise LabError('Check names must be lowercase slugs', 'invalid-plan')
             t['cwd'] = working_directory(t.get('cwd', '.'))
             t.setdefault('timeout_seconds', 300)
             t.setdefault('network', 'none')
             if t['network'] not in ('none', 'inherit') or type(t['timeout_seconds']) is not int or not 0 < t['timeout_seconds'] <= 3600:
-                raise LabError('Invalid check timeout/network')
+                raise LabError('Invalid check timeout/network', 'invalid-plan')
             if 'scorer' in t:
-                if section!='checks':raise LabError('Scorers are independent checks only')
+                if section!='checks':raise LabError('Scorers are independent checks only', 'invalid-plan')
                 t['scorer']=scoring.validate(t['scorer'],base)
             result[section].append(t)
     return result
@@ -942,8 +1016,83 @@ def budget_overrides(args, plan=None) -> dict:
     return values
 
 
+def skip_class(name: str, additional: list[str]) -> str | None:
+    """The reason a snapshot leaves out a path with this name, or None.
+
+    Built-in names and secret patterns are compared without regard to case. A user
+    pattern keeps its own case, as `--exclude` always did."""
+    folded = name.casefold()
+    if folded in _BUILT_IN_EXCLUDES:
+        return 'version-control directory' if folded in VERSION_CONTROL else 'excluded name'
+    if any(fnmatch.fnmatch(name, pattern) for pattern in additional):
+        return '--exclude pattern'
+    if any(fnmatch.fnmatchcase(folded, pattern) for pattern in _SECRET_FOLDED):
+        return 'secret pattern'
+    return None
+
+
 def is_excluded(name: str, additional: list[str]) -> bool:
-    return name in EXCLUDES or any(fnmatch.fnmatch(name, p) for p in SECRET_PATTERNS + additional)
+    return skip_class(name, additional) is not None
+
+
+def never_included(name: str) -> bool:
+    folded = name.casefold()
+    return any(fnmatch.fnmatchcase(folded, pattern) for pattern in NEVER_INCLUDED)
+
+
+def include_matches(pattern: str, name: str, relative: str) -> bool:
+    """Whether an `--include` pattern names this path: by file name, or by project-relative path
+    when it holds a slash. Case does not matter."""
+    return fnmatch.fnmatchcase((relative if '/' in pattern else name).casefold(), pattern.casefold())
+
+
+def snapshot_line(report: dict) -> str:
+    """The one stderr line after a project copy: counts only, never a project path."""
+    classes = report['classes']
+    parts = [f'{classes[single]} {single if classes[single] == 1 else plural}'
+             for single, plural in SKIP_CLASSES if classes.get(single)]
+    skipped = sum(classes.values())
+    line = f'Snapshot: skipped {skipped} path{"" if skipped == 1 else "s"}'
+    if parts:
+        line += ' (' + ', '.join(parts) + ')'
+    if report['links_copied']:
+        line += f'; copied {report["links_copied"]} relative link{"" if report["links_copied"] == 1 else "s"}'
+    if report['included']:
+        line += f'; --include restored {len(report["included"])}'
+    if report['refused']:
+        line += f'; --include never restores {len(report["refused"])} ({", ".join(NEVER_INCLUDED)})'
+    return line + '; see copy.skipped in summary.json'
+
+
+def printable(text: str) -> str:
+    """Text for one terminal line: control characters and line breaks are written out."""
+    return ''.join(ch if ch.isprintable() else f'\\x{ord(ch):02x}' if ord(ch) < 256 else f'\\u{ord(ch):04x}' for ch in text)
+
+
+def copy_record(report: dict, patterns: list[str]) -> dict:
+    """What a project copy adds to its record: the links, the includes and the skip classes."""
+    unmatched = [patterns[i] for i in range(len(patterns)) if i not in report['matched']]
+    return {'links_copied': report['links_copied'],
+            'skipped_by_class': {single: report['classes'][single] for single, _ in SKIP_CLASSES if report['classes'].get(single)},
+            'includes': list(patterns), 'included': report['included'][:1000], 'included_total': len(report['included']),
+            'include_refused': report['refused'][:1000], 'include_refused_total': len(report['refused']),
+            'include_unmatched': unmatched}
+
+
+def report_copy(copied: dict, report: dict, includes: list[str], summary: dict | None = None) -> dict:
+    """Tell the user what a project copy left out, and record it when a run record is given.
+
+    One stderr line with the counts, then one line for each `--include` pattern that matched no skipped
+    path. Every caller that copies a project for a user goes through here, so none loses the report."""
+    if summary is not None:
+        summary['copy'] = copied
+        copied.update(copy_record(report, includes))
+    note(snapshot_line(report))
+    for index, pattern in enumerate(includes):
+        if index not in report['matched']:
+            note(f"--include '{printable(pattern)}': no skipped path matches it; "
+                 'only paths a secret pattern skipped can come back')
+    return copied
 
 
 def check_in_place_tree(project: Path) -> None:
@@ -988,50 +1137,195 @@ def check_in_place_tree(project: Path) -> None:
     inspect(None, project, Path('.'))
 
 
-def snapshot(src: Path, dst: Path, additional: list[str], limit_mb: int, score_copy=False) -> dict:
+def _link_destination(tree: Path, parents: list[str], target: str, listings: dict) -> bool:
+    """Whether a link written at `parents` with this text would resolve to a regular file of the copy.
+
+    The test runs on the copy, never on the source, so it cannot be raced by a change to the
+    project. Every step must be a real name of the copy with exactly this spelling: a link on the
+    way (through another link, or through a directory link), a directory as the final step, a name
+    that is missing or differs in case, a step above the project, an absolute path and an empty
+    step all refuse. Links to links, loops and dangling links fail the same way."""
+    if not target or '\0' in target or os.path.isabs(target):
+        return False
+    here = list(parents)
+    steps = target.split('/')
+    if steps[-1] in ('', '.', '..'):
+        return False  # Ends at a directory, or asks for one.
+    for index, step in enumerate(steps):
+        if step == '.':
+            continue
+        if step == '':
+            return False
+        if step == '..':
+            if not here:
+                return False
+            here.pop()
+            continue
+        folder = tree.joinpath(*here)
+        try:
+            if folder not in listings:
+                listings[folder] = frozenset(os.listdir(folder))
+            if step not in listings[folder]:
+                return False
+            info = os.lstat(folder / step)
+        except OSError:
+            return False
+        last = index == len(steps) - 1
+        if not (stat.S_ISREG(info.st_mode) if last else stat.S_ISDIR(info.st_mode)):
+            return False
+        here.append(step)
+    return bool(here)
+
+
+def snapshot(src: Path, dst: Path, additional: list[str], limit_mb: int, score_copy=False,
+             include: list[str] | None = None, links: bool = True, report: dict | None = None) -> dict:
+    """Copy the project into `dst` without secrets, version control or links that leave the tree.
+
+    A relative link is copied as a link when, in the copy, it resolves to a regular file of the copy
+    (see `_link_destination`); any other link is skipped and counted. `include` patterns take back
+    paths that a secret pattern matched, except `NEVER_INCLUDED`; a pattern never reaches a
+    version-control directory, a built-in name, a `--exclude` match or anything outside `src`.
+    `links=False` copies no link. `report`, when given, receives the counts by class, the links
+    copied and the includes used."""
     total = 0
     skipped = []
-    dst.mkdir()
-    def walk(folder: Path, target: Path):
+    report = report if report is not None else {}
+    report.update(classes=collections.Counter(), links_copied=0, included=[], refused=[], matched=set())
+    classes = report['classes']
+    patterns = [os.path.normpath(value) if value else '' for value in (include or [])]
+    pending = []  # (path in the project, path relative to it): links wait until their targets are copied
+    listings: dict = {}
+    limit = limit_mb * 1024 * 1024
+
+    def skip(rel, kind, mark=''):
+        skipped.append(rel + mark)
+        classes[kind] += 1
+
+    def add(size, rel):
         nonlocal total
+        total += size
+        if total > limit:
+            raise LabError(f'Project copy exceeds {limit_mb} MiB; add --exclude or stage a smaller checkout', 'project-too-large')
+
+    def unchanged(before, after):
+        return all(getattr(before, key) == getattr(after, key)
+                   for key in ('st_dev', 'st_ino', 'st_mode', 'st_size', 'st_mtime_ns'))
+
+    def unreadable(rel):
+        return LabError(f'Project path cannot be read: {printable(rel)}; fix its permissions',
+                        'project-unreadable')
+
+    dst.mkdir()
+    def walk(folder: Path, target: Path, identity, restored=False):
         try:
             children = sorted(folder.iterdir())
-        except OSError:
-            if not score_copy:
-                raise
-            # A directory the agent made unreadable cannot stop its checks from running.
-            skipped.append(folder.relative_to(src).as_posix() + ' [unreadable]')
+            listed = os.stat(folder)
+        except OSError as exc:
+            where = folder.relative_to(src).as_posix() or '.'
+            if score_copy:
+                # A directory the agent made unreadable cannot stop its checks from running.
+                skip(where, 'unreadable path', ' [unreadable]')
+                return
+            raise unreadable(where) from exc
+        if (listed.st_dev, listed.st_ino) != identity:
+            # Replaced while it was listed: the names may belong to another directory.
+            skip(folder.relative_to(src).as_posix(), 'changed during copy', ' [changed during copy]')
+            target.rmdir()
             return
         for child in children:
             rel = child.relative_to(src).as_posix()
-            excluded=is_excluded(child.name,additional)
-            if score_copy and child.name in {'node_modules','.venv','venv','__pycache__'}:excluded=False
-            if excluded:
-                skipped.append(rel)
+            try:
+                info = os.lstat(child)
+            except FileNotFoundError:
+                skip(rel, 'changed during copy', ' [changed during copy]')
                 continue
-            if child.is_symlink():
+            except OSError as exc:
+                # Only an entry that vanished is a change; a permission error is the project's.
                 if score_copy:
-                    (target/child.name).symlink_to(os.readlink(child));continue
-                # Copy no symlinks by default: absolute host links, traversal and platform caches are not portable.
-                skipped.append(rel + ' [symlink]')
+                    skip(rel, 'unreadable path', ' [unreadable]')
+                    continue
+                raise unreadable(rel) from exc
+            kind = skip_class(child.name, additional)
+            if score_copy and child.name in {'node_modules', '.venv', 'venv', '__pycache__'}:
+                kind = None
+            took_back = False
+            if restored and not kind and never_included(child.name):
+                # Below a directory that --include restored, the names that are never restored stay out.
+                report['refused'].append(rel)
+                skip(rel, 'secret pattern')
                 continue
-            mode = child.stat().st_mode
-            if stat.S_ISDIR(mode):
+            if kind == 'secret pattern' and patterns:
+                hits = [i for i, pattern in enumerate(patterns) if pattern not in ('', '.') and include_matches(pattern, child.name, rel)]
+                report['matched'].update(hits)
+                if hits and never_included(child.name):
+                    report['refused'].append(rel)
+                elif hits:
+                    kind = None
+                    took_back = True
+            if kind:
+                skip(rel, kind)
+                continue
+            if stat.S_ISLNK(info.st_mode):
+                if score_copy:
+                    try:
+                        (target / child.name).symlink_to(os.readlink(child))
+                    except OSError:
+                        skip(rel, 'changed during copy', ' [changed during copy]')
+                    continue
+                # Absolute host links, traversal and platform caches are not portable: only a relative
+                # link that lands on a regular file of the copy is made, after all files are copied.
+                if links:
+                    pending.append((child, rel, took_back))
+                else:
+                    skip(rel, 'symbolic link', ' [symlink]')
+            elif stat.S_ISDIR(info.st_mode):
+                if took_back:
+                    report['included'].append(rel)
                 (target / child.name).mkdir()
-                walk(child, target / child.name)
-            elif stat.S_ISREG(mode):
-                total += child.stat().st_size
-                if total > limit_mb * 1024 * 1024:
-                    raise LabError(f'Project copy exceeds {limit_mb} MiB; add --exclude or stage a smaller checkout')
+                walk(child, target / child.name, (info.st_dev, info.st_ino), restored or took_back)
+            elif stat.S_ISREG(info.st_mode):
+                if took_back:
+                    report['included'].append(rel)
+                add(info.st_size, rel)
                 try:
                     shutil.copy2(child, target / child.name)  # New inode, not a hard link.
-                except PermissionError:
+                except PermissionError as exc:
                     if not score_copy:
-                        raise
-                    skipped.append(rel + ' [unreadable]')
+                        raise unreadable(rel) from exc
+                    skip(rel, 'unreadable path', ' [unreadable]')
+                    continue
+                try:
+                    settled = unchanged(info, os.lstat(child))
+                except OSError:
+                    settled = False
+                if not settled:
+                    # The file was replaced or rewritten while it was copied; what came across may be
+                    # another file, or a link's target. Take it back.
+                    (target / child.name).unlink(missing_ok=True)
+                    skip(rel, 'changed during copy', ' [changed during copy]')
             else:
-                skipped.append(rel + ' [special file]')
-    walk(src, dst)
+                skip(rel, 'special file', ' [special file]')
+    root = os.stat(src)
+    walk(src, dst, (root.st_dev, root.st_ino))
+    for child, rel, took_back in pending:
+        try:
+            text = os.readlink(child)
+        except OSError:
+            skip(rel, 'changed during copy', ' [changed during copy]')
+            continue
+        parents = rel.split('/')[:-1]
+        if not _link_destination(dst, parents, text, listings):
+            skip(rel, 'symbolic link', ' [symlink]')
+            continue
+        add(len(os.fsencode(text)), rel)
+        try:
+            os.symlink(text, dst.joinpath(*rel.split('/')))
+        except OSError:
+            skip(rel, 'symbolic link', ' [symlink]')
+            continue
+        report['links_copied'] += 1
+        if took_back:
+            report['included'].append(rel)
     return {'copied_bytes': total, 'skipped': skipped}
 
 
@@ -1102,6 +1396,24 @@ def tree_hashes(root: Path, include_ignored: bool = False, omitted: list | None 
     return result
 
 
+# --exclude and the built-in secret patterns only shape the copy; the source hashes and the credential scan read all files.
+WHOLE_PROJECT_REMEDY = ('Give your user read permission on the path that the message names, or move it out of the project, then '
+                        're-run. --exclude does not help here: the runner reads the whole project, not only what it copies.')
+
+
+def project_hashes(project: Path) -> dict[str, str]:
+    """tree_hashes() of the caller's project: a file of it that cannot be read is the project's fault."""
+    try:
+        return tree_hashes(project)
+    except OSError as exc:
+        try:
+            name = Path(exc.filename).relative_to(project).as_posix()
+        except (TypeError, ValueError):
+            name = '.'
+        raise LabError(f'Project file cannot be hashed: {printable(name)} ({exc.strerror or type(exc).__name__})',
+                       'project-unreadable', WHOLE_PROJECT_REMEDY) from exc
+
+
 def _shape(value):
     return 'link' if value.startswith('symlink:') else 'file'
 
@@ -1159,6 +1471,69 @@ def change_line(record: dict) -> str:
     return line
 
 
+# The most link targets a run adds to its protected set. Above it the run stops before any agent starts:
+# a protected path that cannot be fully guarded is never left half guarded.
+MAX_PROTECTED_LINK_TARGETS = 10000
+
+
+def protected_link_targets(workspace: Path, declared: list[str]) -> list[dict]:
+    """The paths that a link under the declared protected paths leads to, inside the copy.
+
+    A link is protected by its text only: the hash of a link at a protected path, or below a protected
+    directory, says where it points but not what is there. Run once, when the copy is complete and no
+    agent has started; the answer is kept in `protected-links.json` and used wherever the declared set
+    was used. Every link is read at this moment only: a link is never followed after an agent has run.
+    A link the container cannot resolve inside the workspace (absolute, or above it) names nothing the
+    agent can write, so it adds nothing. Each target is protected as a path in its own right, so a link
+    to a link is followed hop by hop and a target that holds links is walked too. More than
+    MAX_PROTECTED_LINK_TARGETS targets stop the run: a partial set would leave the rest unguarded."""
+    root = Path(os.path.abspath(workspace))
+    seen = {os.path.normpath(name) for name in declared}
+    queue = list(seen)
+    added = []
+
+    def add(link: str, text: str, rest: tuple = ()):
+        if os.path.isabs(text) or '\0' in text:
+            return
+        target = os.path.normpath(os.path.join(os.path.dirname(link), text, *rest))
+        if target in ('.', '..') or target.startswith('../') or target in seen:
+            return
+        if len(added) >= MAX_PROTECTED_LINK_TARGETS:
+            raise LabError(f'The protected paths hold links to more than {MAX_PROTECTED_LINK_TARGETS} other paths; '
+                           'protect fewer paths or remove the links', 'too-many-links')
+        seen.add(target)
+        queue.append(target)
+        added.append({'path': Path(target).as_posix(), 'link': link})
+
+    while queue:
+        name = queue.pop(0)
+        parts = Path(name).parts
+        current = root
+        for index, part in enumerate(parts):
+            current = current / part
+            if current.is_symlink():
+                link = current.relative_to(root).as_posix()
+                add(link, os.readlink(current), parts[index + 1:])
+                break
+        else:
+            if current.is_dir():
+                for base, dirs, files in os.walk(current, followlinks=False):
+                    for entry in sorted(dirs + files):
+                        path = Path(base) / entry
+                        if path.is_symlink():
+                            link = path.relative_to(root).as_posix()
+                            add(link, os.readlink(path))
+    return added
+
+
+def effective_protected(runroot: Path, declared: list[str]) -> list[str]:
+    """The declared protected paths plus the link targets that `protected-links.json` recorded."""
+    path = Path(runroot) / 'protected-links.json'
+    if not path.exists():
+        return list(declared)
+    return list(declared) + [row['path'] for row in controls.read(path)['added']]
+
+
 def protected_hashes(workspace: Path, paths: list[str]) -> dict:
     result={}
     for name in paths:
@@ -1181,11 +1556,11 @@ def trusted_runtime(runroot):
     with controls.lock(runroot):
         if target.exists():
             if tree_hashes(target,include_ignored=True)!=controls.read(runroot/'runtime-snapshot.json'):
-                raise LabError('Runtime snapshot changed')
+                raise LabError('Runtime snapshot changed', 'runtime-modified')
             return target
         for path in RUNTIME.rglob('*'):
             if path.is_symlink() or (path.is_file() and path.stat().st_nlink!=1):
-                raise LabError('Runtime helper sources must be non-linked reviewed files')
+                raise LabError('Runtime helper sources must be non-linked reviewed files', 'runtime-modified')
         temp=runroot/('.trusted-runtime-'+uuid.uuid4().hex)
         try:
             shutil.copytree(RUNTIME,temp,ignore=shutil.ignore_patterns('__pycache__'))
@@ -1242,7 +1617,7 @@ def run_stage(args, image: str, runroot: Path, workspace: Path, label: str,
                                 or set(application_secrets) != set((task or {}).get('application_secrets', {}))):
         raise LabError('Application credentials require an assigned agent and owned snapshot', 'application-credentials')
     if workspace.resolve()==runroot.resolve() or workspace.resolve() in runroot.resolve().parents:
-        raise LabError('Parent run/control sources must remain outside the workspace')
+        raise LabError('Parent run/control sources must remain outside the workspace', 'path-inside-project')
     helpers=trusted_runtime(runroot)
     network=egress.stage_network(sys.modules[__name__],args,operation[0],network)
     # UUID sources are created exactly once, outside every writable child mount.
@@ -1324,7 +1699,7 @@ def run_stage(args, image: str, runroot: Path, workspace: Path, label: str,
             specification=getattr(args,'_application_execution',{})
             stage=next((item for item in specification.get('plan',{}).get('stages',[])
                         if item['id']==task['application_execution']['stage_id']),None)
-            if stage is None:raise LabError('Compiled application stage binding unavailable')
+            if stage is None:raise LabError('Compiled application stage binding unavailable', 'internal-error')
             completion=application_completion.stage_result(stage,result.get('application_completion_context'),
                 result,result.get('application_credentials'))
             result['application_completion']=completion['projection']
@@ -1352,6 +1727,8 @@ def endpoint_secret(endpoint: dict, args) -> str:
     try:
         value, source = secret_store.resolve_secret(name, store)
     except secret_store.SecretError as exc:
+        if exc.reason == 'invalid-secret':
+            raise LabError(str(exc), 'invalid-secret', remedy('invalid-secret')) from None
         raise LabError(str(exc), 'secret-store-insecure', remedy('secret-store-insecure')) from None
     if not value and getattr(args, 'prompt_secret', False):
         try:
@@ -1359,7 +1736,7 @@ def endpoint_secret(endpoint: dict, args) -> str:
         except secret_store.SecretError as exc:
             raise LabError(str(exc), 'missing-secret', remedy('missing-secret', name=name)) from None
         path = secret_store.write_secret(name, value, store)
-        print(f'Stored {name} in {path} (0600, {secret_store.fingerprint(value)}).', file=sys.stderr)
+        note(f'Stored {name} in {path} (0600, {secret_store.fingerprint(value)}).')
         source = 'prompt'
     if not value:
         raise LabError(f'The endpoint key {name} is not set in the environment or the secret store '
@@ -1389,7 +1766,7 @@ def resolve_endpoint_path(args) -> Path:
                  'no-environment': 'Run the environment setup flow: `env discover`, user picks a model, `env save`.',
                  'needs-confirmation': 'Ask the user to confirm the saved environment, then run `env confirm --session ID`.',
                  'broken': 'Ask the user to fix the failing variable or set up a new environment (`env status` explains).'}
-        raise LabError(str(exc), 'environment-' + exc.state, steps.get(exc.state, '')) from None
+        raise LabError(str(exc), ENVIRONMENT_STATE_CODES.get(exc.state, 'environment-broken'), steps.get(exc.state, '')) from None
 
 
 def _suite_admission(args, existing_identity):
@@ -1414,11 +1791,13 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
         existing_lease_identity=dict(existing_lease_identity)
     initial=copy.deepcopy(initial_record) if initial_record is not None else outcomes.initial()
     try:attempt=outcomes.Attempt(args,initial)
-    except (OSError,ValueError,controls.ControlError):
+    except (OSError,ValueError,controls.ControlError) as exc:
         report=outcomes.fallback(initial,'evidence_destination','evidence_destination_unavailable')
-        print(json.dumps(report),file=sys.stderr)
+        emit_failure(LabError(str(exc),'evidence_destination_unavailable'),phase='evidence_destination')
+        emit_document(report,indent=None)
         return 2
     internal_error = False
+    process_code = None
     args._attempt_root=attempt.root
     args._attempt_identity={k:attempt.record[k] for k in ('run_id','attempt_id')}
     import resources;resources.describe_holder(run_id=attempt.record['run_id'])
@@ -1434,7 +1813,7 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
         if getattr(args,'project',None):
             project=checked_path(Path(args.project));lease=Path(args.lock_file).expanduser().absolute()
             if lease==project or project in lease.parents or project in lease.resolve().parents:
-                raise LabError('The host admission lock must remain outside the project')
+                raise LabError('The host admission lock must remain outside the project', 'path-inside-project')
         private=getattr(args,'_parallel_session',None)
         if existing_lease_identity is not None and private is not None:
             raise AdmissionError('resource-policy-invalid')
@@ -1480,13 +1859,17 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
         held_by=_busy_holder(attempt.record['infrastructure'],exc)
         code = emit_failure(exc, phase=attempt.record['infrastructure']['phase'], held_by=held_by)
         internal_error = code == 70
+        process_code = EXIT_NEEDS_SECRET if code == EXIT_NEEDS_SECRET else None
     try:report=attempt.finalize()
-    except (OSError,ValueError,controls.ControlError):
+    except (OSError,ValueError,controls.ControlError) as exc:
         report=outcomes.fallback(attempt.record,'finalization','evidence_finalization_failed')
-        print(json.dumps(report),file=sys.stderr)
+        emit_failure(LabError(str(exc),'evidence_finalization_failed'),phase='finalization')
+        emit_document(report,indent=None)
         return 2
-    print(json.dumps(report,indent=2,ensure_ascii=False))
-    return 70 if internal_error else report['exit_code']
+    emit_document(report,ensure_ascii=False)
+    if internal_error:
+        return 70
+    return process_code if process_code is not None else report['exit_code']
 
 
 def _observe_last_process(attempt):
@@ -1504,16 +1887,16 @@ def _observe_last_process(attempt):
 def _execute_suite(args,attempt,smoke=False):
     if getattr(args,'compiled_plan',None):
         import application_dispatch
-        if smoke:raise LabError('Compiled application plans require the run command')
+        if smoke:raise LabError('Compiled application plans require the run command', 'invalid-arguments')
         return application_dispatch.execute(args,attempt,sys.modules[__name__])
     runroot=attempt.root;summary=attempt.record
     summary['event_contract']=args.event_contract
-    profile=agent_profiles.load(args.agent_profile) if getattr(args,'agent_profile',None) else agent_profiles.builtin()
+    profile=load_agent_profile(args.agent_profile) if getattr(args,'agent_profile',None) else agent_profiles.builtin()
     args.frozen_agent_profile=agent_profiles.freeze(profile,runroot/'agent-profile')
     summary['agent_profile']={'id':profile['id'],'kind':profile['kind'],'sha256':agent_profiles.identity(profile),'requested':profile,'loading':'unverified'}
     summary['infrastructure']['phase']='endpoint'
     indexed=getattr(args,'_indexed_session',None)
-    endpoint = copy.deepcopy(indexed.original) if indexed else load_endpoint(resolve_endpoint_path(args))
+    endpoint = copy.deepcopy(indexed.original) if indexed else read_input(load_endpoint, 'invalid-endpoint', resolve_endpoint_path(args))
     upstream_endpoint=copy.deepcopy(endpoint)
     preflight_arguments=['preflight'];preflight_timeout=150
     if indexed:
@@ -1543,7 +1926,7 @@ def _execute_suite(args,attempt,smoke=False):
     admitted_plan = None
     stage_credentials = {}
     if not smoke and project is not None and args.plan:
-        planpath, raw = getattr(args, '_loaded_plan', None) or load_plan(args.plan)
+        planpath, raw = getattr(args, '_loaded_plan', None) or read_input(load_plan, 'invalid-plan', args.plan)
         admitted_plan = validate_plan(raw, planpath.parent, profile,external_bindings=bool(indexed and getattr(args,'_indexed_bindings',None)))
         overrides = budget_overrides(args, admitted_plan)
         if overrides: summary['budget_overrides'] = overrides
@@ -1586,7 +1969,7 @@ def _execute_suite(args,attempt,smoke=False):
     secret_store_outside(project, args)
     summary['infrastructure']['phase']='plan'
     attempt.persist()
-    print(f'Run evidence: {runroot}',file=sys.stderr)
+    note(f'Run evidence: {runroot}')
     try:
         if smoke:
             workspace = runroot / 'workspace'
@@ -1609,7 +1992,7 @@ def _execute_suite(args,attempt,smoke=False):
             summary['workspace_mode'] = 'new-smoke-workspace'
         else:
             if project is None or not args.plan:
-                raise LabError('run needs --project and --plan')
+                raise LabError('run needs --project and --plan', 'invalid-arguments')
             plan = admitted_plan
             if args.in_place:
                 # Admission covers the complete writable mount; tree_hashes()
@@ -1619,7 +2002,13 @@ def _execute_suite(args,attempt,smoke=False):
                 summary['workspace_mode'] = 'IN_PLACE_ORIGINAL_FILES'
             else:
                 workspace = runroot / 'workspace'
-                summary['copy'] = snapshot(project, workspace, args.exclude, args.max_project_mb)
+                includes = list(getattr(args, 'include', None) or [])
+                report = {}
+                # A credential-bearing or indexed snapshot is inspected for secret values, and that scan
+                # accepts no link: those runs keep skipping links.
+                copied = snapshot(project, workspace, args.exclude, args.max_project_mb, include=includes,
+                                  links=not (stage_credentials or indexed), report=report)
+                report_copy(copied, report, includes, summary)
                 summary['workspace_mode'] = 'isolated-copy'
         plan=agent_profiles.apply(plan,profile)
         if stage_credentials or indexed:
@@ -1648,34 +2037,38 @@ def _execute_suite(args,attempt,smoke=False):
         before = tree_hashes(workspace, omitted=omitted_before)
         save(runroot / 'files-before.json', before)
         summary['provenance'].update(snapshot_sha256=provenance.digest(before),
-            source_sha256=provenance.digest(tree_hashes(project)) if project else None,
+            source_sha256=provenance.digest(project_hashes(project)) if project else None,
             plan_sha256=provenance.digest(plan),scorers={str(k):v for k,v in scorer_receipts.items()})
         summary['provenance']['source_scope']='included project tree (runner exclusions apply); symlinks recorded without following'
         attempt.persist()
-        expected_protected = protected_hashes(workspace, plan['protected_paths'])
+        added = protected_link_targets(workspace, plan['protected_paths']) if not args.in_place else []
+        if added:
+            save(runroot / 'protected-links.json', {'schema': 1, 'added': added})
+        summary['protected_inputs']['link_targets'] = added
+        expected_protected = protected_hashes(workspace, effective_protected(runroot, plan['protected_paths']))
         save(runroot / 'protected-before.json', expected_protected)
         for phase in ('setup', 'checks'):
             for t in plan[phase]:
                 allowed = args.allow_setup_network if phase == 'setup' else args.allow_check_network
                 if t['network'] == 'inherit' and not allowed:
-                    raise LabError(f'{phase}/{t["name"]} requests networking: review it and explicitly allow that phase')
+                    raise LabError(f'{phase}/{t["name"]} requests networking: review it and explicitly allow that phase', 'network-not-allowed')
         summary['infrastructure']['phase']='preflight'
         endpoint=egress.begin(sys.modules[__name__],args,image,runroot,endpoint,summary['network'])
         boundary_result = run_stage(args, image['id'], runroot, workspace, 'boundary', ['boundary'], network='none', redaction_secrets=redaction_secrets)
         attempt.process(boundary_result)
         if boundary_result['exit_code'] or boundary_result.get('cleanup_confirmed') is not True:
-            raise LabError('Filesystem isolation probe failed; inspect boundary/stderr.log')
+            raise LabError('Filesystem isolation probe failed; inspect boundary/stderr.log', 'isolation-probe-failed')
         api = run_stage(args, image['id'], runroot, workspace, 'preflight', preflight_arguments,
                         endpoint=endpoint, secret=secret, timeout=preflight_timeout, redaction_secrets=redaction_secrets)
         attempt.process(api)
         if api['exit_code'] or api.get('cleanup_confirmed') is not True:
-            raise LabError('Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.')
+            raise LabError('Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.', 'preflight-failed')
         if args.profile == 'browser':
             browser_result = run_stage(args, image['id'], runroot, workspace, 'browser',
                                       ['browser'] + (['--webgl'] if args.software_webgl else []), network='none', redaction_secrets=redaction_secrets)
             attempt.process(browser_result)
             if browser_result['exit_code'] or browser_result.get('cleanup_confirmed') is not True:
-                raise LabError('Real Chromium smoke failed. Inspect browser/stderr.log; do not auto-disable its sandbox.')
+                raise LabError('Real Chromium smoke failed. Inspect browser/stderr.log; do not auto-disable its sandbox.', 'browser-probe-failed')
         summary['infrastructure']['phase']='setup'
         for i, t in enumerate(plan['setup']):
             label = f'setup-{i+1}-{t["name"]}'
@@ -1683,7 +2076,7 @@ def _execute_suite(args,attempt,smoke=False):
                           network=args.network if t['network'] == 'inherit' else 'none', timeout=t['timeout_seconds'], redaction_secrets=redaction_secrets)
             attempt.process(r)
             if r['exit_code'] or r.get('cleanup_confirmed') is not True:
-                raise LabError(f'Setup command failed: {label}')
+                raise LabError(f'Setup command failed: {label}', 'setup-failed')
         summary['infrastructure'].update(status='ready',phase='agents')
         failed = False
         for i, task in enumerate(plan['agents']):
@@ -1696,7 +2089,7 @@ def _execute_suite(args,attempt,smoke=False):
                     ['preflight','--request-timeout',str(limits['request_timeout_seconds'])],endpoint=endpoint,secret=secret,
                     timeout=limits['container_timeout_seconds'],redaction_secrets=redaction_secrets)
                 attempt.process(preflight)
-                if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:raise LabError('Indexed stage preflight failed')
+                if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:raise LabError('Indexed stage preflight failed', 'preflight-failed')
             if indexed:
                 pi_contract.model_configuration(endpoint,args.observed_pi_version)
             label = f'agent-{i+1}-{task["name"]}'
@@ -1748,7 +2141,7 @@ def _execute_suite(args,attempt,smoke=False):
             save(runroot / 'changes.json', changed)
             summary['changes'] = change_record(before, after, omitted_before, omitted_after, workspace,
                                                bool(getattr(args, 'in_place', False)), started_ns)
-            print(change_line(summary['changes']), file=sys.stderr)
+            note(change_line(summary['changes']))
         summary['assistance']=controls.assistance(runroot)
         # Terminal status is derived only by the sealed outcome finalizer.
         summary['scope'] = 'Only the supplied plan and checks; not proof of general model or product correctness.'
@@ -1779,12 +2172,13 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
     if reason:
         summary['scoring'].update(status='skipped',reason=reason,results=skipped(reason));return
     expected=controls.read(runroot/'protected-before.json')
-    current=protected_hashes(workspace,plan['protected_paths'])
+    protected=effective_protected(runroot,plan['protected_paths'])
+    current=protected_hashes(workspace,protected)
     summary['protected_paths_unchanged']=current==expected
     summary['protected_inputs']['status']='unchanged' if current==expected else 'changed'
     save(runroot/'protected-after.json',current)
     frozen=runroot/'score-workspace'
-    try:snapshot(workspace,frozen,[],args.max_project_mb,score_copy=True)
+    try:snapshot(workspace,frozen,[],args.max_project_mb,score_copy=True,include=getattr(args,'include',None))
     except (OSError,LabError):
         summary['scoring'].update(status='skipped',reason='workspace_snapshot_failed',results=skipped('workspace_snapshot_failed'));return
     summary['scoring']={'status':'running','reason':None,'results':[]}
@@ -1793,8 +2187,8 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
         label=f'check-{index+1}-{check["name"]}'
         # Every verifier sees the same stopped artifact snapshot in its own copy.
         copy_root=runroot/('score-subject-'+str(index))
-        snapshot(frozen,copy_root,[],args.max_project_mb,score_copy=True)
-        protected_before=protected_hashes(copy_root,plan['protected_paths'])
+        snapshot(frozen,copy_root,[],args.max_project_mb,score_copy=True,include=getattr(args,'include',None))
+        protected_before=protected_hashes(copy_root,protected)
         subject=copy_root/check.get('cwd','.')
         if not subject.resolve().is_relative_to(copy_root.resolve()) or not subject.resolve().is_dir():
             # The agent removed or replaced the directory the check runs in: record the check as failed
@@ -1825,7 +2219,7 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
             process={'exit_code':2,'cleanup_confirmed':False}
         output=(runroot/label/'stdout.jsonl').read_text() if (runroot/label/'stdout.jsonl').exists() else ''
         result=scoring.evaluate(check.get('scorer'),receipts.get(index),process,output,summary['run_id'],summary['attempt_id'])
-        if process.get('cleanup_confirmed') is True and protected_hashes(copy_root,plan['protected_paths'])!=protected_before:
+        if process.get('cleanup_confirmed') is True and protected_hashes(copy_root,protected)!=protected_before:
             result.update(status='error',reason='acceptance_inputs_changed',task_status='unknown',score=None,test_counts=None)
         result['command_sha256']=hashlib.sha256(json.dumps(check['argv']).encode()).hexdigest()
         result['post_cancellation']=post_cancel
@@ -1839,7 +2233,7 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
 
 def preflight_only(args):
     indexed=getattr(args,'_indexed_session',None)
-    c = indexed.endpoint() if indexed else load_endpoint(resolve_endpoint_path(args))
+    c = indexed.endpoint() if indexed else read_input(load_endpoint, 'invalid-endpoint', resolve_endpoint_path(args))
     key = endpoint_secret(c, args)
     host = require_host(args)
     network = egress.admit(sys.modules[__name__], args, c)
@@ -1868,7 +2262,8 @@ def preflight_only(args):
                            secret=key, timeout=timeout,redaction_secrets=indexed.redaction if indexed else ())
     finally:
         egress.finish(sys.modules[__name__], args, network)
-    report = {'run_dir': str(runroot), 'host': host, 'image': image, 'endpoint': c, 'network': network,
+    report = {'schema': 1, 'document_type': 'preflight_report', 'run_dir': str(runroot), 'host': host, 'image': image,
+              'endpoint': c, 'network': network,
               'key_source': getattr(args, 'secret_source', ''), 'process': result}
     if result['exit_code']:
         tail = (runroot / 'preflight' / 'stderr.log').read_text(errors='replace')[-2000:] if (runroot / 'preflight' / 'stderr.log').exists() else ''
@@ -1881,7 +2276,7 @@ def preflight_only(args):
         elif 'model id not present' in low:
             report.update(reason='model-not-found', remedy=remedy('model-not-found'))
     save(runroot / 'summary.json', report)
-    print(json.dumps(report, indent=2))
+    emit_document(report)
     return 0 if result['exit_code'] == 0 else 2
 
 
@@ -1899,7 +2294,7 @@ def find_run_dir(args) -> Path:
                   key=lambda p: p.stat().st_mtime)
     if runs:
         return runs[-1]
-    raise LabError(f'No runs found in {results}')
+    raise LabError(f'No runs found in {results}', 'run-not-found')
 
 
 def stage_channels(runroot: Path, stage_label: str) -> tuple[Path, Path]:
@@ -1937,7 +2332,8 @@ def budget_warnings(heartbeat: dict, threshold: float = 0.8) -> list[str]:
     return out
 
 
-def cmd_status(args):
+def status_view(args) -> tuple[dict, list[str]]:
+    """Read the run once. The text lines and the JSON view are both built from these values."""
     runroot = find_run_dir(args)
     summary_file = runroot / 'summary.json'
     summary = json.loads(summary_file.read_text()) if summary_file.exists() else {}
@@ -1949,7 +2345,7 @@ def cmd_status(args):
         active = {**desc, **state}
     except (OSError, ValueError, controls.ControlError):
         if getattr(args, 'stage', None):
-            raise LabError('Unknown/ambiguous stage')
+            raise LabError('Unknown/ambiguous stage', 'invalid-stage-control')
         desc = None
     stage_label = active.get('label') or 'unknown'
     heartbeat_file = Path(desc['outbox']) / 'heartbeat.json' if desc else None
@@ -1962,6 +2358,22 @@ def cmd_status(args):
         except ValueError:
             heartbeat = {}
 
+    labelled = __import__('run_cleanup').labelled_resources(runroot)
+    verdict = summary.get('verdict') if isinstance(summary.get('verdict'), dict) and isinstance(summary['verdict'].get('outcome'), str) else None
+    host_info = summary.get('host', {})
+    view = {'schema': 1, 'run_id': summary.get('run_id'), 'run_dir': str(runroot),
+            'status': summary.get('status', 'UNKNOWN'), 'started_at': summary.get('started_at', 'unknown'),
+            'sealed': summary.get('sealed') is True, 'exit_code': summary.get('exit_code'),
+            'verdict': verdict,
+            'blocked': {'reason': summary['reason'], 'remedy': summary.get('remedy', '')} if summary.get('reason') else None,
+            'host': {'native_platform': host_info.get('native_platform', 'unknown'),
+                     'selected_platform': host_info.get('selected_platform', 'unknown')},
+            'image': summary.get('image', {}).get('reference', 'unknown'),
+            'active_stage': {'label': stage_label, 'status': active.get('status', 'running'),
+                             'exit_code': active.get('exit_code', '-')},
+            'labelled_resources': labelled,
+            'parent_budget': None, 'native_tool_budget': None, 'native_tool_budget_error': None, 'budget_commands': [],
+            'telemetry': None, 'stderr_tail': []}
     out = []
     out.append("=== PI RUN STATUS ===")
     out.append(f"Run Directory: {runroot}")
@@ -1970,14 +2382,15 @@ def cmd_status(args):
     if summary.get('reason'):
         out.append(f"Blocked Reason: {summary['reason']}")
         out.append(f"Remedy: {summary.get('remedy', '')}")
-    host_info = summary.get('host', {})
     out.append(f"Host Architecture: {host_info.get('native_platform', 'unknown')} (Selected: {host_info.get('selected_platform', 'unknown')})")
     out.append(f"Image: {summary.get('image', {}).get('reference', 'unknown')}")
     out.append(f"Active Stage: {stage_label} (Status: {active.get('status', 'running')}, Exit: {active.get('exit_code', '-')})")
-    out.append(__import__('run_cleanup').status_line(runroot))
+    out.append(__import__('run_cleanup').labelled_line(labelled))
     if desc and (controls.budget_path(runroot,desc)).exists():
         budget=controls.read(controls.budget_path(runroot,desc))
         out.append(f"Parent Budget: revision {budget['revision']} ({budget['phase']}), effective {budget['effective_limits']}")
+        view['parent_budget'] = {'revision': budget['revision'], 'phase': budget['phase'],
+                                 'effective_limits': budget['effective_limits']}
         if 'max_tool_calls' in budget['original_limits']:
             try:
                 import native_budget_controls
@@ -1986,10 +2399,18 @@ def cmd_status(args):
                 counts=native['counts']
                 out.append(f"Native Tool Budget (last parent observation): {native['phase']}; charged {counts['charged']} / {native['limits']['max_tool_calls']}; remaining {native['remaining_admissible_calls']}; blocked {counts['blocked']}; accounting {native['accounting']}")
                 out.append('Native per-tool charged totals: '+json.dumps({name:values['charged'] for name,values in native['per_tool'].items()},sort_keys=True))
-            except (KeyError,ValueError,OSError):out.append('Native Tool Budget: accounting unavailable')
+                view['native_tool_budget'] = {'phase': native['phase'], 'charged': counts['charged'],
+                                              'max_tool_calls': native['limits']['max_tool_calls'],
+                                              'remaining': native['remaining_admissible_calls'],
+                                              'blocked': counts['blocked'], 'accounting': native['accounting'],
+                                              'per_tool_charged': {name: values['charged'] for name, values in native['per_tool'].items()}}
+            except (KeyError,ValueError,OSError):
+                out.append('Native Tool Budget: accounting unavailable')
+                view['native_tool_budget_error'] = 'accounting unavailable'
         for path in sorted((controls.budget_path(runroot,desc).parent/'budget-updates').glob('*.json'))[-3:]:
             update=controls.read(path)
             out.append(f"Budget command {update['id']}: {update['status']} (host authoritative; worker observation untrusted)")
+            view['budget_commands'].append({'id': update['id'], 'status': update['status']})
     if heartbeat:
         out.append("--- Live Telemetry (reported by the child; untrusted) ---")
         out.append(f"Heartbeat Status: {heartbeat.get('status', 'unknown')}")
@@ -2008,7 +2429,20 @@ def cmd_status(args):
         if heartbeat.get('recent_tools'):
             out.append(f"Recent Tools: {', '.join(str(x)[:100] for x in heartbeat['recent_tools'][:5])}")
         out.append(f"Container Architecture: {heartbeat.get('container_arch', 'unknown')}")
-        out.extend(budget_warnings(heartbeat))
+        warnings = budget_warnings(heartbeat)
+        out.extend(warnings)
+        # Observed, from the child's own clock: never negative, and null when the stamp is missing or ahead of ours.
+        stamp = heartbeat.get('timestamp')
+        age = time.time() - stamp if type(stamp) in (int, float) and math.isfinite(stamp) else None
+        view['telemetry'] = {'status': heartbeat.get('status', 'unknown'), 'turns': turn, 'max_turns': max_turns,
+                             'heartbeat_age_seconds': round(age, 3) if age is not None and age >= 0 else None,
+                             'tokens': tokens, 'max_total_tokens': max_tokens,
+                             'reported_usage': {name: value.get('reported') for name, value in usage.items()},
+                             'elapsed_seconds': elapsed, 'timeout_seconds': timeout,
+                             'last_tool': heartbeat.get('last_tool') or None,
+                             'recent_tools': [str(x)[:100] for x in heartbeat.get('recent_tools', [])[:5]],
+                             'container_arch': heartbeat.get('container_arch', 'unknown'),
+                             'warnings': warnings}
 
     # Tail the stage's real stderr log (stdout.jsonl holds large JSON events).
     fpath = Path(active.get('logs',runroot/stage_label)) / 'stderr.log'
@@ -2017,9 +2451,42 @@ def cmd_status(args):
         if lines:
             out.append(f"--- Tail of {stage_label}/stderr.log (last 5 lines) ---")
             out.extend(line[:300] for line in lines[-5:])
+            view['stderr_tail'] = [line[:300] for line in lines[-5:]]
     out.append("=====================")
-    print('\n'.join(out))
-    return 0
+    return view, out
+
+
+def print_status(view: dict, lines: list[str], args) -> None:
+    if getattr(args, 'format', 'text') == 'json':
+        print(json.dumps(view, ensure_ascii=False, indent=None if getattr(args, 'watch', False) else 2))
+    else:
+        print('\n'.join(lines))
+
+
+def require_run_directory(args):
+    """A watch needs a run directory. A path that is not one (a mistyped path, or a directory removed mid-watch)
+    fails now, rather than waiting for a seal that cannot come. A directory without a summary yet is watched."""
+    if not find_run_dir(args).is_dir():
+        raise LabError('No run directory to watch: pass the run directory status printed', 'run-not-found')
+
+
+def cmd_status(args):
+    """Print the run's status; with --watch, print it on every poll until the run is sealed.
+
+    The exit code of a watch is the sealed run's exit code, or 2 if the seal does not record one."""
+    watch = getattr(args, 'watch', False)
+    if watch:
+        require_run_directory(args)
+    view, lines = status_view(args)
+    print_status(view, lines, args)
+    while watch and not view['sealed']:
+        time.sleep(args.interval)
+        require_run_directory(args)
+        view, lines = status_view(args)
+        print_status(view, lines, args)
+    if not watch:
+        return 0
+    return view['exit_code'] if type(view['exit_code']) is int else 2
 
 
 def audited_command(args,kind,function):
@@ -2052,7 +2519,7 @@ def cmd_extend_budget(args):
 def _cmd_extend_budget(args):
     runroot,desc,state = mutable_stage(args)
     wait=float(getattr(args,'wait_seconds',0))
-    if not math.isfinite(wait) or not 0<=wait<=10:raise LabError('wait-seconds must be finite and 0..10')
+    if not math.isfinite(wait) or not 0<=wait<=10:raise LabError('wait-seconds must be finite and 0..10', 'invalid-arguments')
     with controls.lock(runroot,desc['stage_id']):
         desc,state=controls.resolve(runroot,desc['stage_id'])
         controls.check_mutable(desc,state,getattr(args,'revision',None))
@@ -2069,23 +2536,23 @@ def _cmd_extend_budget(args):
 
 def _extend_budget(args,runroot,desc,state):
     budget=controls.read(controls.budget_path(runroot,desc))
-    if budget.get('native_budget_error'):raise LabError('Native budget accounting is unavailable; a new authorized attempt is required')
+    if budget.get('native_budget_error'):raise LabError('Native budget accounting is unavailable; a new authorized attempt is required', 'accounting-unavailable')
     if budget['phase']!='active' or time.monotonic()>=budget['deadline_host_monotonic']:
-        raise LabError('Budget update is late or no active supervisor')
+        raise LabError('Budget update is late or no active supervisor', 'budget-update-refused')
     expected=getattr(args,'budget_revision',None)
-    if expected is not None and expected!=budget['revision']:raise LabError('Stale budget revision')
+    if expected is not None and expected!=budget['revision']:raise LabError('Stale budget revision', 'budget-update-refused')
     values=dict(budget['effective_limits'])
     for flag,key in [('turns','max_turns'),('timeout','timeout_seconds'),('tokens','max_total_tokens'),('tool_calls','max_tool_calls')]:
         value=getattr(args,flag,None)
         if value is None:continue
-        if key not in values:raise LabError('Native tool limits must be declared before execution')
-        if not re.fullmatch(r'\+?[0-9]+',str(value)):raise LabError('Budget must be a positive integer or +increment')
+        if key not in values:raise LabError('Native tool limits must be declared before execution', 'budget-update-refused')
+        if not re.fullmatch(r'\+?[0-9]+',str(value)):raise LabError('Budget must be a positive integer or +increment', 'budget-update-refused')
         number=int(str(value).lstrip('+'))
         new=values[key]+number if str(value).startswith('+') else number
         maximum={**controls.LIMIT_MAX, **controls.NATIVE_LIMIT_MAX}[key]
-        if not 0<new<=maximum or new<=values[key]:raise LabError('Budget update must increase within finite allowed bounds')
+        if not 0<new<=maximum or new<=values[key]:raise LabError('Budget update must increase within finite allowed bounds', 'budget-update-refused')
         values[key]=new
-    if values==budget['effective_limits']:raise LabError('No effective budget increase requested')
+    if values==budget['effective_limits']:raise LabError('No effective budget increase requested', 'budget-update-refused')
     request=controls.command_record(desc,state,'extend_budget',{
         'expected_budget_revision':budget['revision'],'limits':values},args._intervention)
     folder=controls.budget_path(runroot,desc).parent/'budget-requests';folder.mkdir(exist_ok=True)
@@ -2105,7 +2572,7 @@ def _cmd_steer(args):
         desc,state = controls.resolve(runroot,desc['stage_id'])
         controls.check_mutable(desc,state,getattr(args,'revision',None))
         data=controls.command_record(desc,state,'steer',{'message':args.message,'interrupt':bool(args.interrupt)},args._intervention)
-        if not isinstance(args.message,str) or not args.message.strip() or len(args.message.encode())>128*1024:raise LabError('Steering message must be nonempty and bounded')
+        if not isinstance(args.message,str) or not args.message.strip() or len(args.message.encode())>128*1024:raise LabError('Steering message must be nonempty and bounded', 'steering-refused')
         controls.audit(runroot,data,'accepted')
         path=Path(desc['inbox'])/'directives';path.mkdir(exist_ok=True)
         controls.atomic(path/(data['id']+'.json'),data,0o644)
@@ -2122,11 +2589,11 @@ def _cmd_patch_session(args):
     runroot=find_run_dir(args)
     try:
         if getattr(args,'message',None) or getattr(args,'interrupt',False):
-            raise controls.ControlError('Prepared-stage patching has no live steering; omit --message/--interrupt')
+            raise controls.ControlError('Prepared-stage patching has no live steering; omit --message/--interrupt', 'unsafe-workspace-patch')
         desc,state=controls.resolve(runroot,getattr(args,'stage',None))
         lease=desc.get('admission_lock_file')
         if not lease or Path(lease)==Path(desc['workspace']) or Path(desc['workspace']) in Path(lease).parents:
-            raise controls.ControlError('No safe host writer lease recorded; patching unsupported')
+            raise controls.ControlError('No safe host writer lease recorded; patching unsupported', 'unsafe-workspace-patch')
         with admission_lock(lease,0), controls.lock(runroot):
             desc,state=controls.resolve(runroot,getattr(args,'stage',None))
             with controls.lock(runroot,desc['stage_id']):
@@ -2139,7 +2606,7 @@ def _cmd_patch_session(args):
                     if other['stage_id']==desc['stage_id'] or other['workspace']!=desc['workspace']: continue
                     lifecycle=controls.read(path.parent/'state.json')
                     if lifecycle['status']!='finalized' or not lifecycle.get('cleanup_confirmed'):
-                        raise controls.ControlError('Workspace writers are active or cleanup is unconfirmed')
+                        raise controls.ControlError('Workspace writers are active or cleanup is unconfirmed', 'unsafe-workspace-patch')
                 source=checked_path(Path(args.file))
                 fd=os.open(source,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
                 with os.fdopen(fd,'rb') as f:
@@ -2368,7 +2835,7 @@ def cmd_doctor(args) -> int:
                 add('pi-release-contract', 'ok', selected['id'])
                 checks.append(_tmp_check(args, probed_image))
             except LabError as exc:
-                add('image-probe', 'fail', lab_env.redacted(str(exc))[:1000], exc.reason or 'image-missing', image=args.image)
+                add('image-probe', 'fail', lab_env.redacted(str(exc))[:1000], exc.reason or reasons.INTERNAL_ERROR, image=args.image)
 
     if getattr(args, 'egress_proof', False):
         checks.append(egress.doctor(sys.modules[__name__], args) if docker_ok
@@ -2380,10 +2847,10 @@ def cmd_doctor(args) -> int:
         if c['check'] in cuts:
             c['detail'] = c['detail'][:cuts[c['check']]]
     blockers = [c for c in checks if c['status'] == 'fail']
-    report = {'status': 'BLOCKED' if blockers else 'READY', 'checks': checks,
+    report = {'schema': 1, 'document_type': 'doctor_report', 'status': 'BLOCKED' if blockers else 'READY', 'checks': checks,
               'scope': 'Prerequisite diagnostics; Pi release admission is observed only with --probe-image',
               'next_steps': [f'[{c["check"]}] {c["remedy"]}' for c in blockers if c.get('remedy')]}
-    print(json.dumps(report, indent=2))
+    emit_document(report)
     if any(c.get('reason') == 'missing-secret' for c in blockers) and len(blockers) == 1:
         return EXIT_NEEDS_SECRET
     return 2 if blockers else 0
@@ -2467,12 +2934,63 @@ def default_lock_file() -> str:
     return explicit
 
 
+# The exit codes every command shares; the epilog of --help lists them.
+EXIT_CODES_HELP = ('Exit codes: 0 pass; 1 fail, assisted or recovered; 2 blocked or wrong usage; 3 missing key; '
+                   '10, 11 and 12 environment states; 70 internal error; 130 interrupted.')
+FORMAT_HELP = 'Print a failure as one JSON object on stderr ({text,json}, default: %(default)s)'
+
+
+def positive_seconds(text: str) -> float:
+    value = float(text)
+    if not (math.isfinite(value) and value > 0):
+        raise argparse.ArgumentTypeError('must be a finite number of seconds above zero')
+    return value
+
+
+class ArgumentParser(argparse.ArgumentParser):
+    """argparse, with one change: under --format json a rejected command line is one failure object on stderr.
+
+    Text format keeps argparse's usage text exactly as it was."""
+
+    def error(self, message):
+        if OUTPUT['format'] != 'json':
+            return super().error(message)
+        redactor = application_credentials.Redactor(secret_store.diagnostic_secrets())
+        failure = {'status': 'BLOCKED', 'reason': 'invalid-arguments', 'phase': None,
+                   'message': ' '.join(failure_text(message, redactor).splitlines()),
+                   'remedy': reasons.remedy('invalid-arguments'), 'exit_code': 2}
+        print(json.dumps(redactor.value(failure), ensure_ascii=False), file=sys.stderr)
+        if OUTPUT['op'] and not OUTPUT['document']:
+            document = failure_document(OUTPUT['op'], failure)
+            if document is not None:
+                emit_document(document)
+        sys.exit(2)
+
+
+def command_line(tokens: list[str]) -> tuple[str, str | None]:
+    """The format and the command named on a command line, read before argparse has judged it."""
+    fmt, op, skip = 'text', None, False
+    for index, token in enumerate(tokens):
+        if skip:
+            skip = False
+        elif token == '--format':
+            fmt = 'json' if index + 1 < len(tokens) and tokens[index + 1] == 'json' else fmt
+            skip = True
+        elif token == '--format=json':
+            fmt = 'json'
+        elif not token.startswith('-') and op is None:
+            op = token
+    return fmt, op
+
+
 def parser():
-    p = argparse.ArgumentParser(description=__doc__,
+    p = ArgumentParser(description=__doc__, epilog=EXIT_CODES_HELP,
                                 formatter_class=partial(argparse.HelpFormatter, max_help_position=32))
     p.add_argument('--version', action=_VersionAction, help='Show the skill version and exit')
     sub = p.add_subparsers(dest='op', required=True, metavar='COMMAND')
     lab_env.add_parser(sub)
+    for env_op in sub.choices['env']._subparsers._group_actions[0].choices.values():
+        env_op.add_argument('--format', choices=['text', 'json'], default='text', help=FORMAT_HELP)
 
     doc = sub.add_parser('doctor', help='Check prerequisites and report remedies')
     doc.add_argument('--image', default=DEFAULT_IMAGE, help='Inspect this Docker image (default: %(default)s)')
@@ -2514,6 +3032,7 @@ def parser():
                      help='Set the container group ID (default: host GID, or 1000 if unavailable)')
     doc.add_argument('--inference-env', help='Check this named indexed environment (default: use the endpoint or saved environment)')
     doc.add_argument('--catalog-dir', help='Use this indexed catalog (default: PI_LAB_CATALOG_DIR or per-user catalog)')
+    doc.add_argument('--format', choices=['text', 'json'], default='text', help=FORMAT_HELP)
 
     def add_runtime_parser(name, help_text):
         q = sub.add_parser(name, help=help_text)
@@ -2554,6 +3073,8 @@ def parser():
         if name == 'browser-check':
             q.add_argument('--results-dir', default=default_runs_dir(),
                            help='Write browser evidence here (default: per-user runs directory)')
+        if name in ('ensure-image', 'run', 'smoke', 'preflight'):
+            q.add_argument('--format', choices=['text', 'json'], default='text', help=FORMAT_HELP)
         if name == 'ensure-image':
             q.add_argument('--policy', choices=['auto', 'reuse', 'build'], default='auto',
                            help='Choose reuse or build (default: %(default)s, try reuse before building)')
@@ -2620,6 +3141,13 @@ def parser():
             q.add_argument('--exclude', action='append', default=[],
                            help='Exclude an additional name glob from the project snapshot. Repeatable (default: built-in exclusions only).'
                            if name == 'run' else 'Accept an extra project exclusion glob (default: none). Smoke takes no project snapshot.')
+            q.add_argument('--include', action='append', default=[], metavar='PATTERN',
+                           help='Copy paths into the project snapshot that a secret pattern (.env, .env.*, *.pem, *.key, '
+                                'id_rsa*, id_ed25519*, id_ecdsa*, id_dsa*) would skip, for example .env.example. Matches a file name, or a '
+                                'project-relative path when it holds a slash; case is ignored. Never restores *.pem, *.key or '
+                                'id_*, a version-control directory, a built-in exclusion or a --exclude match. Repeatable '
+                                '(default: none; snapshots only).'
+                           if name == 'run' else 'Accept a project include pattern (default: none). Smoke takes no project snapshot.')
             q.add_argument('--max-project-mb', type=int, default=2048,
                            help='Limit workspace snapshots to this many MiB (default: %(default)s)')
             q.add_argument('--allow-setup-network', action='store_true',
@@ -2642,6 +3170,12 @@ def parser():
     status_cmd.add_argument('--results-dir', default=default_runs_dir(),
                             help='Look up runs here (default: per-user runs directory)')
     status_cmd.add_argument('--stage', help='Inspect the stage UUID or unique label (default: active stage, if any)')
+    status_cmd.add_argument('--format', choices=['text', 'json'], default='text',
+                            help='Print the status as text or as one JSON object (default: %(default)s)')
+    status_cmd.add_argument('--watch', action='store_true',
+                            help='Print the status on every poll until the run is sealed, then exit with its exit code (default: off, print once)')
+    status_cmd.add_argument('--interval', type=positive_seconds, default=2.0,
+                            help='Seconds between polls with --watch (default: %(default)s)')
 
     validate = sub.add_parser('validate-plan', help='Validate a plan offline')
     validate.add_argument('--plan', required=True, help='Read the plan JSON from this path (required)')
@@ -2746,7 +3280,8 @@ def register_command_modules(sub):
     """Let every module named in COMMAND_MODULES add its own subcommands.
 
     A module that cannot be imported, or that has no register function, stops the
-    program with its name; a command is never dropped silently.
+    program with its name; a command is never dropped silently. A register that
+    exists but is not callable is a blocked run (exit code 2) that names the module.
     """
     import importlib
     import command_modules
@@ -2756,16 +3291,22 @@ def register_command_modules(sub):
             register = module.register
         except Exception as exc:
             raise SystemExit(f'command module {name!r} cannot be loaded: {exc}') from exc
+        if not callable(register):
+            raise LabError(f'command module {name!r} cannot be registered: its register is a '
+                           f'{type(register).__name__}, not a function taking the subparsers', 'internal-error')
         register(sub)
 
 
 def main(argv=None):
+    tokens = sys.argv[1:] if argv is None else list(argv)
+    OUTPUT.update(zip(('format', 'op'), command_line(tokens)), document=False)
     args = parser().parse_args(argv)
+    OUTPUT.update(format=getattr(args, 'format', 'text'), op=args.op, document=False)
     args._explicit_options={value.split('=',1)[0] for value in (sys.argv[1:] if argv is None else argv) if value.startswith('--')}
+    import resources;resources.describe_holder(op=args.op)
     handler = getattr(args, 'handler', None)
     if handler is not None:
         return handler(args)
-    import resources;resources.describe_holder(op=args.op)
     if args.op in ('run','smoke','preflight'):egress.validate_request(sys.modules[__name__],args)
     if args.op in ('registry-inspect', 'registry-recover'):
         import registry_maintenance
@@ -2786,19 +3327,19 @@ def main(argv=None):
     if args.op == 'pr-review-gate':return pr_review_gate.command(args)
     if args.op in ('validate-experiment','experiment-prepare','experiment-run','experiment-resume','experiment-export','experiment-report'):return experiments.command(args,sys.modules[__name__])
     if args.op=='validate-agent-profile':
-        profile=agent_profiles.load(args.agent_profile);print(json.dumps({'valid':True,'profile_id':profile['id'],'sha256':agent_profiles.identity(profile)}));return 0
+        profile=load_agent_profile(args.agent_profile);print(json.dumps({'valid':True,'profile_id':profile['id'],'sha256':agent_profiles.identity(profile)}));return 0
     if args.op == 'validate-plan':
-        path, raw = load_plan(args.plan, max_chars=None)
+        path, raw = read_input(load_plan, 'invalid-plan', args.plan, max_chars=None)
         import application_contracts
         if raw.get('document_type') in ('application_plan_source','application_execution_plan'):
-            if args.agent_profile or args.external_inference_bindings:raise LabError('Application inputs bind profiles and inference explicitly')
+            if args.agent_profile or args.external_inference_bindings:raise LabError('Application inputs bind profiles and inference explicitly', 'invalid-arguments')
             final=raw['document_type']=='application_execution_plan'
             plan=(application_contracts.validate_ir(raw) if final else application_contracts.validate_source(raw))
             print(json.dumps({'valid':True,'document_type':plan['document_type'],'stages':len(plan['stages']),
                 'scope':'final_representation' if final else 'source_only_unbound_runtime_inputs',
                 'plan_sha256':plan.get('plan_sha256'),'runtime_qualified':False},indent=2))
             return 0
-        profile=agent_profiles.load(args.agent_profile) if args.agent_profile else agent_profiles.builtin()
+        profile=load_agent_profile(args.agent_profile) if args.agent_profile else agent_profiles.builtin()
         plan = validate_plan(raw, path.parent,profile,external_bindings=args.external_inference_bindings)
         print(json.dumps({'valid': True, 'name': plan['name'], 'agents': len(plan['agents']),
                           'checks': len(plan['checks']), 'setup': len(plan['setup'])}, indent=2))
@@ -2819,10 +3360,10 @@ def main(argv=None):
             return indexed_broker.doctor(args,sys.modules[__name__])
         return cmd_doctor(args)
     if args.op == 'env':
-        return lab_env.run(args, lambda path: load_endpoint(checked_path(path)))
+        return lab_env.run(args, lambda path: read_input(load_endpoint, 'invalid-endpoint', checked_path(path)))
     if args.op in ('run','smoke'):
         if args.op=='run' and args.plan:
-            args._loaded_plan = load_plan(args.plan)
+            args._loaded_plan = read_input(load_plan, 'invalid-plan', args.plan)
             _, raw = args._loaded_plan
             if raw.get('schema')==2:args._indexed_plan_selection=not bool(getattr(args,'inference_env',None))
         return run_suite(args,smoke=args.op=='smoke')
@@ -2886,7 +3427,8 @@ def browser_check(args):
         report['reason'] = 'cancelled'
         raise
     except (OSError, ValueError, LabError, controls.ControlError) as exc:
-        report['reason'] = (exc.reason if isinstance(exc, LabError) else '') or 'browser-admission-failed'
+        code = outcomes.reason_of(exc)
+        report['reason'] = code if code != reasons.INTERNAL_ERROR else 'browser-admission-failed'
         report['error_type'] = type(exc).__name__
     finally:
         save(root / 'browser-admission.json', report)
@@ -2898,7 +3440,7 @@ def dispatch(args):
     if args.op == 'browser-check':
         return browser_check(args)
     if args.op == 'ensure-image':
-        print(json.dumps(ensure_image(args), indent=2))
+        emit_document(ensure_image(args))
         return 0
     if args.op == 'preflight':
         return preflight_only(args)
@@ -2915,54 +3457,113 @@ def _busy_holder(infrastructure, exc):
     return resources.holder_text(holder) if holder is not None else ''
 
 
+def classify_failure(exc, phase=None) -> dict:
+    """What a command failure is: its status, reason, exit code and raw message and remedy.
+
+    The text view, the JSON view and the stdout document all read this one classification."""
+    diagnostic = admission_diagnostic(exc)
+    if diagnostic is not None and phase is None:
+        return {'kind': 'admission', 'status': 'BLOCKED', 'exit_code': 2, 'diagnostic': diagnostic,
+                'reason': diagnostic['reason'], 'phase': None,
+                'message': diagnostic.get('message', diagnostic['reason']), 'remedy': diagnostic.get('remedy')}
+    fields = outcomes.failure_fields(exc, diagnostic)
+    code = fields['reason']
+    if diagnostic is not None or isinstance(exc, RUNNER_ERRORS):
+        # Runner-owned and input errors are blocked; the caller names the phase only when it knows it.
+        return {'kind': 'blocked', 'status': 'BLOCKED', 'exit_code': EXIT_NEEDS_SECRET if code == 'missing-secret' else 2,
+                'reason': code, 'phase': phase,
+                'message': diagnostic.get('message', code) if diagnostic is not None else str(exc),
+                'remedy': fields.get('remedy') or None,
+                # An exception the runner did not map to a cause keeps its class name on the terminal.
+                'unmapped': code == reasons.INTERNAL_ERROR and not isinstance(exc, (LabError, controls.ControlError))}
+    # An unexpected exception keeps its class name on the terminal; the saved record keeps a code.
+    return {'kind': 'internal', 'status': 'INTERNAL', 'exit_code': 70, 'reason': reasons.INTERNAL_ERROR, 'phase': None,
+            'message': str(exc), 'remedy': reasons.remedy(reasons.INTERNAL_ERROR), 'class': type(exc).__name__}
+
+
 def emit_failure(exc, *, phase=None, held_by=''):
-    """Print a redacted command failure and return its process exit code."""
+    """Print a redacted command failure and return its process exit code.
+
+    Text: the BLOCKED or INTERNAL line and its remedy on stderr. JSON: one object on stderr."""
     redactor = application_credentials.Redactor(secret_store.diagnostic_secrets())
 
     def sanitize(text):
         return failure_text(text, redactor)
 
-    diagnostic = admission_diagnostic(exc)
-    if diagnostic is not None and phase is None:
-        infrastructure = {**diagnostic, 'error_digest': outcomes.error_digest(exc)}
+    failure = classify_failure(exc, phase)
+    if json_output():
+        if failure['kind'] == 'admission':
+            held_by = _busy_holder({**failure['diagnostic'], 'error_digest': outcomes.error_digest(exc)}, exc)
+        message = failure['message'] if failure['kind'] != 'internal' else f"{failure['class']}: {failure['message']}"
+        message = ' '.join(sanitize(message).splitlines())
+        if held_by:
+            message = ' '.join([message, *sanitize(held_by).splitlines()])
+        record = {'status': failure['status'], 'reason': failure['reason'], 'phase': failure['phase'],
+                  'message': message, 'remedy': sanitize(failure['remedy']) if failure['remedy'] else None,
+                  'exit_code': failure['exit_code']}
+        print(json.dumps(redactor.value(record), ensure_ascii=False), file=sys.stderr)
+        return failure['exit_code']
+    if failure['kind'] == 'admission':
+        infrastructure = {**failure['diagnostic'], 'error_digest': outcomes.error_digest(exc)}
         held_by = _busy_holder(infrastructure, exc)
-        failure = {'schema': 1, 'document_type': 'admission_failure', 'status': 'BLOCKED',
-                   'exit_code': 2, 'infrastructure': infrastructure}
-        print(json.dumps(redactor.value(failure)), file=sys.stderr)
-        exit_code = 2
+        document = {'schema': 1, 'document_type': 'admission_failure', 'status': 'BLOCKED',
+                    'exit_code': 2, 'infrastructure': infrastructure}
+        print(json.dumps(redactor.value(document)), file=sys.stderr)
     else:
-        fields = outcomes.failure_fields(exc, diagnostic)
-        code = fields['reason']
-        message = diagnostic.get('message', code) if diagnostic is not None else str(exc)
-        guidance = fields.get('remedy')
-        known = diagnostic is not None or isinstance(exc, RUNNER_ERRORS)
-        if known:
-            location = f' phase={phase}' if phase else ''
-            label = f'BLOCKED [{code}]{location}'
-            exit_code = EXIT_NEEDS_SECRET if code == 'missing-secret' else 2
+        location = f' phase={phase}' if phase and failure['kind'] == 'blocked' else ''
+        if failure['kind'] == 'blocked':
+            unmapped = f' ({type(exc).__name__})' if failure['unmapped'] else ''
+            label = f'BLOCKED [{failure["reason"]}]{location}{unmapped}'
         else:
-            label = f'INTERNAL [{code}]'
-            exit_code = 70
-        print(' '.join(sanitize(f'{label}: {message}').splitlines()), file=sys.stderr)
-        if guidance:
-            print('Remedy: ' + ' '.join(sanitize(guidance).splitlines()), file=sys.stderr)
+            label = f'INTERNAL [{type(exc).__name__}]'
+        print(' '.join(sanitize(f'{label}: {failure["message"]}').splitlines()), file=sys.stderr)
+        if failure['kind'] == 'blocked' and failure['remedy']:
+            print('Remedy: ' + ' '.join(sanitize(failure['remedy']).splitlines()), file=sys.stderr)
     if held_by:
         print(sanitize(held_by), file=sys.stderr)
     if os.environ.get('PI_LAB_DEBUG') == '1':
         print(sanitize(''.join(traceback.format_exception(exc))), end='', file=sys.stderr)
-    return exit_code
+    return failure['exit_code']
+
+
+def failure_document(op: str, failure: dict) -> dict | None:
+    """The one document a command prints on stdout when it fails before printing its own (None if it prints none).
+
+    `failure` is a classified failure: status, reason, remedy and exit_code."""
+    kind = DOCUMENT_TYPES.get(op)
+    if kind is None:
+        return None
+    redactor = application_credentials.Redactor(secret_store.diagnostic_secrets())
+    if kind == 'run_result':
+        # The same record as an evidence-free run result: status, reason and exit code of the failure.
+        document = outcomes.fallback(outcomes.initial(), 'command', failure['reason'])
+        document.update(status=failure['status'], exit_code=failure['exit_code'])
+        return redactor.value(document)
+    return redactor.value({'schema': 1, 'document_type': kind, 'status': failure['status'],
+                           'reason': failure['reason'], 'remedy': failure['remedy'] or None,
+                           'exit_code': failure['exit_code']})
 
 
 def cli_failure(exc):
-    return emit_failure(exc)
+    code = emit_failure(exc)
+    if OUTPUT['op'] and not OUTPUT['document']:
+        document = failure_document(OUTPUT['op'], classify_failure(exc))
+        if document is not None:
+            emit_document(document)
+    return code
 
 
 @secret_store.diagnostic_scope()
 def cli(argv=None):
+    OUTPUT.update(format='text', op=None, document=False)
     try:
         return main(argv)
     except KeyboardInterrupt:
-        print('INTERRUPTED', file=sys.stderr)
+        if json_output():
+            print(json.dumps({'status': 'INTERRUPTED', 'reason': None, 'phase': None, 'message': 'Interrupted',
+                              'remedy': None, 'exit_code': 130}), file=sys.stderr)
+        else:
+            print('INTERRUPTED', file=sys.stderr)
         return 130
     except Exception as exc:
         return cli_failure(exc)
