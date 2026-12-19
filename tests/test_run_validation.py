@@ -140,12 +140,6 @@ class Fixture(unittest.TestCase):
             self.assertEqual((failure['status'], failure['reason'], failure['exit_code']), ('BLOCKED', reason, 2))
             self.assertTrue(failure['message'])
             message = failure['message']
-        elif err.startswith('{'):
-            # A host admission or indexed-selection refusal keeps its own document on stderr in text mode.
-            failure = json.loads(err)
-            self.assertEqual((failure['document_type'], failure['status'], failure['exit_code']), ('admission_failure', 'BLOCKED', 2))
-            self.assertEqual(failure['infrastructure']['reason'], reason)
-            message = failure['infrastructure']['message']
         else:
             first = err.splitlines()[0]
             self.assertTrue(first.startswith(f'BLOCKED [{reason}]'), first)
@@ -414,6 +408,25 @@ class OptionOnlyRefusalTests(Fixture):
             with self.assertRaises(lab.LabError) as caught:
                 lab.require_host(args)
         self.assertEqual(caught.exception.reason, 'platform-unsupported')
+
+
+class AdmissionTextTests(Fixture):
+    """A host admission or indexed-selection refusal prints what a run printed: BLOCKED and Remedy lines, phase admission."""
+
+    def test_the_text_and_json_forms_are_the_ones_of_a_run(self):
+        (self.root / 'resources.json').write_text('{"runtime": {"cpus": "many"}}')
+        cases = (('resource-policy-invalid', self.options('--resources', self.root / 'resources.json'),
+                  'BLOCKED [resource-policy-invalid] phase=admission: The resource policy or admission wait is invalid'),
+                 ('selection-conflict', self.options('--inference-env', 'local'),
+                  'BLOCKED [selection-conflict] phase=admission: Choose one explicit owner for each agent stage binding.'))
+        for reason, argv, line in cases:
+            with self.subTest(reason=reason):
+                code, out, err = self.invoke(argv, 'text')
+                self.assertEqual((code, err.splitlines()[0], len(err.splitlines())), (2, line, 2), err)
+                self.assertTrue(err.splitlines()[1].startswith('Remedy: '))
+                code, out, err = self.invoke(argv, 'json')
+                failure = json.loads(err)
+                self.assertEqual((failure['reason'], failure['phase'], failure['exit_code']), (reason, 'admission', 2))
 
 
 class SubprocessTests(Fixture):

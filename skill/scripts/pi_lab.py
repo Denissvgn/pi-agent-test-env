@@ -3605,7 +3605,13 @@ def main(argv=None):
         return lab_env.run(args, lambda path: read_input(load_endpoint, 'invalid-endpoint', checked_path(path)))
     if args.op in ('run','smoke'):
         if args.op=='run':
-            admitted = validate_run_args(args)  # reads the plan; nothing is created before it passes
+            try:
+                admitted = validate_run_args(args)  # reads the plan; nothing is created before it passes
+            except Exception as exc:
+                if admission_diagnostic(exc) is None:
+                    raise
+                # A host admission or indexed-selection refusal is reported as it is by a run: BLOCKED and Remedy lines.
+                return cli_failure(exc, phase='admission')
             if args.dry_run:
                 import run_preview
                 return run_preview.dry_run(sys.modules[__name__], args, admitted)
@@ -3787,10 +3793,10 @@ def failure_document(op: str, failure: dict) -> dict | None:
                            'exit_code': failure['exit_code']})
 
 
-def cli_failure(exc):
-    code = emit_failure(exc)
+def cli_failure(exc, phase=None):
+    code = emit_failure(exc, phase=phase)
     if OUTPUT['op'] and not OUTPUT['document']:
-        document = failure_document(OUTPUT['op'], classify_failure(exc))
+        document = failure_document(OUTPUT['op'], classify_failure(exc, phase))
         if document is not None:
             emit_document(document)
     return code
