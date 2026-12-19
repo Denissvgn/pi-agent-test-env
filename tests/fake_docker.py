@@ -163,7 +163,7 @@ def install(root, **options):
     docker = bin_dir / 'docker'
     docker.write_text(SCRIPT.format(python=sys.executable, runtime=str(RUNTIME), examples=str(EXAMPLES), release=RELEASE))
     docker.chmod(0o755)
-    environment = {'FAKE_DOCKER_STATE': str(state), 'PATH': str(bin_dir) + os.pathsep + '/usr/bin' + os.pathsep + '/bin'}
+    environment = {'FAKE_DOCKER_STATE': str(state), 'PATH': str(bin_dir)}  # nothing else on PATH: no git, no node
     environment.update({f'FAKE_DOCKER_{name.upper()}': str(value) for name, value in options.items()})
     return bin_dir, state, environment
 

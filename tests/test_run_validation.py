@@ -666,6 +666,12 @@ class DryRunTests(Fixture):
                 self.assertIn('PI_LAB_API_KEY', agent['docker_arguments'])
                 self.assertEqual(document['endpoint']['api_key_env'], 'FIXTURE_ENDPOINT_KEY')
 
+    def test_the_document_says_what_only_a_real_run_checks_about_the_host(self):
+        document, _, _ = self.dry()
+        text = ' '.join(document['not_checked'])
+        for what in ('Docker Engine version', 'native ARM64', 'saved model environment', 'image'):
+            self.assertIn(what, text)
+
     def test_a_template_of_the_endpoint_file_is_shown_as_written(self):
         # The key variable inside a URL template: the value must not reach the document.
         template = 'http://example.invalid/${FIXTURE_ENDPOINT_KEY}/v1'

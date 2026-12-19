@@ -13,6 +13,7 @@ import argparse
 from pathlib import Path
 
 from diagnostics import LabError
+import host_support
 import ownership_registry
 import resources
 
@@ -34,7 +35,10 @@ PLACEHOLDERS = {
 }
 RUN, ATTEMPT, STAGE, SEGMENT, CONTAINER, IMAGE, PLATFORM, NATIVE, PROBE, LAUNCH, REGISTRY, CHROMIUM = PLACEHOLDERS
 NOT_CHECKED = [
-    'The Docker daemon, its version, its resources and the platform it runs.',
+    'The Docker daemon, its resources and the platform it runs.',
+    f'The Docker Engine version: a run needs {host_support.MINIMUM_ENGINE_TEXT} or newer and refuses an older one or Podman.',
+    'The features that need a native ARM64 daemon (native tool budgets, compiled application plans and the '
+    'chromium-userns policy): a run refuses them on another daemon; the dry run shows none of them.',
     'The image: that it exists, its platform and the Pi release it carries. The event contract, the endpoint '
     'settings and the agent profile are refused here only when no reviewed Pi release accepts them.',
     'The saved model environment, when --endpoint is not given, and its confirmation for the session.',
