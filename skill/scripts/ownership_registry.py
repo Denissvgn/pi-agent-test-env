@@ -87,6 +87,11 @@ def read_private(path,decode=True):
     raise RegistryError('Registry record changed during bounded observation', condition='unsafe_record')
 
 
+def with_launch_labels(argv,launch_id,registry_id):
+    """A `docker run` argument list with the two labels that name its launch record and its registry."""
+    return argv[:2]+['--label',LABEL+'='+launch_id,'--label',REGISTRY_LABEL+'='+registry_id]+argv[2:]
+
+
 def run_label(run_id=None):
     """The label that ties a container or network to its run; `none` outside a run.
 
@@ -913,8 +918,7 @@ class Registry:
                 'created_at':controls.now(),'owner_pid':os.getpid(),'daemon':self.daemon}
         if record['binding'].get('indexed_host_generation')==2:record['schema']=2
         self.write(record) # fsync precedes the Docker CLI launch.
-        labelled=argv[:2]+['--label',LABEL+'='+record['launch_id'],'--label',REGISTRY_LABEL+'='+self.registry_id]+argv[2:]
-        return record,labelled
+        return record,with_launch_labels(argv,record['launch_id'],self.registry_id)
 
     def confirm_absent(self,record):
         target=record['container']

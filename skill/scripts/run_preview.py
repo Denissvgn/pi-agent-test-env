@@ -11,6 +11,7 @@ import argparse
 from pathlib import Path
 
 from diagnostics import LabError
+import ownership_registry
 
 # Stand-ins for values that exist only when a run starts. They pass the checks of the real functions
 # (a run id is a label value, a platform a name) and are replaced by their <placeholder> in the document.
@@ -22,9 +23,13 @@ PLACEHOLDERS = {
     'dry-run-container-name': ('<container-name>', 'the generated name of the stage container'),
     'dry-run-image-id': ('<image-id>', 'the immutable id of the image, read from Docker after the image is checked'),
     'dry-run-platform': ('<platform>', 'the platform of the Docker daemon, unless --platform names one'),
+    'dry-run-native-platform': ('<native-platform>', 'the platform of the Docker daemon, which HOST_ARCH reports also when --platform names another'),
     'probe-dry-run-random': ('probe-<random>', 'a scratch directory of the image probe, made when the probe starts'),
+    'dry-run-launch-id': ('<launch-id>', 'the identifier of the launch record that the run writes before it starts a container'),
+    'dry-run-registry-id': ('<registry-id>', 'the identifier of the launch registry of the host lease'),
+    'dry-run-chromium-path': ('<chromium-path>', 'the Chromium path that the image reports, for a browser profile'),
 }
-RUN, ATTEMPT, STAGE, SEGMENT, CONTAINER, IMAGE, PLATFORM, PROBE = PLACEHOLDERS
+RUN, ATTEMPT, STAGE, SEGMENT, CONTAINER, IMAGE, PLATFORM, NATIVE, PROBE, LAUNCH, REGISTRY, CHROMIUM = PLACEHOLDERS
 NOT_CHECKED = [
     'The Docker daemon, its version, its resources and the platform it runs.',
     'The image: that it exists, its platform and the Pi release it carries. The event contract, the endpoint '
@@ -101,12 +106,19 @@ def build(lab, args, admitted) -> dict:
     launch.memory, launch.cpus = runtime['memory'], runtime['cpus']
     launch.pids_limit, launch.jobs = runtime['pids_limit'], runtime['jobs']
     launch._attempt_identity = {'run_id': RUN}
+    launch.native_platform = NATIVE
+    # The image probe runs before the image reports a Chromium path; later stages use the reported one.
+    probing = argparse.Namespace(**vars(launch))
+    if args.profile == 'browser':
+        launch.chromium_path = CHROMIUM
     stages = []
 
     def add(label, kind, operation, argv, network, access, timeout, **extra):
+        # Every launch carries the two labels of its registry record (the registry writes it first).
+        labelled = ownership_registry.with_launch_labels(argv, LAUNCH, REGISTRY)
         stages.append(shown({'label': label, 'kind': kind, 'network': network, 'access': access,
                              'timeout_seconds': timeout, 'operation': operation,
-                             'docker_arguments': argv, **extra}))
+                             'docker_arguments': labelled, **extra}))
 
     def stage_arguments(workspace_path, network, access, key, *, scorer_root=None, operation, task=None):
         network = egress.stage_network(lab, launch, operation[0], network)
@@ -118,11 +130,11 @@ def build(lab, args, admitted) -> dict:
         argv[-2:-2] = lab.stage_identity_arguments(RUN, ATTEMPT)
         return network, argv + operation
 
-    probe_root = Path.home() / '.cache' / 'pi-agent-test-env' / PROBE
-    probe = lab.docker_args(launch, IMAGE, probe_root / 'workspace', probe_root / 'control',
+    probe_root = lab.checked_path(Path.home() / '.cache' / 'pi-agent-test-env') / PROBE
+    probe = lab.docker_args(probing, IMAGE, probe_root / 'workspace', probe_root / 'control',
                             state_path(probe_root, 'probe'), CONTAINER, 'none')
     add('image-probe', 'image-probe', ['probe', '--profile', args.profile], probe + ['probe', '--profile', args.profile],
-        'none', 'rw', 90)
+        'none', 'rw', lab.probe_timeout(admitted.environment))
     for label, operation, network in (('boundary', ['boundary'], 'none'),
                                       ('preflight', ['preflight'], None)):
         key = label == 'preflight'

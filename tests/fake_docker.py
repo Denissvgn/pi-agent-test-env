@@ -59,12 +59,14 @@ def trace(model, tools):
     end['messages'] = messages
     return json.loads(json.dumps(out).replace('example/model', model))
 
-def probe():
+def probe(operation):
     release = {release!r}
     selected = release_contracts._selected(release)
     pins = {{field: ([selected[field]['version']] if selected[field] else []) for field in release_contracts.VALIDATOR_PACKAGES}}
     result = {{'pi': release, 'node': 'v24.0.0', 'release_contract': release_contracts.identity(release),
-              'validators': pins, 'required_flags': [], 'chromium_path': chromium}}
+              'validators': pins, 'required_flags': []}}
+    if operation[-1:] == ['browser']:  # the worker reports the path of Chromium for the browser profile only
+        result['chromium_path'] = chromium
     print(json.dumps(result))
 
 def agent(argv):
@@ -73,7 +75,35 @@ def agent(argv):
     task_path = argv[argv.index('--task') + 1].replace('/opt/pi-control', str(control), 1)
     task = json.load(open(task_path))
     model = json.load(open(control / 'endpoint.json'))['model']
-    for item in trace(model, task.get('require_tools') or ['read']):
+    events = trace(model, task.get('require_tools') or ['read'])
+    events[0]['id'] = task['session_id']
+    context = json.load(open(task_path.replace('task.json', 'profile-context.json')))
+    profile = context['profile']
+    receipt = {{'type': 'entry_appended', 'entry': {{'customType': 'pi_lab_profile', 'data': {{
+        **{{key: context[key] for key in ('run_id', 'attempt_id', 'stage_id', 'segment_id', 'profile_sha256')}},
+        'active_tools': context['allowed_tools'], 'registered_tools': profile['tools'],
+        'assets_sha256': {{asset['target']: asset['sha256'] for asset in profile['assets']}}}}}}}}
+    events.insert(1, receipt)
+    mount = next((item for item in argv if item.startswith('type=bind,') and ',dst=/opt/pi-profile,' in item), None)
+    if mount and 'fixture_lookup' in profile['tools']:
+        table = json.load(open(Path(mount.split('src=', 1)[1].split(',', 1)[0]) / 'fixtures.json'))
+        sha = next(asset['sha256'] for asset in profile['assets'] if asset['target'] == 'fixtures.json')
+        def fixture(node):
+            if isinstance(node, dict):
+                if node.get('name') == 'fixture_lookup' and 'arguments' in node:
+                    node['arguments'] = {{'key': 'alpha'}}
+                if node.get('toolName') == 'fixture_lookup' and node.get('type') == 'tool_execution_start':
+                    node['args'] = {{'key': 'alpha'}}
+                if node.get('toolName') == 'fixture_lookup' and node.get('type') == 'tool_execution_end':
+                    node['result']['details'] = {{'component_id': 'fixture-lookup', 'table_sha256': sha, 'key': 'alpha',
+                                                  'found': True, 'value': table['alpha']}}
+                for value in node.values():
+                    fixture(value)
+            elif isinstance(node, list):
+                for value in node:
+                    fixture(value)
+        fixture(events)
+    for item in events:
         print(json.dumps(item), flush=True)
 
 if args[:1] == ['info']:
@@ -102,7 +132,7 @@ elif args[:1] == ['run']:
     log('launches.jsonl', {{'argv': ['docker', *args], 'operation': operation, 'environment_names': sorted(
         name for name in os.environ if name.startswith('PI_') and os.environ[name])}})
     if operation[:1] == ['probe']:
-        probe()
+        probe(operation)
     elif operation[:1] == ['agent']:
         agent(args)
 else:

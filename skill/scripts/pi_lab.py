@@ -644,6 +644,11 @@ def require_started_container(result: dict, detail: str) -> None:
         raise docker_failure('Docker could not start the image probe', detail, reason)
 
 
+def probe_timeout(environment: dict) -> int:
+    """Seconds that the image probe may run: its own 90 and the time limit of every probe of the project environment."""
+    return 90 + sum(p['timeout_seconds'] for p in environment['probes'])
+
+
 def probe_image(args, image: str) -> dict:
     info = image_info(image, args.platform)
     scratch = checked_path(args._attempt_root/'image-probe-work') if getattr(args,'_parallel_session',None) else checked_path(Path.home() / '.cache' / 'pi-agent-test-env')
@@ -670,7 +675,7 @@ def probe_image(args, image: str) -> dict:
                            'image':info['id'],'control':str(control),'process':None}
             controls.atomic(receipt_path,probe_receipt)
         try:
-            result = stream_run(argv + ['probe', '--profile', args.profile], top / 'logs', 90 + sum(p['timeout_seconds'] for p in environment['probes']), name)
+            result = stream_run(argv + ['probe', '--profile', args.profile], top / 'logs', probe_timeout(environment), name)
         finally:
             if receipt_path and (top/'logs/process.json').exists():
                 probe_receipt['process']=controls.read(top/'logs/process.json')

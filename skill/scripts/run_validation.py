@@ -30,6 +30,7 @@ class Admitted:
     policy: dict | None = None        # the requested resource policy, before the Docker allocation clamps it
     overrides: dict | None = None
     compiled: dict | None = None
+    environment: dict | None = None   # the project environment of the image probe
 
 
 def missing_options(args) -> list[str]:
@@ -103,6 +104,7 @@ def _plan(lab, args, project) -> Admitted:
     _some_release(lab, args, profile, endpoint)
     if getattr(args, 'environment', None):
         args._checked_environment = lab.read_input(lab.load_environment, 'invalid-environment-file', Path(args.environment))
+    environment = lab.environment_for_run(args)
     if not project.is_dir():
         raise LabError(f'The project is not a directory: {project}', 'invalid-project')
     lab.require_project_directory(project)
@@ -118,7 +120,7 @@ def _plan(lab, args, project) -> Admitted:
     lab.require_stage_networking(plan, args)
     args._resource_request = copy.deepcopy(policy)  # the run takes the limits it was checked with
     return Admitted(project=project, plan_path=path, plan=plan, profile=profile, endpoint=endpoint,
-                    endpoint_document=document, policy=policy, overrides=overrides)
+                    endpoint_document=document, policy=policy, overrides=overrides, environment=environment)
 
 
 def _some_release(lab, args, profile, endpoint) -> None:

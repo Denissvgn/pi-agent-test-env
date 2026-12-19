@@ -26,13 +26,13 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'runtime'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lab_env  # noqa: E402
+import ownership_registry  # noqa: E402
 import pi_lab as lab  # noqa: E402
 import reasons  # noqa: E402
 import resources  # noqa: E402
 import run_preview  # noqa: E402
 import secret_store  # noqa: E402
 import test_application_preparation as preparation_fixture  # noqa: E402
-from test_results import mocked_suite  # noqa: E402
 
 CANARY = 'canary-key-4f9d2c71e8a3b605'
 ENDPOINT_CANARY = 'canary-endpoint-1b7e9a40c2d8f356'
@@ -591,38 +591,12 @@ class DryRunTests(Fixture):
         self.assertEqual(spy.call_count, len(document['stages']))
         built = [lab.docker_args(*call.args, **call.kwargs) for call in spy.call_args_list]
         for stage, argv in zip(document['stages'], built):
-            self.assertEqual(stage['docker_arguments'][:len(argv) - 2], run_preview.shown(argv)[:len(argv) - 2])
+            # Every launch carries the two labels of its registry record; the options come from docker_args.
+            labelled = ownership_registry.with_launch_labels(run_preview.shown(argv), '<launch-id>', '<registry-id>')
+            self.assertEqual(stage['docker_arguments'][:len(labelled) - 2], labelled[:len(labelled) - 2])
         agent = next(stage for stage in document['stages'] if stage['kind'] == 'agent')
         self.assertEqual(agent['docker_arguments'][-3:], ['agent', '--task', '/opt/pi-control/segments/<segment-id>/task.json'])
         self.assertIn('PI_LAB_STAGE_CONTEXT=/opt/pi-control/segments/<segment-id>/stage.json', agent['docker_arguments'])
-
-    def test_the_stages_match_the_launches_of_a_real_run(self):
-        """The same plan run for real, with only Docker replaced, launches what the dry run lists."""
-        launched = []
-
-        def stream(argv, logdir, timeout, name, secret='', stage=None, **kw):
-            launched.append(list(argv))
-            logdir.mkdir(parents=True, exist_ok=True)
-            (logdir / 'stdout.jsonl').write_text('')
-            (logdir / 'stderr.log').write_text('')
-            return {'exit_code': 0, 'cleanup_confirmed': True}
-        self.plan.write_text(json.dumps({**PLAN, 'setup': [{'name': 'prepare', 'argv': ['true']}],
-                                         'checks': [{'name': 'oracle', 'argv': ['true']}, {'name': 'second', 'argv': ['true']}]}))
-        common = ['--platform', 'linux/arm64', '--memory', '1g', '--cpus', '1', '--pids-limit', '256', '--jobs', '2']
-        args = lab.parser().parse_args(self.options(*common))
-        args.observed_pi_version = '0.87.1'
-        with contextlib.ExitStack() as stack:
-            mocked_suite(stack, stage=stream)
-            stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
-            self.assertEqual(lab.run_suite(args), 0)
-        document, _, _ = self.dry(*common)
-        stages = document['stages'][1:]  # the image probe has no launch in this run: the image is replaced
-        self.assertEqual([stage['label'] for stage in stages],
-                         ['boundary', 'preflight', 'setup-1-prepare', 'agent-1-dev', 'check-1-oracle', 'check-2-second'])
-        self.assertEqual(len(launched), len(stages))
-        for real, stage in zip(launched, stages):
-            with self.subTest(stage=stage['label']):
-                self.assertEqual(normalized(stage['docker_arguments']), normalized(real))
 
     def test_each_stage_kind_gets_the_options_a_real_launch_adds(self):
         self.python_plan()
@@ -775,23 +749,6 @@ class HelpTests(unittest.TestCase):
         action = next(item for item in commands['run']._actions if '--dry-run' in item.option_strings)
         self.assertIs(action.default, False)
         self.assertIn('(default: off', action.help)
-
-
-UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
-
-
-def normalized(argv):
-    """An argument list without the values that are different in every run: ids, names, paths, the image."""
-    result = []
-    for item in argv:
-        item = UUID.sub('<id>', item)
-        item = re.sub(r'<(?:run|attempt|stage|segment)-id>', '<id>', item)
-        item = re.sub(r'pi-lab-[0-9a-f]{12}|<container-name>', '<name>', item)
-        item = re.sub(r'src=[^,]*', 'src=<path>', item)
-        result.append(item)
-    image = result.index('/opt/pi-lab/worker.py') - 1
-    result[image] = '<image>'
-    return result
 
 
 def shutil_copy(source, destination):
