@@ -22,7 +22,7 @@ def ignore_sigint():
 
 class CampaignToolInterruptTests(unittest.TestCase):
     def interrupted(self, tool, arguments, fifo):
-        """Start the tool, send one SIGINT once it reads fifo, and return its exit status and stderr."""
+        """Start the tool, send exactly one SIGINT once it reads fifo, and return its exit status and stderr."""
         os.mkfifo(fifo)
         process = subprocess.Popen(
             [sys.executable, "-B", str(QUALIFICATION / tool), *map(str, arguments)],
@@ -47,9 +47,19 @@ class CampaignToolInterruptTests(unittest.TestCase):
                     time.sleep(0.02)
             process.send_signal(signal.SIGINT)
             try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                # Python only notes a signal and raises it after the current
+                # call. One that arrives just before the read starts does not
+                # wake it, so end the read. The noted interrupt still comes
+                # before anything the tool does with the empty input. Repeating
+                # the signal instead would hide a tool that loses the first one.
+                os.close(writer)
+                writer = None
+            try:
                 _, stderr = process.communicate(timeout=30)
             except subprocess.TimeoutExpired:
-                self.fail("The tool ignored SIGINT")
+                self.fail("The tool did not end")
             return process.returncode, stderr
         finally:
             if process.poll() is None:
