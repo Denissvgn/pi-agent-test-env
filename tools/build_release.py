@@ -18,6 +18,8 @@ from check_package import export_skill
 from validation.validate_standard import checked_lock
 
 REPO = Path(__file__).resolve().parents[1]
+# Local-only roots: a checkout build refuses when the export policy still lets one of them out.
+PROTECTED_ROOTS = ('.agents', '.codex', 'plans', 'reports', 'development', 'dist', 'tools/release-hardening')
 
 
 def git(directory, *args, input=None):
@@ -73,7 +75,16 @@ def source_files(repository=REPO):
     for path in files:
         if path.resolve() != path or not path.is_file():
             raise ValueError(f'Invalid published source file: {path}')
-    checked_lock(repository / 'tools/validation')
+    if root:
+        for path in files:
+            relative = path.relative_to(repository).as_posix()
+            if any(relative == name or relative.startswith(name + '/') for name in PROTECTED_ROOTS):
+                raise ValueError('Protected path is not covered by the export policy: ' + relative)
+    validation = repository / 'tools/validation'
+    lock = checked_lock(validation)
+    missing = [item['path'] for item in lock['files'] if validation / item['path'] not in files]
+    if missing:
+        raise ValueError('Published source lacks locked validator inputs: ' + ', '.join(missing))
     return files
 
 
