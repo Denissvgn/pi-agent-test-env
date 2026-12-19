@@ -64,6 +64,13 @@ counts and supported metadata enums are validated. Combined commit-status SHA
 and aggregate state are retained; no configured commit statuses is distinct from
 a pending configured status. See [GitHub status semantics](https://docs.github.com/en/rest/commits/statuses#get-the-combined-status-for-a-specific-reference).
 
+The gate checks its own input before it contacts GitHub. A check name that is empty
+or has surrounding whitespace, and an `--independent-review` text that is blank,
+are refused with exit 2, also when `--expect-reviewer` is given. When the evidence
+cannot be read, the BLOCKED receipt still names the expected reviewers, the
+required checks (each with the state `unknown`) and the review of record that were
+asked for. It gives the type of the error, never its text.
+
 Exit 0 is a narrow readiness observation, not correctness proof or permission to
 merge. Exit 2 blocks promotion. API/authentication errors, stale heads,
 in-progress checks and incomplete pagination fail closed. Wait in bounded
