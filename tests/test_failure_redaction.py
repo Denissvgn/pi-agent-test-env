@@ -11,6 +11,7 @@ from unittest import mock
 from tests.test_results import fixture, lab, mocked_suite
 
 
+REAL_DOCKER_INFO = lab.docker_info
 INFERENCE_KEY = 'synthetic-key'  # returned by the mocked endpoint_secret
 APPLICATION_KEY = 'synthetic-application-secret'
 ENDPOINT_URL = 'https://leak.invalid/private/path'
@@ -107,6 +108,30 @@ class CommandFailureRedactionTests(unittest.TestCase):
                     self.assertNotIn(INFERENCE_KEY, output)
                     self.assertNotIn('leak.invalid', output)
                     self.assertEqual('Traceback (most recent call last):' in output, debug == '1')
+
+
+class DockerFailureMessageTests(unittest.TestCase):
+    PREFIX = 'Docker daemon is not usable: '
+
+    def failure(self, text):
+        failing = mock.Mock(returncode=1, stdout='', stderr=text)
+        with mock.patch.object(lab.shutil, 'which', return_value='/usr/bin/docker'), \
+                mock.patch.object(lab, 'command', return_value=failing), self.assertRaises(lab.LabError) as caught:
+            lab.docker_info()
+        return caught.exception
+
+    def test_the_message_keeps_its_length_for_every_caller(self):
+        error = self.failure('x' * 500)
+        self.assertEqual(str(error), self.PREFIX + 'x' * 300)
+        self.assertEqual(error.uncut, (self.PREFIX.rstrip(': ').rstrip(), 'x' * 500))
+
+    def test_a_key_known_before_the_failure_is_hidden_before_the_cut(self):
+        key = 'madeup-0123456789abcdef'
+        with lab.secret_store.diagnostic_scope():
+            lab.secret_store.remember_secrets([key])
+            error = self.failure('x' * (300 - 6) + key)
+        self.assertNotIn(key[:6], str(error))
+        self.assertLessEqual(len(str(error)), len(self.PREFIX) + 300)
 
 
 class ReportedFailureRedactionTests(unittest.TestCase):
@@ -208,12 +233,18 @@ class ReportedFailureRedactionTests(unittest.TestCase):
         across_the_cut = 'x' * (1000 - 6) + key  # the first six characters of the key sit before the 1000 character cut
         failure = mock.patch.object(lab, 'require_host', side_effect=lab.LabError(across_the_cut + ' at ' + self.BASE_URL))
         tmp_row = {'check': 'tmp-writable', 'status': 'fail', 'detail': 'not writable', 'reason': 'tmp-not-writable',
-                   'remedy': 'Use an image without a VOLUME on /tmp.', 'observed': {'error': f'mount said {key}'}}
+                   'remedy': 'Use an image without a VOLUME on /tmp.',
+                   'observed': {'error': f'mount said {key}', 'lines': ['mounted', f'denied for {key}']}}
+        docker_at_the_cut = [
+            mock.patch.object(lab, 'docker_info', new=REAL_DOCKER_INFO),
+            mock.patch.object(lab.shutil, 'which', return_value='/usr/bin/docker'),
+            mock.patch.object(lab, 'command', return_value=mock.Mock(returncode=1, stdout='', stderr='x' * (300 - 6) + key + ' tail'))]
         probe = mock.patch.object(lab, 'probe_image', return_value={'id': 'fixture', 'capabilities': {'pi': '0.87.1'}})
         admit = mock.patch.object(lab, 'admit_image', return_value={'id': 'fixture-release'})
         scenarios = (
             ('docker row', [], [], [mock.patch.object(lab, 'docker_info', side_effect=lab.LabError('daemon said ' + key))],
              {'docker': 'fail'}),
+            ('docker row, key across the 300 character cut', [], [], docker_at_the_cut, {'docker': 'fail'}),
             ('image-probe and egress rows', ['--probe-image', '--egress-proof'], [], [failure],
              {'image-probe': 'fail', 'egress-containment': 'fail'}),
             ('warning row', [], [key + '.pem'], [], {'project-secrets': 'warn'}),
@@ -224,6 +255,8 @@ class ReportedFailureRedactionTests(unittest.TestCase):
         for name, argv, files, patches, expected in scenarios:
             with self.subTest(scenario=name), tempfile.TemporaryDirectory() as directory:
                 code, out, err, checks = self.run_doctor(Path(directory), key, argv, patches, files)
+                if name.startswith('docker row, key'):
+                    docker_row = checks['docker']
                 self.assertEqual(code, 0 if set(expected.values()) == {'warn'} else 2, err)
                 for check, status in expected.items():
                     self.assertEqual(checks[check]['status'], status, check)
@@ -233,6 +266,8 @@ class ReportedFailureRedactionTests(unittest.TestCase):
                     self.assertNotIn(key, stream)
                     self.assertNotIn(key[:6], stream)
                     self.assertNotIn('leak.invalid/v1/models', stream)
+        # The cut after the final pass keeps the Docker detail bounded.
+        self.assertLessEqual(len(docker_row['detail']), len('Docker daemon is not usable: ') + 300)
         # The row keeps its fields; only the texts in it change.
         self.assertEqual(checks['tmp-writable']['remedy'], tmp_row['remedy'])
         self.assertEqual(checks['tmp-writable']['reason'], 'tmp-not-writable')
