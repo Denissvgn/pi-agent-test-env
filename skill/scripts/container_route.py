@@ -10,8 +10,8 @@ classify(url) takes a URL string and returns one of 'loopback',
 
 The scheme must be http or https (case-insensitive); anything else, a
 missing scheme or a URL without a host raises ValueError. Host names are
-compared case-insensitively; port, path, query, user information and
-brackets around IPv6 literals do not affect the class.
+compared without regard to ASCII letter case; port, path, query, user
+information and brackets around IPv6 literals do not affect the class.
 
 host_route(url) returns the URL as text with only the host replaced: for
 'docker-host' URLs the host text becomes 127.0.0.1 and every other
@@ -24,22 +24,29 @@ The full specification is the header comment of tests/test_container_route.py.
 import re
 
 _SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://")
-_IPV4_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
+_IPV4_RE = re.compile(r"[0-9]{1,3}(\.[0-9]{1,3}){3}")
 
 _LOOPBACK_HOSTS = frozenset(("localhost", "0.0.0.0", "::1"))
 _DOCKER_HOSTS = frozenset(("host.docker.internal", "gateway.docker.internal"))
 
+# str.lower() also maps non-ASCII letters (the Kelvin sign to "k") onto ASCII
+# ones, which would turn another name into a special one: fold ASCII only.
+_ASCII_LOWER = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}
+
 
 def _split_host(url):
-    """Return the lower-cased host of url or raise ValueError."""
+    """Return the host of url, ASCII letters lower-cased, or raise ValueError.
+
+    Error messages name the problem only: a URL can hold a password.
+    """
     if not isinstance(url, str):
         raise ValueError("url must be a str, not %r" % type(url).__name__)
 
     match = _SCHEME_RE.match(url)
     if match is None:
-        raise ValueError("missing or invalid scheme: %r" % (url,))
+        raise ValueError("missing or invalid scheme")
     if match.group(1).lower() not in ("http", "https"):
-        raise ValueError("scheme is not http(s): %r" % (url,))
+        raise ValueError("scheme is not http(s)")
     rest = url[match.end():]
 
     # Authority ends at the first /, ? or #.
@@ -58,22 +65,22 @@ def _split_host(url):
     if authority.startswith("["):
         close = authority.find("]")
         if close == -1:
-            raise ValueError("unterminated IPv6 literal: %r" % (url,))
+            raise ValueError("unterminated IPv6 literal")
         host = authority[1:close]
         remainder = authority[close + 1:]
         if remainder and not remainder.startswith(":"):
-            raise ValueError("invalid authority: %r" % (url,))
+            raise ValueError("invalid authority")
     else:
         # Drop the port, if present.
         host = authority.rsplit(":", 1)[0] if ":" in authority else authority
 
     if not host:
-        raise ValueError("missing host: %r" % (url,))
-    return host.lower()
+        raise ValueError("missing host")
+    return host.translate(_ASCII_LOWER)
 
 
 def _is_ipv4_in_loopback(host):
-    if not _IPV4_RE.match(host):
+    if _IPV4_RE.fullmatch(host) is None:
         return False
     parts = host.split(".")
     for part in parts:
@@ -128,5 +135,7 @@ def host_route(url):
         start, stop = 0, len(host_text)
 
     offset = at + 1  # host_text starts here within authority
-    new_authority = authority[:offset] + "127.0.0.1" + authority[offset + stop:]
+    new_authority = (
+        authority[:offset + start] + "127.0.0.1" + authority[offset + stop:]
+    )
     return url[:match.end()] + new_authority + rest[end:]
