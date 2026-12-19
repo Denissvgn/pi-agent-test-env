@@ -294,6 +294,8 @@ A pull request that changes files under `skill/` regenerates
 python3 skill/scripts/export_skill.py --manifest-only
 ```
 
+Other pull requests leave `skill/MANIFEST.sha256` alone.
+
 On a merge conflict in the manifest, regenerate it from the merged tree instead
 of merging its lines.
 

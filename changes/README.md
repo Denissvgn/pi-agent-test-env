@@ -2,7 +2,8 @@
 
 A change that should appear in the changelog adds one fragment file here, named
 `<short-name>.md` (lowercase words joined by hyphens is the convention). Pull requests
-do not edit `skill/CHANGELOG.md`, and they do not touch `skill/MANIFEST.sha256`.
+do not edit `skill/CHANGELOG.md`. A pull request that changes files under `skill/` regenerates
+`skill/MANIFEST.sha256`; other pull requests leave it alone.
 
 A fragment has two parts:
 
