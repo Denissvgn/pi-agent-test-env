@@ -13,8 +13,13 @@ subparsers and calls `set_defaults(handler=function)`, where `handler(args)`
 returns the exit code. Then add the module name as one line, in alphabetical
 order, to `COMMAND_MODULES` in `skill/scripts/command_modules.py`. On a merge
 conflict in that tuple keep both lines. A listed module that cannot be imported
-stops the program at start and names the module. Commands that existed before
-this seam stay in `parser()`.
+stops the program at start and names the module; a `register` that is not
+callable is a blocked run (exit code 2) that names the module. Before the
+handler runs, `main()` records the command name in the holder record of the
+host lease, as for a built-in command. Do not add a command module to
+`TRUSTED_CODE` in `skill/runtime/application_client_service.py`: that list names
+the files copied into the application helper, and a command module is not one
+of them. Commands that existed before this seam stay in `parser()`.
 
 Runtime changes must retain Python 3.12+ and the standard-library-only host
 policy. Standards validation is development tooling and requires Python 3.11+;

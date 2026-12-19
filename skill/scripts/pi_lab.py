@@ -2996,7 +2996,8 @@ def register_command_modules(sub):
     """Let every module named in COMMAND_MODULES add its own subcommands.
 
     A module that cannot be imported, or that has no register function, stops the
-    program with its name; a command is never dropped silently.
+    program with its name; a command is never dropped silently. A register that
+    exists but is not callable is a blocked run (exit code 2) that names the module.
     """
     import importlib
     import command_modules
@@ -3006,16 +3007,19 @@ def register_command_modules(sub):
             register = module.register
         except Exception as exc:
             raise SystemExit(f'command module {name!r} cannot be loaded: {exc}') from exc
+        if not callable(register):
+            raise LabError(f'command module {name!r} cannot be registered: its register is a '
+                           f'{type(register).__name__}, not a function taking the subparsers', 'internal-error')
         register(sub)
 
 
 def main(argv=None):
     args = parser().parse_args(argv)
     args._explicit_options={value.split('=',1)[0] for value in (sys.argv[1:] if argv is None else argv) if value.startswith('--')}
+    import resources;resources.describe_holder(op=args.op)
     handler = getattr(args, 'handler', None)
     if handler is not None:
         return handler(args)
-    import resources;resources.describe_holder(op=args.op)
     if args.op in ('run','smoke','preflight'):egress.validate_request(sys.modules[__name__],args)
     if args.op in ('registry-inspect', 'registry-recover'):
         import registry_maintenance

@@ -122,6 +122,7 @@ SITES = {
     ('pi_lab.py', 'probe_image', "f'Image capability probe failed: {detail}'"): (('image-probe-failed',), ('configuration',)),
     ('pi_lab.py', 'probe_image', 'str(exc)'): (('image-incompatible',), ('configuration',)),
     ('pi_lab.py', 'read_input', 'str(exc)'): (('<computed>',), ('',)),
+    ('pi_lab.py', 'register_command_modules', "f'command module {name!r} cannot be registered: its register is a {typ"): (('internal-error',), ('infrastructure',)),
     ('pi_lab.py', 'replace', "f'Export {name} or replace the template value before running'"): (('invalid-endpoint',), ('configuration',)),
     ('pi_lab.py', 'require_host', "'A Linux container engine is required'"): (('docker-unavailable',), ('infrastructure',)),
     ('pi_lab.py', 'require_host', "'Remote Docker daemon not supported by this runner: bind sources must "): (('docker-remote',), ('infrastructure',)),
