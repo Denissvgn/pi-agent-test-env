@@ -147,6 +147,10 @@ def prepare(args,attempt,lab):
     attempt.persist()
 
 
+class DeclaredOutputError(ValueError):
+    """A report or artifact path of the compiled plan is already taken in the project."""
+
+
 def _reserved_outputs(workspace,plan):
     for stage in plan['stages']:
         for relative in [stage['completion']['report_path'],*[a['path'] for a in stage['completion']['artifacts']]]:
@@ -154,8 +158,8 @@ def _reserved_outputs(workspace,plan):
             for part in Path(relative).parts:
                 current=current/part
                 if current.is_symlink() or current.exists() and not current.is_dir():
-                    raise ValueError('Declared output collides with original project input')
-            if current.exists():raise ValueError('Declared output already exists')
+                    raise DeclaredOutputError('Declared output collides with original project input')
+            if current.exists():raise DeclaredOutputError('Declared output already exists')
 
 
 def _copy_outputs(workspace,stage,context,values):
@@ -231,7 +235,7 @@ def execute(args,attempt,lab):
     values=args._application_values
     boundary=lab.run_stage(args,image['id'],runroot,workspace,'boundary',['boundary'],network='none',redaction_secrets=values)
     attempt.process(boundary)
-    if boundary['exit_code'] or boundary.get('cleanup_confirmed') is not True:raise ValueError('Application boundary admission failed')
+    if boundary['exit_code'] or boundary.get('cleanup_confirmed') is not True:raise lab.LabError('Application boundary admission failed; inspect boundary/stderr.log','isolation-probe-failed')
     indexed=getattr(args,'_indexed_session',None)
     if indexed:
         summary['inference_admission']={'contract_sha256':provenance.digest(indexed.contract),
@@ -246,7 +250,7 @@ def execute(args,attempt,lab):
     key=lab.endpoint_secret(endpoint,args) if indexed or remote else args._application_key
     preflight=lab.run_stage(args,image['id'],runroot,workspace,'preflight',['preflight'],endpoint=endpoint,secret=key,timeout=150,redaction_secrets=values)
     attempt.process(preflight)
-    if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:raise ValueError('Application inference admission failed')
+    if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:raise lab.LabError('Application inference admission failed; inspect preflight/stderr.log','preflight-failed')
     summary['infrastructure'].update(status='ready',phase='agents')
     completed={};projections={};sealed_inputs={};any_failed=False;any_recovered=False
     incoming={(item['stage_id'],item['artifact_id']) for stage in plan['stages'] for item in stage['input_artifacts']}

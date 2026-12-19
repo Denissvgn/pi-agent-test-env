@@ -17,12 +17,25 @@ from resources import admission_diagnostic
 from application_credentials import CredentialError, Redactor
 
 
-# Classes the runner defines for a caller's input, by what went wrong. Matched by name along the
-# class hierarchy, so a subclass follows its parent. A class not listed here is internal-error.
-CAUSES={'ProfileError':'unsupported-agent-profile','ScorerError':'invalid-plan','ContractError':'invalid-plan',
-        'PreparationError':'invalid-plan','VariantError':'invalid-plan','ApplicationExecutionError':'invalid-plan',
-        'ApplicationExperimentError':'invalid-plan','ExperimentError':'invalid-plan','BudgetError':'invalid-plan',
-        'PatchError':'unsafe-workspace-patch','EndpointResponseError':'endpoint-error'}
+def _budget_cause(exc):
+    """A budget or contract error names its own cause: a document that is not valid is the plan's fault,
+    an accounting that is unavailable is the runner's, and any other answer is not a blocker."""
+    reason = getattr(exc, 'reason', None)
+    if reason in ('contract_invalid', 'request_invalid'):
+        return 'invalid-plan'
+    return 'accounting-unavailable' if reason == 'accounting_unavailable' else reasons.INTERNAL_ERROR
+
+
+# Classes the runner defines, by what went wrong. Matched by name along the class hierarchy, so a
+# subclass follows its parent; a class that mixes causes has a subclass for each, made where the
+# error is raised. A class not listed here is internal-error. A value may be a function of the error.
+CAUSES={'ProfileError':'unsupported-agent-profile','ScorerError':'invalid-plan','ContractError':_budget_cause,
+        'PreparationError':'invalid-plan','VariantError':'invalid-plan','ApplicationExecutionError':'accounting-unavailable',
+        'ApplicationExperimentError':'invalid-plan','ExperimentError':'invalid-plan',
+        'ExperimentBusy':'experiment-busy','ExperimentStateError':'experiment-state-unsafe',
+        'BudgetError':_budget_cause,'PatchError':'unsafe-workspace-patch','EndpointResponseError':'endpoint-error',
+        'BuildError':'image-build-failed','BrowserPolicySelectionError':'browser-policy-invalid',
+        'BrowserPolicyFileError':'runtime-modified','DeclaredOutputError':'invalid-plan'}
 CLASS_NAME=re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
 
 
@@ -41,8 +54,11 @@ def reason_of(exc):
     if isinstance(exc, CredentialError):
         return CredentialError.reason
     for kind in type(exc).__mro__:
-        if CAUSES.get(kind.__name__) in reasons.CODES and kind.__module__ != 'builtins':
-            return CAUSES[kind.__name__]
+        cause = CAUSES.get(kind.__name__)
+        if callable(cause) and kind.__module__ != 'builtins':
+            cause = cause(exc)
+        if cause in reasons.CODES and kind.__module__ != 'builtins':
+            return cause
     return reasons.INTERNAL_ERROR
 
 
@@ -485,7 +501,7 @@ class Attempt:
         self.record['infrastructure']['error_digest']=error_digest(exc)
         # The class name of an unexpected error is not lost with its reason; it is a name and never a message.
         name=type(exc).__name__
-        if (reason==reasons.INTERNAL_ERROR and not isinstance(exc,LabError) and admission_diagnostic(exc) is None
+        if (reason==reasons.INTERNAL_ERROR and not isinstance(exc,(LabError,controls.ControlError)) and admission_diagnostic(exc) is None
                 and CLASS_NAME.fullmatch(name)):
             self.record['infrastructure']['error_class']=name
         else:self.record['infrastructure'].pop('error_class',None)

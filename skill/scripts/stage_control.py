@@ -170,7 +170,7 @@ def transition(runroot, desc, status, **fields):
     with lock(runroot,desc['stage_id']):
         path=Path(runroot)/'stages'/desc['stage_id']/'state.json'; previous=read(path)
         allowed={'pending':{'running','stopped'}, 'running':{'stopping'}, 'stopping':{'stopped'}, 'stopped':{'finalized'}}
-        if status not in allowed.get(previous['status'],set()): raise ControlError('Invalid lifecycle transition', 'invalid-stage-control')
+        if status not in allowed.get(previous['status'],set()): raise ControlError('Invalid lifecycle transition', 'internal-error')
         updated={**previous,**fields,'status':status,'revision':previous['revision']+1,'updated_at':now()}
         atomic(path,updated)
         atomic(Path(runroot)/'active_stage.json',{'schema':2,'stage_id':desc['stage_id'],'label':desc['label']})
@@ -215,7 +215,7 @@ def start_budget(runroot,desc,start,cleanup_grace=0,native_control=None):
         if set(limits) & set(NATIVE_LIMIT_MAX):
             import native_budget_controls
             native_budget_controls.validate_budget(limits)
-            if native_control is None:raise ControlError('Native budget has no live parent control', 'budget-update-refused')
+            if native_control is None:raise ControlError('Native budget has no live parent control', 'internal-error')
         budget={'schema':2,'revision':0,'original_limits':limits,'effective_limits':dict(limits),
                 'started_host_monotonic':start,'deadline_host_monotonic':start+limits['timeout_seconds'],
                 'cleanup_grace_seconds':cleanup_grace,'phase':'active'}
@@ -241,14 +241,14 @@ def process_budget_requests(runroot,desc,closing=False,native_control=None):
     with lock(runroot,desc['stage_id']):
         budget=read(budget_path(runroot,desc));state=read(Path(runroot)/'stages'/desc['stage_id']/'state.json')
         if budget.get('native_budget_error'):
-            raise ControlError('Native budget update unconfirmed; further authority is blocked', 'budget-update-refused')
+            raise ControlError('Native budget update unconfirmed; further authority is blocked', 'accounting-unavailable')
         requests=Path(runroot)/'stages'/desc['stage_id']/'budget-requests'
         responses=requests.parent/'budget-updates';responses.mkdir(exist_ok=True)
         pending=[]
         for path in requests.glob('*.json'):
             try:
                 request=read(path)
-                if not isinstance(request,dict):raise ControlError('Budget request is not an object', 'budget-update-refused')
+                if not isinstance(request,dict):raise ControlError('Budget request is not an object', 'internal-error')
             except (OSError,ValueError,ControlError) as exc:
                 _reject_unreadable(requests,responses,desc,path,exc)
                 continue
@@ -262,12 +262,12 @@ def process_budget_requests(runroot,desc,closing=False,native_control=None):
                     atomic(budget_path(runroot,desc),budget)
                     atomic(responses/path.name,{**previous,'status':'rejected',
                         'reason':'native_budget_update_unconfirmed','helper_applied':'unknown'})
-                    raise ControlError('Interrupted native budget update; no retry permitted', 'budget-update-refused')
+                    raise ControlError('Interrupted native budget update; no retry permitted', 'accounting-unavailable')
                 continue
             reason=None
             try:
                 if request.get('schema')!=2 or request.get('kind')!='extend_budget' or request.get('id')!=path.stem:
-                    raise ControlError('Malformed budget command', 'budget-update-refused')
+                    raise ControlError('Malformed budget command', 'internal-error')
                 check_mutable(desc,state,request['expected_stage_revision'])
                 if closing or budget['phase']!='active' or time.monotonic()>=budget['deadline_host_monotonic']:
                     raise ControlError('Budget update is late or supervisor stopped', 'budget-update-refused')
@@ -283,7 +283,7 @@ def process_budget_requests(runroot,desc,closing=False,native_control=None):
                     native_budget_controls.validate_budget(values)
                     if (native_control is None or any(values[key] != budget['effective_limits'][key]
                             for key in ('reporting_reserve_calls', 'reporting_reserve_seconds'))):
-                        raise ControlError('Native budget requires live control and unchanged reserves', 'budget-update-refused')
+                        raise ControlError('Native budget requires live control and unchanged reserves', 'internal-error')
                 if values==budget['effective_limits']:raise ControlError('Ineffective update', 'budget-update-refused')
             except (ControlError,KeyError,TypeError) as exc:reason=str(exc)
             response={'schema':2,'id':request.get('id'),'stage_id':desc['stage_id'],
@@ -356,7 +356,7 @@ def _native_unconfirmed(runroot,desc,budget,response,target):
     atomic(budget_path(runroot,desc),budget)
     atomic(target,{**response,'status':'rejected',
         'reason':'native_budget_update_unconfirmed','helper_applied':'unknown'})
-    raise ControlError('Native budget update unconfirmed; no retry permitted', 'budget-update-refused') from None
+    raise ControlError('Native budget update unconfirmed; no retry permitted', 'accounting-unavailable') from None
 
 
 def _reject_unreadable(requests,responses,desc,path,exc):

@@ -27,16 +27,22 @@ and paste the output between the markers.
   the image) says so in its own `remedy`, which then replaces the default. In the
   remedies, `<name>` marks a value the message supplies.
 - The reason of a run is always a code from this table, whatever was raised. A
-  failure that names no code of its own is mapped by its cause (an unreadable or
-  undecodable plan is `invalid-plan`, an unreadable endpoint file is
-  `invalid-endpoint`), and what the runner did not expect is `internal-error`.
-  A class name is never a reason. For an `internal-error`, `infrastructure.error_class`
-  holds the class name, and nothing else, in `result.json`; the terminal line stays
-  `INTERNAL [ClassName]` with exit code 70.
+  failure that names no code of its own is mapped by its cause, where it is raised
+  (an unreadable or undecodable plan, prompt file or scorer asset is `invalid-plan`,
+  an unreadable endpoint file is `invalid-endpoint`, a missing image is
+  `image-missing`, a failed build is `image-build-failed`), and what the runner did
+  not expect is `internal-error`. A class name is never a reason. For an
+  `internal-error` that is not a `LabError` or `ControlError`,
+  `infrastructure.error_class` holds the class name, and nothing else, in
+  `result.json`. On the terminal an unmapped `ValueError` or `OSError` prints
+  `BLOCKED [internal-error] (ValueError): message` with exit code 2, any other
+  unexpected class prints `INTERNAL [ClassName]: message` with exit code 70, and
+  an error that names its own code prints `BLOCKED [code]: message`.
 
 <!-- BEGIN GENERATED: reason-codes -->
 | Code | Attribution | Meaning | Remedy |
 |---|---|---|---|
+| `accounting-unavailable` | infrastructure | Ownership or budget accounting of a stage is unavailable or unconfirmed, so the runner cannot say what the stage used or may use. | Do not extend the budget or retry the stage. Keep the evidence directory, read the stage records in it, and start a new authorized attempt. |
 | `admission-error` | infrastructure | A host admission failure carried no catalogued code. | Keep dependent execution stopped and inspect the admission lock and the launch registry; do not bypass the host lease. |
 | `admission-lock-insecure` | infrastructure | Refusing a symlinked admission-lock file | Use the reviewed same-user admission lock outside the project. Resolve the unsafe lock path with its owner before retrying; do not delete an active lock or substitute a bypass lock. |
 | `admission-lock-unavailable` | infrastructure | The admission lock could not be accessed | Check access to the reviewed admission-lock directory and file on the parent host. Preserve existing lock ownership and do not bypass the lease. |
@@ -90,10 +96,13 @@ and paste the output between the markers.
 | `environment-unconfirmed` | configuration | The selected inference environment is not confirmed in this session. | Confirm the selected environment in this session before execution. |
 | `evidence_destination_unavailable` | infrastructure | The evidence directory could not be created or written. | Pass --results-dir with a writable directory outside the project, with free space, then re-run. |
 | `evidence_finalization_failed` | infrastructure | The result file could not be sealed. | Check free space and permissions of the evidence directory; the run record that was saved remains, and a new run is needed. |
+| `experiment-busy` | infrastructure | Another controller holds the lease of this experiment. | Wait until the other controller ends, or stop it. A lease of a process that no longer exists is released by the kernel; never delete the lease file. |
+| `experiment-state-unsafe` | infrastructure | A record, sealed result or cleanup state of an experiment is missing, changed or unconfirmed, so it cannot be trusted. | Keep dependent execution stopped and never replace or edit a sealed result. Restore the experiment directory from its source, confirm that no writer container is left, then use `experiment-resume`, or prepare a new experiment. |
 | `feature-conflict` | configuration | Endpoint-only mode was combined with a feature that manages its own networks. | Use --network endpoint-only only with a plain run, smoke or preflight and an explicit or saved endpoint. Experiment commands, --inference-env and indexed or parallel execution, compiled application plans and native tool budgets manage their own networks: keep --network bridge for them. |
 | `host-admission-busy` | infrastructure | Another pi-agent-test-env operation holds the host lock; wait or use --lock-wait-seconds | Wait for the owning operation to finish, or use --lock-wait-seconds with a bounded value up to 3600. A holder record whose pid no longer exists is not a stuck lock: the kernel releases the lease when its process dies. Do not delete the lock or use another lock file to bypass admission. |
 | `host-registry-capacity` | infrastructure | The bounded host launch registry has insufficient capacity | Keep dependent execution stopped. Run `registry-compact` with the same lease to archive released records that no retained ownership needs; if pending, quarantined or owner-proof records still fill the registry, resolve them with registry-recover or the owner cleanup procedure. Do not delete records by hand or bypass the host lease. |
 | `host-registry-unsafe` | infrastructure | Prior owned execution cannot be safely reconciled | Keep dependent execution stopped. Inspect the owner-only launch registry and confirm owned writer absence and sensitive cleanup before requesting recovery; do not delete records or bypass the host lease. |
+| `image-build-failed` | infrastructure | The bounded image build was refused, failed or ran past its wall-time budget. | Read the build output printed above the message. Check that Docker can download the packages, that the disk has free space and that Docker has the CPU and memory of the build policy, then re-run `ensure-image`; raise --build-timeout if the build ran out of time. |
 | `image-incompatible` | configuration | The image reports validator packages that the selected Pi release does not review. | The image installs a validator package (TypeBox or pi-schema) at a version the selected Pi release does not review, or its probe did not report them. Rebuild with `ensure-image --policy build` from the bundled Dockerfile, or select an image built for this exact Pi release; do not bypass admission. |
 | `image-missing` | configuration | The selected image is not present locally or could not be reused. | Reuse or build the image: `pi_lab.py ensure-image --image <image> --policy auto ...` (see SKILL.md section 3). |
 | `image-platform-mismatch` | configuration | The image was built for another platform than the one selected. | Select an image built for the platform of --platform, or pass the platform the image was built for. |
@@ -107,6 +116,7 @@ and paste the output between the markers.
 | `inference-quarantined` | infrastructure | An upstream inference request ended in an uncertain state, so the gateway stopped admitting. | Reconcile upstream uncertainty before new inference admission. |
 | `inference-queue-expired` | infrastructure | The frozen inference queue budget ran out before the stage was admitted. | Inspect the frozen queue budget; prepare an explicitly approved adjustment. |
 | `internal-error` | infrastructure | The runner hit an unexpected error: an exception it does not map to a cause, or a state its own checks rule out. | Re-run once with `PI_LAB_DEBUG=1` to include a traceback, keep the evidence directory and report the failure; do not retry in a loop. |
+| `invalid-agent-profile` | configuration | The --agent-profile file is missing, unreadable or not a valid profile. | Check the file with `pi_lab.py validate-agent-profile --agent-profile FILE`, fix what it reports, or omit --agent-profile. |
 | `invalid-arguments` | configuration | The command line asks for something the command does not support. | Read the message, correct the options (a plain run needs --project and --plan) and re-run. |
 | `invalid-base-url` | configuration | The base URL is not an http(s) URL that ends in /v1 without credentials, query or fragment. | Pass a base URL of the form scheme, host, optional port and /v1, without credentials, query or fragment. |
 | `invalid-build-input` | configuration | An image build request has no verified Pi version, an invalid package spec or an unsafe Dockerfile or context. | Pass --pi-version with an exact version, valid --apt-package specs, and a reviewed Dockerfile with a dedicated build context that is not / or your home directory. |
@@ -137,7 +147,7 @@ and paste the output between the markers.
 | `resource-policy-invalid` | configuration | The resource policy or admission wait is invalid | Review the resource policy and CLI overrides against RESOURCES.md. Use finite supported limits and a lock wait in 0..3600 seconds; correct the input before dispatch. |
 | `root-user-refused` | configuration | The runner was started as root without an explicit non-zero --uid. | Run as a non-root host user, or pass a non-zero --uid and prepare the ownership of the evidence and project directories. |
 | `run-not-found` | configuration | No run exists in the results directory. | Pass --run with an existing run directory or --results-dir with the directory that holds runs. |
-| `runtime-modified` | infrastructure | A runtime helper file changed, or is not a regular reviewed file, after the run began. | Do not edit the installed skill during a run. Reinstall the skill from its reviewed source, then start a new run. |
+| `runtime-modified` | infrastructure | A file of the installed skill (a runtime helper or the pinned browser policy) is missing, changed, or is not a regular reviewed file. | Do not edit the installed skill during a run. Reinstall the skill from its reviewed source, then start a new run. |
 | `secret-store-insecure` | configuration | The secret store is not owner-only, is a symbolic link or lies inside the project. | Fix the secret file permissions (`chmod 600 <file>`, owned by you, not a symlink) or re-run `secrets set`. |
 | `selection-conflict` | configuration | An agent stage binding has more than one owner. | Choose one explicit owner for each agent stage binding. |
 | `session-unusable` | infrastructure | The Pi session of a stage cannot be read or continued safely. | Do not edit or move session files under the run directory; start a new attempt instead of continuing this stage. |

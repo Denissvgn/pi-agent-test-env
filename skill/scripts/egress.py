@@ -227,7 +227,7 @@ class Session:
 
     def __init__(self, lab, args, image, helpers, upstream=None, mapped_host=None, evidence=None):
         if re.fullmatch(r'sha256:[a-f0-9]{64}', image or '') is None:
-            raise lab.LabError('The endpoint-only mode needs an immutable image identifier', 'image-missing')
+            raise lab.LabError('The endpoint-only mode needs an immutable image identifier', 'internal-error')
         self.lab = lab
         self.args = args
         self.image = image

@@ -130,7 +130,8 @@ TABLE = (
            ('Re-run once with `PI_LAB_DEBUG=1` to include a traceback, keep the evidence directory '
             'and report the failure; do not retry in a loop.')),
     Reason('runtime-modified', INFRASTRUCTURE,
-           'A runtime helper file changed, or is not a regular reviewed file, after the run began.',
+           ('A file of the installed skill (a runtime helper or the pinned browser policy) is missing, '
+            'changed, or is not a regular reviewed file.'),
            ('Do not edit the installed skill during a run. Reinstall the skill from its reviewed '
             'source, then start a new run.')),
     Reason('tmp-not-writable', INFRASTRUCTURE,
@@ -178,6 +179,11 @@ TABLE = (
             'credential.'),
            ('Build a clean image from the bundled Dockerfile: no VOLUME entries, no PI_APP_* '
             'variables and no key in its environment.')),
+    Reason('image-build-failed', INFRASTRUCTURE,
+           'The bounded image build was refused, failed or ran past its wall-time budget.',
+           ('Read the build output printed above the message. Check that Docker can download the packages, '
+            'that the disk has free space and that Docker has the CPU and memory of the build policy, then '
+            're-run `ensure-image`; raise --build-timeout if the build ran out of time.')),
     Reason('image-probe-failed', CONFIGURATION,
            'The capability probe of the image failed or did not report valid JSON.',
            ('Read the probe error in the message, rebuild the image with `ensure-image --policy '
@@ -203,6 +209,10 @@ TABLE = (
            'The event contract is not the one the reviewed Pi release requires.',
            ('Use the agent_settled event contract; process-exit completion is historical inspection '
             'only.')),
+    Reason('invalid-agent-profile', CONFIGURATION,
+           'The --agent-profile file is missing, unreadable or not a valid profile.',
+           ('Check the file with `python3 "$SKILL_DIR/scripts/pi_lab.py" validate-agent-profile '
+            '--agent-profile FILE`, fix what it reports, or omit --agent-profile.')),
     Reason('unsupported-agent-profile', CONFIGURATION,
            'The agent profile is not supported by the selected Pi release.',
            ('Choose a profile that the selected release admits (see AGENT-PROFILES.md) or omit '
@@ -297,6 +307,21 @@ TABLE = (
            'No run exists in the results directory.',
            ('Pass --run with an existing run directory or --results-dir with the directory that '
             'holds runs.')),
+    Reason('accounting-unavailable', INFRASTRUCTURE,
+           ('Ownership or budget accounting of a stage is unavailable or unconfirmed, so the runner '
+            'cannot say what the stage used or may use.'),
+           ('Do not extend the budget or retry the stage. Keep the evidence directory, read the stage '
+            'records in it, and start a new authorized attempt.')),
+    Reason('experiment-busy', INFRASTRUCTURE,
+           'Another controller holds the lease of this experiment.',
+           ('Wait until the other controller ends, or stop it. A lease of a process that no longer exists '
+            'is released by the kernel; never delete the lease file.')),
+    Reason('experiment-state-unsafe', INFRASTRUCTURE,
+           ('A record, sealed result or cleanup state of an experiment is missing, changed or unconfirmed, '
+            'so it cannot be trusted.'),
+           ('Keep dependent execution stopped and never replace or edit a sealed result. Restore the '
+            'experiment directory from its source, confirm that no writer container is left, then use '
+            '`experiment-resume`, or prepare a new experiment.')),
     Reason('session-unusable', INFRASTRUCTURE,
            'The Pi session of a stage cannot be read or continued safely.',
            ('Do not edit or move session files under the run directory; start a new attempt instead '

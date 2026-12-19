@@ -45,6 +45,7 @@ import lab_env
 import stage_control as controls
 import workspace_patch
 import outcomes
+import reasons
 import scoring
 import segments
 import experiments
@@ -485,8 +486,20 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
     return result
 
 
+def inspect_image(image: str):
+    """`docker image inspect` of one image. An image that is not present is image-missing; any other
+    Docker failure is classified like every other Docker fault."""
+    result = command(['docker', 'image', 'inspect', image], required=False)
+    if getattr(result, 'returncode', 0):
+        text = (getattr(result, 'stderr', '') or '') + '\n' + (getattr(result, 'stdout', '') or '')
+        if 'no such image' in text.lower():
+            raise LabError(f'Image not present locally: {image}', 'image-missing', remedy('image-missing', image=image))
+        raise docker_failure('Image inspection failed', getattr(result, 'stderr', '') or text, classify_docker_error(text))
+    return result
+
+
 def image_info(image: str, selected_platform: str) -> dict:
-    data = json.loads(command(['docker', 'image', 'inspect', image]).stdout)[0]
+    data = json.loads(inspect_image(image).stdout)[0]
     actual = data.get('Os', '') + '/' + norm_arch(data.get('Architecture', ''))
     if actual != selected_platform:
         raise LabError(f'{image}: {actual}, required {selected_platform}. Do not mix Linux ARM64 with linux64/x86 Chrome.', 'image-platform-mismatch')
@@ -749,6 +762,18 @@ def working_directory(value: str) -> str:
     return safe_relative(value)
 
 
+def load_agent_profile(path):
+    """The profile file the caller chose. A file that is missing, unreadable, not JSON or not a valid
+    profile is the caller's input (`invalid-agent-profile`)."""
+    try:
+        return agent_profiles.load(path)
+    except OSError as exc:
+        raise LabError(f'Agent profile {path} cannot be read: {exc.strerror or type(exc).__name__}',
+                       'invalid-agent-profile') from None
+    except ValueError as exc:
+        raise LabError(f'Agent profile {path} is not valid: {exc}', 'invalid-agent-profile') from None
+
+
 def check_project_contract(workspace: Path, plan: dict, *, metadata_reader=None) -> None:
     # The operation SDK supplies a fixed scoped observer. Legacy CLI callers
     # retain their existing path checks; payload data cannot select an observer.
@@ -863,7 +888,11 @@ def validate_plan(value: dict, base: Path, agent_profile=None,external_bindings=
                 raise LabError('Prompt file must be a string path', 'invalid-plan')
             if dependency_reader is None:
                 source = (base / selected).resolve()
-                t['prompt'] = source.read_text()
+                try:
+                    t['prompt'] = source.read_text()
+                except (OSError, UnicodeError) as exc:
+                    raise LabError(f'The prompt file of agent {t.get("name", "?")} cannot be read as UTF-8 text: '
+                                   f'{type(exc).__name__}', 'invalid-plan') from None
             else:
                 source = base / safe_relative(selected)
                 body = dependency_reader(source, 128 * 1024)
@@ -1553,6 +1582,8 @@ def endpoint_secret(endpoint: dict, args) -> str:
     try:
         value, source = secret_store.resolve_secret(name, store)
     except secret_store.SecretError as exc:
+        if exc.reason == 'invalid-secret':
+            raise LabError(str(exc), 'invalid-secret', remedy('invalid-secret')) from None
         raise LabError(str(exc), 'secret-store-insecure', remedy('secret-store-insecure')) from None
     if not value and getattr(args, 'prompt_secret', False):
         try:
@@ -1709,7 +1740,7 @@ def _execute_suite(args,attempt,smoke=False):
         return application_dispatch.execute(args,attempt,sys.modules[__name__])
     runroot=attempt.root;summary=attempt.record
     summary['event_contract']=args.event_contract
-    profile=agent_profiles.load(args.agent_profile) if getattr(args,'agent_profile',None) else agent_profiles.builtin()
+    profile=load_agent_profile(args.agent_profile) if getattr(args,'agent_profile',None) else agent_profiles.builtin()
     args.frozen_agent_profile=agent_profiles.freeze(profile,runroot/'agent-profile')
     summary['agent_profile']={'id':profile['id'],'kind':profile['kind'],'sha256':agent_profiles.identity(profile),'requested':profile,'loading':'unverified'}
     summary['infrastructure']['phase']='endpoint'
@@ -2264,7 +2295,7 @@ def cmd_extend_budget(args):
 def _cmd_extend_budget(args):
     runroot,desc,state = mutable_stage(args)
     wait=float(getattr(args,'wait_seconds',0))
-    if not math.isfinite(wait) or not 0<=wait<=10:raise LabError('wait-seconds must be finite and 0..10', 'budget-update-refused')
+    if not math.isfinite(wait) or not 0<=wait<=10:raise LabError('wait-seconds must be finite and 0..10', 'invalid-arguments')
     with controls.lock(runroot,desc['stage_id']):
         desc,state=controls.resolve(runroot,desc['stage_id'])
         controls.check_mutable(desc,state,getattr(args,'revision',None))
@@ -2281,7 +2312,7 @@ def _cmd_extend_budget(args):
 
 def _extend_budget(args,runroot,desc,state):
     budget=controls.read(controls.budget_path(runroot,desc))
-    if budget.get('native_budget_error'):raise LabError('Native budget accounting is unavailable; a new authorized attempt is required', 'budget-update-refused')
+    if budget.get('native_budget_error'):raise LabError('Native budget accounting is unavailable; a new authorized attempt is required', 'accounting-unavailable')
     if budget['phase']!='active' or time.monotonic()>=budget['deadline_host_monotonic']:
         raise LabError('Budget update is late or no active supervisor', 'budget-update-refused')
     expected=getattr(args,'budget_revision',None)
@@ -2580,7 +2611,7 @@ def cmd_doctor(args) -> int:
                 add('pi-release-contract', 'ok', selected['id'])
                 checks.append(_tmp_check(args, probed_image))
             except LabError as exc:
-                add('image-probe', 'fail', lab_env.redacted(str(exc))[:1000], exc.reason or 'image-missing', image=args.image)
+                add('image-probe', 'fail', lab_env.redacted(str(exc))[:1000], exc.reason or reasons.INTERNAL_ERROR, image=args.image)
 
     if getattr(args, 'egress_proof', False):
         checks.append(egress.doctor(sys.modules[__name__], args) if docker_ok
@@ -3005,7 +3036,7 @@ def main(argv=None):
     if args.op == 'pr-review-gate':return pr_review_gate.command(args)
     if args.op in ('validate-experiment','experiment-prepare','experiment-run','experiment-resume','experiment-export','experiment-report'):return experiments.command(args,sys.modules[__name__])
     if args.op=='validate-agent-profile':
-        profile=agent_profiles.load(args.agent_profile);print(json.dumps({'valid':True,'profile_id':profile['id'],'sha256':agent_profiles.identity(profile)}));return 0
+        profile=load_agent_profile(args.agent_profile);print(json.dumps({'valid':True,'profile_id':profile['id'],'sha256':agent_profiles.identity(profile)}));return 0
     if args.op == 'validate-plan':
         path, raw = read_input(load_plan, 'invalid-plan', args.plan, max_chars=None)
         import application_contracts
@@ -3017,7 +3048,7 @@ def main(argv=None):
                 'scope':'final_representation' if final else 'source_only_unbound_runtime_inputs',
                 'plan_sha256':plan.get('plan_sha256'),'runtime_qualified':False},indent=2))
             return 0
-        profile=agent_profiles.load(args.agent_profile) if args.agent_profile else agent_profiles.builtin()
+        profile=load_agent_profile(args.agent_profile) if args.agent_profile else agent_profiles.builtin()
         plan = validate_plan(raw, path.parent,profile,external_bindings=args.external_inference_bindings)
         print(json.dumps({'valid': True, 'name': plan['name'], 'agents': len(plan['agents']),
                           'checks': len(plan['checks']), 'setup': len(plan['setup'])}, indent=2))
@@ -3105,7 +3136,8 @@ def browser_check(args):
         report['reason'] = 'cancelled'
         raise
     except (OSError, ValueError, LabError, controls.ControlError) as exc:
-        report['reason'] = (exc.reason if isinstance(exc, LabError) else '') or 'browser-admission-failed'
+        code = outcomes.reason_of(exc)
+        report['reason'] = code if code != reasons.INTERNAL_ERROR else 'browser-admission-failed'
         report['error_type'] = type(exc).__name__
     finally:
         save(root / 'browser-admission.json', report)
@@ -3157,7 +3189,9 @@ def emit_failure(exc, *, phase=None, held_by=''):
         known = diagnostic is not None or isinstance(exc, RUNNER_ERRORS)
         if known:
             location = f' phase={phase}' if phase else ''
-            label = f'BLOCKED [{code}]{location}'
+            # An exception the runner did not map to a cause keeps its class name on the terminal.
+            unmapped = f' ({type(exc).__name__})' if code == reasons.INTERNAL_ERROR and not isinstance(exc, (LabError, controls.ControlError)) else ''
+            label = f'BLOCKED [{code}]{location}{unmapped}'
             exit_code = EXIT_NEEDS_SECRET if code == 'missing-secret' else 2
         else:
             # An unexpected exception keeps its class name on the terminal; the saved record keeps a code.

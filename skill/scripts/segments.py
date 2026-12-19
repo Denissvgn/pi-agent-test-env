@@ -21,7 +21,7 @@ from tool_repetition import REPEATED_TOOL_CALL_LIMIT
 def activate(runroot,desc,segment_id,logs):
     with controls.lock(runroot,desc['stage_id']):
         path=Path(runroot)/'stages'/desc['stage_id']/'state.json';state=controls.read(path)
-        if state['status']!='running':raise controls.ControlError('Segment requires running stage', 'invalid-stage-control')
+        if state['status']!='running':raise controls.ControlError('Segment requires running stage', 'internal-error')
         state.update(segment_id=segment_id,logs=str(logs),revision=state['revision']+1)
         controls.atomic(path,state)
     return state
@@ -246,7 +246,7 @@ def execute(lab,args,image,runroot,workspace,label,task,endpoint,secret,desc,acc
                 result['native_tool_manifest']={'schema':1,'tools':list(task['tools'])}
                 try:
                     result['native_tool_budget']=native.after_segment(result.get('cleanup_confirmed') is True)
-                    if result['native_tool_budget']['accounting']!='available':raise controls.ControlError('Native accounting unavailable')
+                    if result['native_tool_budget']['accounting']!='available':raise controls.ControlError('Native accounting unavailable', 'accounting-unavailable')
                 except ValueError:
                     result.update(exit_code=2,native_tool_budget_error='accounting_unavailable')
             ev=lab.analyze(logs/'stdout.jsonl',endpoint['model'],[],result['exit_code'],args.event_contract,release=getattr(args,'observed_pi_version',None),allowed_tools=task['tools'],

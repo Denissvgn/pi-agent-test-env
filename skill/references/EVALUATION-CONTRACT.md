@@ -243,13 +243,22 @@ records of earlier releases carry for errors without a code, are `configuration`
 `infrastructure.reason`, and the `verdict.reason` taken from it, is always a code
 from the table, whatever was raised: a `LabError`, `EnvError`, `SecretError` or
 `ControlError` names its own code, and any other exception is mapped by what went
-wrong (a plan that cannot be read or decoded is `invalid-plan`, an unreadable
-endpoint file is `invalid-endpoint`, a malformed `/models` answer is
-`endpoint-error`). What the runner did not expect, including an error that carried
-no code, is `internal-error`. A class name is never recorded as a reason. For an
-`internal-error` the record also carries `infrastructure.error_class`, the class name
-alone and never a message, so that a bug report still says what was raised; the
-terminal line of such a failure stays `INTERNAL [ClassName]` with exit code 70.
+wrong, at the place that raises it: a file the caller names that cannot be read
+(a plan, a prompt file, a scorer asset, an agent profile) is that input's code, a
+browser policy the profile cannot use is `browser-policy-invalid`, a failed image
+build is `image-build-failed`, and a malformed `/models` answer is `endpoint-error`.
+Ownership or budget accounting that is unavailable is `accounting-unavailable`,
+another controller that holds an experiment is `experiment-busy`, and a sealed result
+or cleanup state that cannot be trusted is `experiment-state-unsafe`; all three are
+`infrastructure`. What the runner did not expect, including an error that carried no
+code, is `internal-error`. A class name is never recorded as a reason. For an
+`internal-error` that is not a `LabError` or `ControlError` the record also carries
+`infrastructure.error_class`, the class name alone and never a message, so that a bug
+report still says what was raised. The terminal line keeps the class too: a
+`ValueError` or `OSError` that the runner did not map prints
+`BLOCKED [internal-error] (ValueError): message` with exit code 2, any other
+unexpected class prints `INTERNAL [ClassName]: message` with exit code 70, and an error
+that names its own code prints `BLOCKED [code]: message` with no class.
 Records of earlier releases, which hold class names as reasons, are still read as
 described above. The endpoint reasons are marked `endpoint` in the table but are not
 attributed through this section, because row 4 names them before row 2 applies. For a

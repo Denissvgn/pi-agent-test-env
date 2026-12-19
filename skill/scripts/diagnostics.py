@@ -36,10 +36,6 @@ ENVIRONMENT_STATE_CODES = {'needs-session': 'environment-needs-session', 'no-env
                            'needs-confirmation': 'environment-needs-confirmation', 'broken': 'environment-broken',
                            'invalid-input': 'environment-invalid-input'}
 
-SANDBOX_HINT = ('If this command runs inside an AI agent\'s command sandbox, the sandbox (not Docker) may be '
-                'denying access: re-run the SAME command with elevated/unsandboxed execution after the user '
-                'approves it. Never mount the Docker socket into a Pi child to work around this.')
-
 # Every listed code with its default remedy; reasons.py is the one source. `{releases}` is filled
 # here, the other placeholders ({name}, {image}) by the caller of `remedy`.
 REMEDIES = {row.code: row.remedy.replace('{releases}', release_contracts.describe()) for row in reasons.TABLE}

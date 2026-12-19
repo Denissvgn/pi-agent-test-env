@@ -64,11 +64,16 @@ host-registry-unsafe inference-quarantined inference-queue-expired
 """.split()
 
 RAISE_SITES = {'LabError': 1, 'EnvError': 2, 'AdmissionError': 0, 'IndexedError': 0, '_blocker': 2, 'ControlError': 1, 'SecretError': 1}
-# Raise sites whose code is computed. Each is covered by a runtime check below or validates the code itself.
-COMPUTED = {('egress.py', '_blocker'), ('lab_env.py', 'discover'), ('lab_env.py', 'require_ready'),
-            ('lab_env.py', 'health_check'), ('parallel_dispatch.py', 'call'), ('pi_lab.py', 'docker_failure'),
-            ('pi_lab.py', 'read_input'), ('pi_lab.py', 'resolve_endpoint_path'), ('pi_lab.py', 'validate_plan'),
-            ('resources.py', 'admission_diagnostic'), ('resources.py', '_registry_admission')}
+# Raise sites whose code is computed, by the exact expression: another computed code in the same function is
+# not covered. Each is checked at runtime by test_the_computed_reasons_are_listed_codes or validates the code itself.
+COMPUTED = {('egress.py', '_blocker', 'reason'), ('lab_env.py', 'discover', 'reason'),
+            ('lab_env.py', 'require_ready', "report.get('reason', '')"), ('lab_env.py', 'health_check', 'reason'),
+            ('lab_env.py', 'health_check', "'chat-failed' if reason == 'endpoint-unreachable' else reason"),
+            ('parallel_dispatch.py', 'call', "reply['reason']"), ('pi_lab.py', 'docker_failure', 'reason'),
+            ('pi_lab.py', 'read_input', 'code'),
+            ('pi_lab.py', 'resolve_endpoint_path', "ENVIRONMENT_STATE_CODES.get(exc.state, 'environment-broken')"),
+            ('pi_lab.py', 'validate_plan', 'exc.reason'), ('resources.py', 'admission_diagnostic', 'code'),
+            ('resources.py', '_registry_admission', 'code')}
 
 
 def raise_sites(path):
@@ -189,7 +194,7 @@ class RaiseSiteTests(unittest.TestCase):
                 if isinstance(argument, ast.Constant):
                     self.assertIn(argument.value, reasons.CODES, f'{where}: reason is not in reasons.py')
                 else:
-                    self.assertIn((path.name, function), COMPUTED, f'{where}: computed reason in an unlisted place')
+                    self.assertIn((path.name, function, ast.unparse(argument)), COMPUTED, f'{where}: computed reason that is not listed')
         self.assertGreater(total, 150)
 
     def test_every_constructor_of_a_coded_error_names_a_listed_code(self):
@@ -204,10 +209,11 @@ class RaiseSiteTests(unittest.TestCase):
                         continue
                     self.assertIn(argument.value, reasons.CODES, f'{where}: {name} reason is not in reasons.py')
                 else:
-                    self.assertIn((path.name, function), COMPUTED, f'{where}: computed reason in an unlisted place')
+                    self.assertIn((path.name, function, ast.unparse(argument)), COMPUTED, f'{where}: computed reason that is not listed')
 
     def test_every_listed_computed_site_still_exists(self):
-        found = {(path.name, function) for path in self.modules for _, _, function, argument in raise_sites(path)
+        found = {(path.name, function, ast.unparse(argument)) for path in self.modules
+                 for _, _, function, argument in raise_sites(path)
                  if argument is not None and not isinstance(argument, ast.Constant)}
         self.assertEqual(found, COMPUTED)
 

@@ -90,7 +90,10 @@ class EveryClassTests(unittest.TestCase):
         expected = {
             'ScorerError': 'invalid-plan', 'ProfileError': 'unsupported-agent-profile', 'ContractError': 'invalid-plan',
             'NativeBudgetControlError': 'invalid-plan', 'PreparationError': 'invalid-plan', 'VariantError': 'invalid-plan',
-            'ApplicationExecutionError': 'invalid-plan', 'ExperimentError': 'invalid-plan', 'BudgetError': 'invalid-plan',
+            'ApplicationExecutionError': 'accounting-unavailable', 'ExperimentError': 'invalid-plan',
+            'ExperimentBusy': 'experiment-busy', 'ExperimentStateError': 'experiment-state-unsafe',
+            'BuildError': 'image-build-failed', 'BrowserPolicySelectionError': 'browser-policy-invalid',
+            'BrowserPolicyFileError': 'runtime-modified', 'DeclaredOutputError': 'invalid-plan',
             'PatchError': 'unsafe-workspace-patch', 'CredentialError': 'application-credentials',
             'EndpointResponseError': 'endpoint-error', 'SecretError': 'secret-store-insecure',
             'ControlError': 'internal-error', 'LockBusy': 'control_lock_busy', 'EnvError': 'environment-broken',
@@ -102,6 +105,12 @@ class EveryClassTests(unittest.TestCase):
         for name, code in expected.items():
             with self.subTest(name=name):
                 self.assertEqual(outcomes.reason_of(instance(classes[name])), code)
+        # A budget error names its own cause: the plan's document, or the runner's accounting.
+        budget = classes['BudgetError']
+        for error, code in ((budget('contract_invalid'), 'invalid-plan'), (budget('request_invalid'), 'invalid-plan'),
+                            (budget(), 'accounting-unavailable'), (budget(poison=True), 'accounting-unavailable'),
+                            (budget('tool_budget_exhausted'), 'internal-error'), (budget(SENTINEL), 'internal-error')):
+            self.assertEqual(outcomes.reason_of(error), code, error.reason)
         for error, code in ((UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'x'), 'internal-error'), (OSError('x'), 'internal-error'),
                             (RuntimeError('x'), 'internal-error'), (ValueError('x'), 'internal-error')):
             self.assertEqual(outcomes.reason_of(error), code)
