@@ -4,7 +4,7 @@ Read site by site: what went wrong, whose fault it is (the caller's input is con
 runner itself is infrastructure) and so which code the site carries. '<computed>' marks a code that the site
 computes; those are checked where they are computed."""
 
-FILES = ('application_dispatch.py', 'builder.py', 'egress.py', 'experiments.py', 'pi_lab.py', 'segments.py', 'stage_control.py')
+FILES = ('application_dispatch.py', 'builder.py', 'egress.py', 'experiments.py', 'pi_lab.py', 'run_preview.py', 'run_validation.py', 'segments.py', 'stage_control.py')
 
 SITES = {
     ('application_dispatch.py', '_reserved_outputs', "'Declared output already exists'"): (('invalid-plan',), ('configuration',)),
@@ -13,8 +13,8 @@ SITES = {
     ('application_dispatch.py', 'execute', "'Application inference admission failed; inspect preflight/stderr.log'"): (('preflight-failed',), ('configuration',)),
     ('application_dispatch.py', 'execute', "'Host capacity cannot preserve the frozen resource policy'"): (('docker-resources-unusable',), ('infrastructure',)),
     ('application_dispatch.py', 'execute', "'Observed runtime differs from compiled runtime: image ' + image['id']"): (('image-missing',), ('configuration',)),
-    ('application_dispatch.py', 'prepare', "'--compiled-plan ' + ('cannot be combined with ' + ', '.join(competing"): (('invalid-arguments',), ('configuration',)),
-    ('application_dispatch.py', 'prepare', "'--compiled-plan fixes the runtime and its policies; omit ' + ', '.joi"): (('invalid-arguments',), ('configuration',)),
+    ('application_dispatch.py', 'check_options', "'--compiled-plan ' + ('cannot be combined with ' + ', '.join(competing"): (('invalid-arguments',), ('configuration',)),
+    ('application_dispatch.py', 'check_options', "'--compiled-plan fixes the runtime and its policies; omit ' + ', '.joi"): (('invalid-arguments',), ('configuration',)),
     ('application_dispatch.py', 'prepare', "'Choose a project directory'"): (('invalid-project',), ('configuration',)),
     ('application_dispatch.py', 'prepare', "'Credential-bearing or uninspectable prepared inputs rejected'"): (('application-credentials',), ('configuration',)),
     ('application_dispatch.py', 'prepare', "'Project path cannot be read: ' + lab.printable(row['path'])"): (('project-unreadable',), ('configuration',)),
@@ -150,6 +150,7 @@ SITES = {
     ('experiments.py', 'verify_plan_ownership', "'Missing frozen plan path'"): (('experiment-state-unsafe',), ('infrastructure',)),
     ('experiments.py', 'verify_plan_ownership', "'Missing frozen plan: ' + path"): (('experiment-state-unsafe',), ('infrastructure',)),
     ('experiments.py', 'verify_plan_ownership', "'Unsafe frozen profile path'"): (('experiment-state-unsafe',), ('infrastructure',)),
+    ('pi_lab.py', 'require_lease_outside_project', "'The host admission lock must remain outside the project'"): (('path-inside-project',), ('configuration',)),
     ('pi_lab.py', '_cmd_extend_budget', "'wait-seconds must be finite and 0..10'"): (('invalid-arguments',), ('configuration',)),
     ('pi_lab.py', '_cmd_patch_session', "'No safe host writer lease recorded; patching unsupported'"): (('unsafe-workspace-patch',), ('configuration',)),
     ('pi_lab.py', '_cmd_patch_session', "'Patch source must be regular'"): (('unsafe-workspace-patch',), ('configuration',)),
@@ -158,7 +159,7 @@ SITES = {
     ('pi_lab.py', '_cmd_patch_session', "'Workspace writers are active or cleanup is unconfirmed'"): (('unsafe-workspace-patch',), ('configuration',)),
     ('pi_lab.py', '_cmd_patch_session', 'str(exc) <- getattr'): (('unsafe-workspace-patch',), ('configuration',)),
     ('pi_lab.py', '_cmd_steer', "'Steering message must be nonempty and bounded'"): (('steering-refused',), ('configuration',)),
-    ('pi_lab.py', '_execute_suite', "'Choose a project directory, not / or your complete home'"): (('invalid-project',), ('configuration',)),
+    ('pi_lab.py', 'require_project_directory', "'Choose a project directory, not / or your complete home'"): (('invalid-project',), ('configuration',)),
     ('pi_lab.py', '_execute_suite', "'Compiled application plans require the run command'"): (('invalid-arguments',), ('configuration',)),
     ('pi_lab.py', '_execute_suite', "'Credential-bearing or uninspectable plan/snapshot; no worker dispatch"): (('application-credentials',), ('configuration',)),
     ('pi_lab.py', '_execute_suite', "'Filesystem isolation probe failed; inspect boundary/stderr.log'"): (('isolation-probe-failed',), ('configuration',)),
@@ -167,7 +168,7 @@ SITES = {
     ('pi_lab.py', '_execute_suite', "'Real Chromium smoke failed. Inspect browser/stderr.log; do not auto-d"): (('browser-probe-failed',), ('configuration',)),
     ('pi_lab.py', '_execute_suite', "'Reviewed Pi releases require agent_settled; process-exit is historica"): (('unsupported-event-contract',), ('configuration',)),
     ('pi_lab.py', '_execute_suite', "'run needs --project and --plan'"): (('invalid-arguments',), ('configuration',)),
-    ('pi_lab.py', '_execute_suite', 'f"{phase}/{t[\'name\']} requests networking: review it and explicitly al'): (('network-not-allowed',), ('configuration',)),
+    ('pi_lab.py', 'require_stage_networking', 'f"{phase}/{t[\'name\']} requests networking: review it and explicitly al'): (('network-not-allowed',), ('configuration',)),
     ('pi_lab.py', '_execute_suite', "f'Setup command failed: {label}'"): (('setup-failed',), ('configuration',)),
     ('pi_lab.py', '_execute_suite', 'load_endpoint'): (('invalid-endpoint',), ('configuration',)),
     ('pi_lab.py', '_execute_suite', 'load_plan'): (('invalid-plan',), ('configuration',)),
@@ -234,7 +235,7 @@ SITES = {
     ('pi_lab.py', 'load_plan', "'Plan path is a symlink; pass the regular plan file'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'main', "'Application inputs bind profiles and inference explicitly'"): (('invalid-arguments',), ('configuration',)),
     ('pi_lab.py', 'main', 'load_endpoint'): (('invalid-endpoint',), ('configuration',)),
-    ('pi_lab.py', 'main', 'load_plan'): (('invalid-plan', 'invalid-plan'), ('configuration', 'configuration')),
+    ('pi_lab.py', 'main', 'load_plan'): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'mutable_stage', 'str(exc) <- controls.resolve'): (('invalid-stage-control',), ('configuration',)),
     ('pi_lab.py', 'normalize_endpoint', '"reasoning dict only accepts \'enabled\', \'level\', \'budget_tokens\'"'): (('invalid-endpoint',), ('configuration',)),
     ('pi_lab.py', 'normalize_endpoint', '"reasoning must be a boolean or a dict with \'enabled\', \'level\', \'budge'): (('invalid-endpoint',), ('configuration',)),
@@ -276,7 +277,6 @@ SITES = {
     ('pi_lab.py', 'run_stage', "'Assigned application credentials were not resolved'"): (('application-credentials',), ('configuration',)),
     ('pi_lab.py', 'run_stage', "'Compiled application stage binding unavailable'"): (('internal-error',), ('infrastructure',)),
     ('pi_lab.py', 'run_stage', "'Parent run/control sources must remain outside the workspace'"): (('path-inside-project',), ('configuration',)),
-    ('pi_lab.py', 'run_suite', "'The host admission lock must remain outside the project'"): (('path-inside-project',), ('configuration',)),
     ('pi_lab.py', 'run_suite', 'str(exc) <- outcomes.Attempt'): (('evidence_destination_unavailable',), ('infrastructure',)),
     ('pi_lab.py', 'run_suite', 'str(exc) <- attempt.finalize'): (('evidence_finalization_failed',), ('infrastructure',)),
     ('pi_lab.py', 'safe_relative', "'Expected a project-relative string path'"): (('invalid-plan',), ('configuration',)),
@@ -326,6 +326,14 @@ SITES = {
     ('pi_lab.py', 'validate_plan', "f'Unknown field in agent {i}'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'validate_plan', "f'Unknown {section} field'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'validate_plan', 'str(exc) <- application_credentials.validate'): (('<computed>',), ('',)),
+    ('run_preview.py', 'dry_run', "'--dry-run cannot show this run: ' + '; '.join(reasons)"): (('dry-run-unsupported',), ('configuration',)),
+    ('run_validation.py', '_compiled', "'Choose a project directory'"): (('invalid-project',), ('configuration',)),
+    ('run_validation.py', '_plan', "f'The project is not a directory: {project}'"): (('invalid-project',), ('configuration',)),
+    ('run_validation.py', '_plan', "'The results directory is the project or lies inside it: pass --result"): (('evidence_destination_unavailable',), ('infrastructure',)),
+    ('run_validation.py', '_plan', 'lab.load_endpoint'): (('invalid-endpoint',), ('configuration',)),
+    ('run_validation.py', '_plan', 'lab.load_environment'): (('invalid-environment-file',), ('configuration',)),
+    ('run_validation.py', '_plan', 'lab.load_plan'): (('invalid-plan',), ('configuration',)),
+    ('run_validation.py', 'check', "'run needs ' + ' and '.join(missing)"): (('invalid-arguments',), ('configuration',)),
     ('segments.py', 'activate', "'Segment requires running stage'"): (('internal-error',), ('infrastructure',)),
     ('segments.py', 'execute', "'Cannot continue across Pi release/image/contract identities'"): (('session-unusable',), ('infrastructure',)),
     ('segments.py', 'execute', "'Native accounting unavailable'"): (('accounting-unavailable',), ('infrastructure',)),

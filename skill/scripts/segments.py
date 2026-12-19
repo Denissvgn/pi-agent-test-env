@@ -133,6 +133,20 @@ def classify_worker_limit(process,evidence,prior_turns=0,prior_tokens=0):
                                                'longest_identical_tool_run':repeated})
     return process
 
+def agent_container_command(segment_id):
+    """What the container of an agent stage runs after its image: the worker's agent operation and the task file."""
+    return ['agent','--task',f'/opt/pi-control/segments/{segment_id}/task.json']
+
+
+def agent_launch_arguments(argv,application_names,profile_root,segment_id):
+    """The options an agent stage adds before its image: credential variables by name, the profile mount, the stage context."""
+    for variable in application_names:
+        argv[-2:-2] = ['--env', variable]
+    if profile_root is not None:argv[-2:-2]=['--mount',f"type=bind,src={profile_root},dst=/opt/pi-profile,readonly,bind-recursive=disabled"]
+    argv[-2:-2]=['--env',f'PI_LAB_STAGE_CONTEXT=/opt/pi-control/segments/{segment_id}/stage.json']
+    return argv
+
+
 def execute(lab,args,image,runroot,workspace,label,task,endpoint,secret,desc,access,network,timeout,helpers,application_secrets=None,redaction_secrets=(),native_context_sink=None):
     application_secrets = application_secrets or {}
     release = getattr(args, 'observed_pi_version', None)
@@ -215,10 +229,7 @@ def execute(lab,args,image,runroot,workspace,label,task,endpoint,secret,desc,acc
             controls.atomic(control/'task.json',segment_task,0o644)
             controls.atomic(control/'stage.json',{**desc,'segment_id':segment_id,'stage_revision':state['revision']},0o644)
             argv=lab.docker_args(args,image,workspace,Path(desc['control']),runtime,desc['container'],segment_network,access,bool(secret),helpers=helpers)
-            for variable in application_secrets:
-                argv[-2:-2] = ['--env', variable]
-            if receipt and profile['kind']!='builtin':argv[-2:-2]=['--mount',f"type=bind,src={receipt['root']},dst=/opt/pi-profile,readonly,bind-recursive=disabled"]
-            argv[-2:-2]=['--env',f'PI_LAB_STAGE_CONTEXT=/opt/pi-control/segments/{segment_id}/stage.json']
+            agent_launch_arguments(argv,application_secrets,receipt['root'] if receipt and profile['kind']!='builtin' else None,segment_id)
             meta={'schema':2,'segment_id':segment_id,'ordinal':ordinal,'stage_id':desc['stage_id'],
                   'execution_identity':copy.deepcopy(execution_identity),
                   'run_id':desc['run_id'],'attempt_id':desc['attempt_id'],'session_id':session_id,
@@ -230,7 +241,7 @@ def execute(lab,args,image,runroot,workspace,label,task,endpoint,secret,desc,acc
             if directive:controls.audit(runroot,directive,'applied',action='continuation_launch',successor_segment_id=segment_id,session_sha256=digest)
             try:
                 worker_launch_attempted=True
-                result=lab.stream_run(argv+['agent','--task',f'/opt/pi-control/segments/{segment_id}/task.json'],logs,timeout,desc['container'],secret,
+                result=lab.stream_run(argv+agent_container_command(segment_id),logs,timeout,desc['container'],secret,
                                   stage=(runroot,desc),keep_budget=True,resume_budget=bool(records),application_secrets=application_secrets,redaction_secrets=capture_secrets,
                                   **({'native_control':native} if native is not None else {}))
                 segment_result=result

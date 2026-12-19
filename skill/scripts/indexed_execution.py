@@ -244,10 +244,21 @@ def application_admission_view(args,lab,frozen):
         raise IndexedError('selection-conflict') from None
 
 
-@contextlib.contextmanager
-def admission(lab,args,attempt,registry,smoke=False):
+def check_selection(args):
+    """Indexed inference runs in its own network, as the current user, on a copy, without an endpoint file."""
     if getattr(args,'in_place',False) or getattr(args,'endpoint',None) is not None or args.network!='bridge' or args.uid!=os.getuid() or args.gid!=os.getgid():
         raise IndexedError('selection-conflict')
+
+
+def check_plan_selection(args,plan,frozen):
+    """A schema-2 plan names its own environments: an explicit environment or frozen bindings contradict it."""
+    if plan and plan.get('schema')==2 and plan['inference_bindings']!='external':
+        if frozen or not getattr(args,'_indexed_plan_selection',False):raise IndexedError('selection-conflict')
+
+
+@contextlib.contextmanager
+def admission(lab,args,attempt,registry,smoke=False):
+    check_selection(args)
     catalog=Catalog(lab.normalize_endpoint,getattr(args,'catalog_dir',None),getattr(args,'secrets_dir',None))
     project=getattr(args,'project',None)
     catalog.outside(lab.ROOT,project,attempt.root)
@@ -268,8 +279,8 @@ def admission(lab,args,attempt,registry,smoke=False):
         lab.budget_overrides(args,plan)  # admission below must see the budgets the stages will run with
         names=[t['name'] for t in plan['agents']]
     if frozen and set(frozen)!=set(names):raise IndexedError('selection-conflict')
+    check_plan_selection(args,plan,frozen)
     if plan and plan.get('schema')==2 and plan['inference_bindings']!='external':
-        if frozen or not getattr(args,'_indexed_plan_selection',False):raise IndexedError('selection-conflict')
         bindings={name:catalog.freeze(identifier,args.session) for name,identifier in plan['inference_bindings'].items()}
     elif frozen:bindings=frozen
     else:

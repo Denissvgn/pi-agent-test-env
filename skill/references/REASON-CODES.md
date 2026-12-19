@@ -46,7 +46,10 @@ and `status`), a failure is exactly one JSON object on stderr with the fields
 and remedy of this table. The stdout of `run`, `smoke`, `preflight`, `doctor` and
 `ensure-image` is always one JSON document, also when the command is blocked, and
 its `document_type` names it (`run_result`, `preflight_report`, `doctor_report`,
-`image_receipt`). `status --watch` ends with the exit code of the sealed run.
+`image_receipt`); `run --dry-run` prints a `run_dry_run` document in both formats.
+`run` checks its command line before it takes the host lease and refuses a mistake with
+exit code 2 and the code of its cause, without a run directory; the stdout document is
+then the failure document of a `run_result`. `status --watch` ends with the exit code of the sealed run.
 A command line that argparse rejects under `--format json` is the same failure
 object, with reason `invalid-arguments` and exit code 2, and no usage text.
 
@@ -86,6 +89,7 @@ object, with reason `invalid-arguments` and exit code 2, and no usage text.
 | `docker-remote` | infrastructure | The Docker daemon is remote, but bind sources must exist on the daemon host. | This runner needs a local daemon because bind sources must exist on the daemon host. Run the orchestrator on that host. |
 | `docker-resources-unusable` | infrastructure | Docker cannot hold the resource limits of the run: it has too little CPU or memory, does not report them, or cannot enforce a limit. | Run `docker info` and compare its CPUs, Total Memory and WARNING lines with the message. Give Docker more CPU and memory (Docker Desktop: Settings, Resources) or raise the host_budget fractions of a --resources file; on Linux, enable the cgroup limit that is missing. Then re-run `doctor --probe-image`. See RESOURCES.md. |
 | `docker-unavailable` | infrastructure | Docker has no usable Linux container engine for this runner. | Switch Docker to Linux containers (Docker Desktop: use the Linux engine), then re-run `doctor`. |
+| `dry-run-unsupported` | configuration | A dry run cannot show this run without contacting the host, so it shows nothing. | Run without --dry-run, or check the plan with `validate-plan`. A dry run cannot show a compiled plan, indexed inference (--inference-env or a schema-2 plan), an endpoint-only network, native tool budgets or the chromium-userns browser policy: each depends on resources that exist only when the run starts. |
 | `egress-cleanup-unconfirmed` | infrastructure | A network or relay container of endpoint-only mode was not confirmed removed. | Run `docker ps -a` and `docker network ls` with the filter label=org.pi-agent-test-env.egress and remove what is listed, or start any run under the same host lock: the ownership registry reconciles its own leftovers. |
 | `egress-not-contained` | infrastructure | The containment proof of endpoint-only mode failed, so no key entered a container. | No key entered a container. Read network.proof in the run record, or run `doctor --egress-proof`, to see which probe reached what. Do not use endpoint-only on this Docker engine until the proof passes; update Docker, or choose another network mode knowing that it does not restrict destinations. |
 | `egress-proof-unavailable` | infrastructure | The containment proof of endpoint-only mode could not run. | Run `doctor` without --egress-proof to check Docker and the image, then repeat the proof with an admitted local image. |
@@ -129,7 +133,7 @@ object, with reason `invalid-arguments` and exit code 2, and no usage text.
 | `inference-queue-expired` | infrastructure | The frozen inference queue budget ran out before the stage was admitted. | Inspect the frozen queue budget; prepare an explicitly approved adjustment. |
 | `internal-error` | infrastructure | The runner hit an unexpected error: an exception it does not map to a cause, or a state its own checks rule out. | Re-run once with `PI_LAB_DEBUG=1` to include a traceback, keep the evidence directory and report the failure; do not retry in a loop. |
 | `invalid-agent-profile` | configuration | The --agent-profile file is missing, unreadable or not a valid profile. | Check the file with `pi_lab.py validate-agent-profile --agent-profile FILE`, fix what it reports, or omit --agent-profile. |
-| `invalid-arguments` | configuration | The command line asks for something the command does not support. | Read the message, correct the options (a plain run needs --project and --plan) and re-run. |
+| `invalid-arguments` | configuration | The command line asks for something the command does not support. | Read the message, correct the options (a run needs --project and one of --plan or --compiled-plan) and re-run. |
 | `invalid-base-url` | configuration | The base URL is not an http(s) URL that ends in /v1 without credentials, query or fragment. | Pass a base URL of the form scheme, host, optional port and /v1, without credentials, query or fragment. |
 | `invalid-build-input` | configuration | An image build request has no verified Pi version, an invalid package spec or an unsafe Dockerfile or context. | Pass --pi-version with an exact version, valid --apt-package specs, and a reviewed Dockerfile with a dedicated build context that is not / or your home directory. |
 | `invalid-endpoint` | configuration | The endpoint definition is not valid. | Fix the field named in the message in the endpoint file; see PROJECTS.md for the accepted fields. |

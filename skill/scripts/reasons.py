@@ -230,8 +230,14 @@ TABLE = (
             'TEST-CONTRACT.md, then run `validate-plan` before `run`.')),
     Reason('invalid-arguments', CONFIGURATION,
            'The command line asks for something the command does not support.',
-           ('Read the message, correct the options (a plain run needs --project and --plan) and '
-            're-run.')),
+           ('Read the message, correct the options (a run needs --project and one of --plan or '
+            '--compiled-plan) and re-run.')),
+    Reason('dry-run-unsupported', CONFIGURATION,
+           'A dry run cannot show this run without contacting the host, so it shows nothing.',
+           ('Run without --dry-run, or check the plan with `validate-plan`. A dry run cannot show a '
+            'compiled plan, indexed inference (--inference-env or a schema-2 plan), an endpoint-only '
+            'network, native tool budgets or the chromium-userns browser policy: each depends on '
+            'resources that exist only when the run starts.')),
     Reason('invalid-project', CONFIGURATION,
            'The project path is not a usable project directory.',
            'Pass a project directory that is neither / nor your complete home directory.'),

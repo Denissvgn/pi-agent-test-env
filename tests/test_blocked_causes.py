@@ -136,6 +136,13 @@ class CompiledPlanCases(unittest.TestCase):
             self.assertEqual(lab.cli(argv), 2)
         result = json.loads(out.getvalue())
         line = next(text for text in err.getvalue().splitlines() if text.startswith('BLOCKED'))
+        if 'verdict' not in result:
+            # Refused by the offline check before a run began: the failure document names the reason and
+            # the remedy is the line after the message.
+            self.assertEqual(result['status'], 'BLOCKED')
+            reason = result['infrastructure']['reason']
+            remedy = next(text for text in err.getvalue().splitlines() if text.startswith('Remedy: '))
+            return (reason, reasons.attribution(reason)), line, remedy
         self.assertEqual(result['verdict']['outcome'], 'blocked')
         return (result['infrastructure']['reason'], result['verdict']['attribution']), line, result['infrastructure']['remedy']
 

@@ -36,13 +36,13 @@ class PlanInputFailureTests(unittest.TestCase):
                 'max_tokens': 1024, 'api_key_env': 'FIXTURE_INFERENCE_KEY'}))
             env = {**os.environ, 'PYTHONPATH': str(SCRIPTS), 'PI_LAB_DEBUG': '0',
                    'PI_LAB_SECRETS_DIR': str(root / 'secrets'), 'FIXTURE_INFERENCE_KEY': 'synthetic-inference'}
-            # A numeric name is rejected by validation, which a run reaches in its secret phase.
+            # The offline check of a run validates the plan before any phase starts, so no phase is named.
             numeric = f'BLOCKED [invalid-plan]: {NAME_MESSAGE}'
             rows = [
                 ('array', OBJECT_MESSAGE, OBJECT_MESSAGE),
                 ('encoding', UTF8_MESSAGE, UTF8_MESSAGE),
                 ('link', SYMLINK_MESSAGE, SYMLINK_MESSAGE),
-                ('numeric', numeric, numeric.replace('[invalid-plan]', '[invalid-plan] phase=secret')),
+                ('numeric', numeric, numeric),
             ]
             for name, validate_message, run_message in rows:
                 for command, expected in (('validate-plan', validate_message), ('run', run_message)):

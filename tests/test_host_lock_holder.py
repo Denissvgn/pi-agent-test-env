@@ -70,7 +70,13 @@ class HostLockHolderTests(unittest.TestCase):
 
     def run_arguments(self, name, lease=None):
         project = self.root/(name+'-project');project.mkdir(exist_ok=True)
-        argv = ['run', '--project', str(project), '--endpoint', str(self.root/'never-read.json'),
+        # The offline check of a run reads the plan and the endpoint file; no key is read and nothing is sent.
+        plan, endpoint = self.root/'plan.json', self.root/'endpoint.json'
+        plan.write_text(json.dumps({'schema': 1, 'agents': [{'name': 'dev', 'prompt': 'Synthetic task', 'require_tools': []}],
+                                    'checks': [{'name': 'oracle', 'argv': ['true']}]}))
+        endpoint.write_text(json.dumps({'base_url': 'http://example.invalid/v1', 'model': 'fixture-model',
+                                        'context_window': 8192, 'max_tokens': 1024, 'api_key_env': 'FIXTURE_KEY'}))
+        argv = ['run', '--project', str(project), '--plan', str(plan), '--endpoint', str(endpoint),
                 '--results-dir', str(self.root/(name+'-results')), '--platform', 'linux/arm64']
         return argv + (['--lock-file', str(lease)] if lease else [])
 

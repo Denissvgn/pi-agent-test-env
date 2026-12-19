@@ -1607,6 +1607,16 @@ class StageLifecycle:
         result['exit_code'] = result.get('exit_code') or 2
 
 
+def scorer_mount_arguments(root) -> list[str]:
+    """The read-only mount of a frozen scorer, placed before the image of a check stage."""
+    return ['--mount',f'type=bind,src={root},dst=/opt/pi-scorer,readonly,bind-recursive=disabled']
+
+
+def stage_identity_arguments(run_id, attempt_id) -> list[str]:
+    """The run and attempt identity every non-agent stage container receives."""
+    return ['--env',f'PI_LAB_RUN_ID={run_id}','--env',f'PI_LAB_ATTEMPT_ID={attempt_id}']
+
+
 def run_stage(args, image: str, runroot: Path, workspace: Path, label: str,
               operation: list[str], task=None, endpoint=None, secret='', access='rw', network=None, timeout=120, scorer_assets=None,
               application_secrets=None, redaction_secrets=()):
@@ -1640,7 +1650,7 @@ def run_stage(args, image: str, runroot: Path, workspace: Path, label: str,
     name = 'pi-lab-' + uuid.uuid4().hex[:12]
     argv = docker_args(args, image, workspace, control, state, name, network or args.network, access, bool(secret), helpers=helpers)
     if scorer_assets:
-        argv[-2:-2]=['--mount',f"type=bind,src={scorer_assets['root']},dst=/opt/pi-scorer,readonly,bind-recursive=disabled"]
+        argv[-2:-2]=scorer_mount_arguments(scorer_assets['root'])
     desc = controls.create(runroot, workspace, label, operation[0], task, control, state, stage_id, name, getattr(args,'lock_file',default_lock_file()))
     if operation[0]=='agent' and getattr(args,'_indexed_binding',None):
         desc['inference_binding']=copy.deepcopy(args._indexed_binding)
@@ -1651,7 +1661,7 @@ def run_stage(args, image: str, runroot: Path, workspace: Path, label: str,
     native_sink={} if native_sensitive else None
     if application_secrets or indexed_sensitive or native_sensitive:
         controls.atomic(credential_receipt, {'schema': 1, 'references': task.get('application_secrets',{}), 'status': 'pending'})
-    argv[-2:-2]=['--env',f"PI_LAB_RUN_ID={desc['run_id']}",'--env',f"PI_LAB_ATTEMPT_ID={desc['attempt_id']}"]
+    argv[-2:-2]=stage_identity_arguments(desc['run_id'],desc['attempt_id'])
     with controls.lock(runroot):
         running = controls.transition(runroot, desc, 'running', started_at=now())
     result = {}
@@ -1769,6 +1779,29 @@ def resolve_endpoint_path(args) -> Path:
         raise LabError(str(exc), ENVIRONMENT_STATE_CODES.get(exc.state, 'environment-broken'), steps.get(exc.state, '')) from None
 
 
+def require_project_directory(project: Path) -> None:
+    """Refuse a project that is not a directory, or that is / or the complete home."""
+    if not project.is_dir() or project == Path('/') or project == Path.home():
+        raise LabError('Choose a project directory, not / or your complete home','invalid-project')
+
+
+def require_lease_outside_project(args) -> None:
+    """The host admission lease must not live in the project, which agents can see."""
+    if getattr(args,'project',None):
+        project=checked_path(Path(args.project));lease=Path(args.lock_file).expanduser().absolute()
+        if lease==project or project in lease.parents or project in lease.resolve().parents:
+            raise LabError('The host admission lock must remain outside the project', 'path-inside-project')
+
+
+def require_stage_networking(plan: dict, args) -> None:
+    """A setup or check stage that asks for networking runs only when its phase is explicitly allowed."""
+    for phase in ('setup', 'checks'):
+        for t in plan[phase]:
+            allowed = args.allow_setup_network if phase == 'setup' else args.allow_check_network
+            if t['network'] == 'inherit' and not allowed:
+                raise LabError(f'{phase}/{t["name"]} requests networking: review it and explicitly allow that phase', 'network-not-allowed')
+
+
 def _suite_admission(args, existing_identity):
     if existing_identity is None:
         return admission_lock(args.lock_file,args.lock_wait_seconds)
@@ -1810,10 +1843,7 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
             import application_dispatch
             application_dispatch.prepare(args,attempt,sys.modules[__name__])
         requested_policy(args)
-        if getattr(args,'project',None):
-            project=checked_path(Path(args.project));lease=Path(args.lock_file).expanduser().absolute()
-            if lease==project or project in lease.parents or project in lease.resolve().parents:
-                raise LabError('The host admission lock must remain outside the project', 'path-inside-project')
+        require_lease_outside_project(args)
         private=getattr(args,'_parallel_session',None)
         if existing_lease_identity is not None and private is not None:
             raise AdmissionError('resource-policy-invalid')
@@ -1964,8 +1994,7 @@ def _execute_suite(args,attempt,smoke=False):
     summary['reasoning']=reasoning_receipt
     summary['provenance']=provenance.execution(upstream_endpoint,image,ROOT)
     attempt.persist()
-    if project is not None and (not project.is_dir() or project == Path('/') or project == Path.home()):
-        raise LabError('Choose a project directory, not / or your complete home','invalid-project')
+    if project is not None:require_project_directory(project)
     secret_store_outside(project, args)
     summary['infrastructure']['phase']='plan'
     attempt.persist()
@@ -2047,11 +2076,7 @@ def _execute_suite(args,attempt,smoke=False):
         summary['protected_inputs']['link_targets'] = added
         expected_protected = protected_hashes(workspace, effective_protected(runroot, plan['protected_paths']))
         save(runroot / 'protected-before.json', expected_protected)
-        for phase in ('setup', 'checks'):
-            for t in plan[phase]:
-                allowed = args.allow_setup_network if phase == 'setup' else args.allow_check_network
-                if t['network'] == 'inherit' and not allowed:
-                    raise LabError(f'{phase}/{t["name"]} requests networking: review it and explicitly allow that phase', 'network-not-allowed')
+        require_stage_networking(plan, args)
         summary['infrastructure']['phase']='preflight'
         endpoint=egress.begin(sys.modules[__name__],args,image,runroot,endpoint,summary['network'])
         boundary_result = run_stage(args, image['id'], runroot, workspace, 'boundary', ['boundary'], network='none', redaction_secrets=redaction_secrets)
@@ -3127,6 +3152,8 @@ def parser():
             q.add_argument('--plan', help='Run this plan JSON (default: unset). Required with --project for an ordinary run.'
                            if name == 'run' else 'Accept a plan path for CLI compatibility (default: unset). Smoke uses its built-in plan.')
             if name == 'run':
+                q.add_argument('--dry-run', action='store_true',
+                               help='Print what the run would do as one JSON document and start nothing (default: off, which runs the plan)')
                 q.add_argument('--compiled-plan',
                                help='Run this frozen application plan.json (default: unset). Use --project with an isolated workspace.')
                 q.add_argument('--max-turns', type=int,
@@ -3297,6 +3324,12 @@ def register_command_modules(sub):
         register(sub)
 
 
+def validate_run_args(args):
+    """Refuse a `run` command line that no run could carry out, before any side effect (see run_validation)."""
+    import run_validation
+    return run_validation.check(sys.modules[__name__], args)
+
+
 def main(argv=None):
     tokens = sys.argv[1:] if argv is None else list(argv)
     OUTPUT.update(zip(('format', 'op'), command_line(tokens)), document=False)
@@ -3362,10 +3395,11 @@ def main(argv=None):
     if args.op == 'env':
         return lab_env.run(args, lambda path: read_input(load_endpoint, 'invalid-endpoint', checked_path(path)))
     if args.op in ('run','smoke'):
-        if args.op=='run' and args.plan:
-            args._loaded_plan = read_input(load_plan, 'invalid-plan', args.plan)
-            _, raw = args._loaded_plan
-            if raw.get('schema')==2:args._indexed_plan_selection=not bool(getattr(args,'inference_env',None))
+        if args.op=='run':
+            admitted = validate_run_args(args)  # reads the plan; nothing is created before it passes
+            if args.dry_run:
+                import run_preview
+                return run_preview.dry_run(sys.modules[__name__], args, admitted)
         return run_suite(args,smoke=args.op=='smoke')
     if args.op=='preflight' and getattr(args,'inference_env',None):
         import indexed_broker

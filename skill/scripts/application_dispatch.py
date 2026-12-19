@@ -45,7 +45,8 @@ def _variant_cell(args,attempt,selected,lab):
 COMBINED='Run --compiled-plan with --project and without the options that the message names: the compiled plan fixes them. To change one, edit the source and compile a new plan with `compile-application-plan`.'
 
 
-def prepare(args,attempt,lab):
+def check_options(args,lab):
+    """Refuse the options a compiled plan cannot be combined with; nothing is read or created."""
     competing=[option for option,value in (('--plan',args.plan),('--endpoint',args.endpoint),('--agent-profile',args.agent_profile),
         ('--inference-env',args.inference_env),('--in-place',args.in_place)) if value]
     if competing or not args.project:
@@ -56,6 +57,10 @@ def prepare(args,attempt,lab):
         '--allow-setup-network','--allow-check-network','--score-after-cancel','--uid','--gid','--host-gateway'}
     overrides=sorted(forbidden & set(getattr(args,'_explicit_options',())))
     if overrides:raise lab.LabError('--compiled-plan fixes the runtime and its policies; omit '+', '.join(overrides),'invalid-arguments',COMBINED)
+
+
+def prepare(args,attempt,lab):
+    check_options(args,lab)
     selected=preparation.load_compiled(args.compiled_plan,verify_runner=True)
     owner=_variant_cell(args,attempt,selected,lab)
     root=Path(selected['root']);frozen=attempt.root/'compiled';frozen.mkdir(mode=0o700)

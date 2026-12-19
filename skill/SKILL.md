@@ -335,6 +335,16 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" run --image "$IMAGE" --profile core \
   --resources "$SKILL_DIR/assets/resources/low-impact.json"
 ```
 
+Before it takes the host lease or calls Docker, `run` checks its command line offline and
+refuses a mistake with exit code 2 and no run directory: missing options (all named in one
+message), a plan or endpoint file that is not valid, a missing project, results or lease
+inside the project. Add `--dry-run` to print, as one JSON document in both output formats,
+the plan, limits, network policy and the `docker run` arguments of every stage that a run
+would use, with secrets by name only; it starts nothing and lists what only a real run
+checks. A compiled plan, indexed inference, `--network endpoint-only`, native tool budgets
+and the `chromium-userns` policy cannot be shown offline and are refused with
+`dry-run-unsupported`.
+
 Node substitutes examples/node-project and assets/node-cli.plan.json. Other
 repositories need their own reviewed plans/toolchain probes. Snapshot is default;
 original project is not mounted. `--in-place` exposes original/ignored content and

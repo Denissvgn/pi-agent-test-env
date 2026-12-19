@@ -50,7 +50,14 @@ class LatestRunPointerTests(unittest.TestCase):
     def arguments(self, operation, *extra, results=None):
         project = self.root / 'project'
         project.mkdir(exist_ok=True)
-        return [operation, '--project', str(project), '--endpoint', str(self.root / 'never-read.json'),
+        # A run reads its plan and endpoint file offline before it queues for the lease; no key is read.
+        plan, endpoint = self.root / 'plan.json', self.root / 'endpoint.json'
+        plan.write_text(json.dumps({'schema': 1, 'agents': [{'name': 'dev', 'prompt': 'Synthetic task', 'require_tools': []}],
+                                    'checks': [{'name': 'oracle', 'argv': ['true']}]}))
+        endpoint.write_text(json.dumps({'base_url': 'http://example.invalid/v1', 'model': 'fixture-model',
+                                        'context_window': 8192, 'max_tokens': 1024, 'api_key_env': 'FIXTURE_KEY'}))
+        return [operation, '--project', str(project), '--endpoint', str(endpoint),
+                *(['--plan', str(plan)] if operation == 'run' else []),
                 '--results-dir', str(results or self.results), '--platform', 'linux/arm64',
                 '--lock-file', str(self.lease), *extra]
 
