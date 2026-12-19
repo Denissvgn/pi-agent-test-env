@@ -183,6 +183,10 @@ class DefaultsLayersTests(unittest.TestCase):
         self.assertEqual(values, {"exclude": ["a", "b", "c", "d"]})
         self.assertEqual(sources, {"exclude": ["base", "user", "cli"]})
 
+    def test_exclude_is_not_sorted(self):
+        values, _ = resolve([("low", {"exclude": ["z", "m"]}), ("high", {"exclude": ["a"]})])
+        self.assertEqual(values, {"exclude": ["z", "m", "a"]})
+
     def test_exclude_removes_repeats_inside_one_layer(self):
         values, sources = resolve([("only", {"exclude": ["x", "y", "x", "y", "z"]})])
         self.assertEqual(values, {"exclude": ["x", "y", "z"]})

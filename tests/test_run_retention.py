@@ -49,7 +49,8 @@
 # candidate count / more than it, equal started values, ids that sort
 # differently as numbers and as text, started one second either side of the
 # cutoff and exactly at it, several runs sharing the cutoff or the second just
-# before it, zero days, negative values.
+# before it, zero days, negative values, fractions of a day and of a second, a
+# now of 0.
 #
 # The file runs in the repository and, unchanged, in a scratch project. It puts
 # skill/scripts (when present) and the working directory on the import path and
@@ -62,6 +63,7 @@ import importlib
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _HERE = Path(__file__).resolve().parent
 for _base in (_HERE.parent, Path.cwd()):
@@ -221,12 +223,32 @@ class RunRetentionTests(unittest.TestCase):
         ]
         self.assertEqual(select(runs, older_than_days=3, now=now), ["a", "b"])
         self.assertEqual(select(runs, keep=1, older_than_days=3, now=now), ["a", "b"])
-        self.assertEqual(select(runs, keep=3, older_than_days=3, now=now), [])
+        self.assertEqual(select(runs, keep=3, older_than_days=3, now=now), ["a"])
+        self.assertEqual(select(runs, keep=4, older_than_days=3, now=now), [])
 
     def test_keep_alone_does_not_need_now(self):
         runs = [run("a", 1), run("b", 2), run("c", 3)]
         self.assertEqual(select(runs, keep=1), ["a", "b"])
         self.assertEqual(select(runs, keep=1, now=None), ["a", "b"])
+
+    def test_fractions_are_not_rounded(self):
+        runs = [run("a", 10.75), run("b", 10.25)]
+        self.assertEqual(select(runs, keep=1), ["b"])
+        runs = [run("old", DAY // 2 - 1), run("edge", DAY // 2)]
+        self.assertEqual(select(runs, older_than_days=0.5, now=DAY), ["old"])
+        with self.assertRaises(ValueError):
+            select([], older_than_days=-0.5, now=DAY)
+
+    def test_now_of_zero_is_used_as_given(self):
+        runs = [run("before", -1), run("same", 0), run("after", 1)]
+        self.assertEqual(select(runs, older_than_days=0, now=0), ["before"])
+
+    def test_clock_is_not_read(self):
+        runs = [run("a", 1), run("b", 2)]
+        with mock.patch("time.time", side_effect=AssertionError("clock read")):
+            self.assertEqual(select(runs), [])
+            self.assertEqual(select(runs, keep=1), ["a"])
+            self.assertEqual(select(runs, older_than_days=0, now=2), ["a"])
 
     def test_both_rules_need_both_to_select(self):
         now = 100 * DAY

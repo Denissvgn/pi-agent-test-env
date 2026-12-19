@@ -13,9 +13,10 @@
 #   C3  'other': every other host. This includes names that merely contain or
 #       extend a special name (localhost.example.com, notlocalhost,
 #       host.docker.internal.example.com), IPv4 addresses next to the loopback
-#       range (126.255.255.255, 128.0.0.0), 0.0.0.1, and IPv6 literals other
-#       than ::1. A special name that appears only in the user information, the
-#       path or the query does not make the URL special.
+#       range (126.255.255.255, 128.0.0.0), 0.0.0.1, dotted numbers that are
+#       not an IPv4 address (127.0.0.256), and IPv6 literals other than ::1,
+#       ::ffff:127.0.0.1 included. A special name that appears only in the
+#       user information, the path or the query does not make the URL special.
 #   C4  A port, a path, a query, user information and an IPv6 literal with a port
 #       (http://[::1]:8080/) do not change the class: it is decided by the host
 #       only.
@@ -37,8 +38,8 @@
 # Boundaries covered below: the first and last address of 127.0.0.0/8 and the
 # addresses just outside it, IPv6 literals with and without a port, host names
 # in upper case, special names in the user information / path / query, URLs
-# with no path, no port, a query without a path and a fragment, and the invalid
-# URL forms of C5.
+# with no path, no port, a query or a fragment without a path, an empty query or
+# fragment, an upper-case scheme, and the invalid URL forms of C5.
 #
 # The file runs in the repository and, unchanged, in a scratch project. It puts
 # skill/scripts (when present) and the working directory on the import path and
@@ -93,6 +94,7 @@ LOOPBACK_URLS = (
     "http://user@localhost/",
     "http://example.com@localhost/",
     "HTTP://localhost/",
+    "http://localhost#top",
 )
 
 DOCKER_HOST_URLS = (
@@ -120,15 +122,18 @@ OTHER_URLS = (
     "http://128.0.0.0/",
     "http://128.0.0.1:80/",
     "http://0.0.0.1/",
+    "http://127.0.0.256/",
     "http://10.0.0.1:80/",
     "http://192.168.1.1/",
     "http://[::2]/",
     "http://[2001:db8::1]/",
     "http://[2001:db8::1]:8080/",
     "http://[::]/",
+    "http://[::ffff:127.0.0.1]/",
     "http://localhost@example.com/",
     "http://localhost:8080@example.com/",
     "http://example.com/localhost",
+    "http://example.com/@localhost",
     "http://example.com?host=localhost",
     "http://example.com:80/host.docker.internal",
 )
@@ -144,6 +149,7 @@ INVALID_URLS = (
     "ftp://localhost/",
     "file:///etc/hosts",
     "ws://localhost/",
+    "http+unix://localhost/",
     "mailto:user@example.com",
     "http:localhost",
     "http://",
@@ -224,6 +230,22 @@ class HostRouteTests(unittest.TestCase):
             ("http://host.docker.internal:9000/p?q=1#frag", "http://127.0.0.1:9000/p?q=1#frag"),
             ("http://host.docker.internal/#top", "http://127.0.0.1/#top"),
             ("http://user@host.docker.internal:1/", "http://user@127.0.0.1:1/"),
+        )
+        for url, expected in cases:
+            with self.subTest(url=url):
+                self.assertEqual(container_route.host_route(url), expected)
+
+    def test_every_other_character_is_kept(self):
+        cases = (
+            ("HTTPS://host.docker.internal/", "HTTPS://127.0.0.1/"),
+            ("http://host.docker.internal/?", "http://127.0.0.1/?"),
+            ("http://host.docker.internal/#", "http://127.0.0.1/#"),
+            ("http://host.docker.internal#top", "http://127.0.0.1#top"),
+            ("http://host.docker.internal:0080/", "http://127.0.0.1:0080/"),
+            (
+                "http://host.docker.internal@host.docker.internal/",
+                "http://host.docker.internal@127.0.0.1/",
+            ),
         )
         for url, expected in cases:
             with self.subTest(url=url):
