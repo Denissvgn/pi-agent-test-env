@@ -12,6 +12,7 @@ from tests.test_verdict import arguments, sealed, suite
 
 ROOT = Path(__file__).resolve().parents[1] / 'skill'
 sys.path.insert(0, str(ROOT / 'scripts'))
+import diagnostics  # noqa: E402
 import outcomes  # noqa: E402
 import pi_lab as lab  # noqa: E402
 import reasons  # noqa: E402
@@ -114,7 +115,7 @@ class PhaseTests(unittest.TestCase):
 
 
 class AttemptFailTests(unittest.TestCase):
-    def fail(self, error):
+    def recorded(self, error):
         with tempfile.TemporaryDirectory() as td:
             attempt = outcomes.Attempt(arguments(Path(td)))
             attempt.fail(error)
@@ -123,21 +124,21 @@ class AttemptFailTests(unittest.TestCase):
     def test_a_labError_never_records_its_class_name(self):
         for code in sorted(reasons.CODES):
             with self.subTest(code=code):
-                result = self.fail(lab.LabError(f'message {SENTINEL}', code))
+                result = self.recorded(lab.LabError(f'message {SENTINEL}', code))
                 infrastructure = result['infrastructure']
                 self.assertEqual(infrastructure['reason'], code)
-                self.assertEqual(infrastructure['remedy'], reasons.remedy(code))
+                self.assertEqual(infrastructure['remedy'], diagnostics.default_remedy(code))
                 self.assertNotIn('LabError', json.dumps(result))
                 self.assertNotIn(SENTINEL, json.dumps(result))
         for error in (lab.LabError('no code'), lab.LabError('empty code', ''), lab.LabError('not a string', 7)):
             with self.subTest(error=str(error)):
-                infrastructure = self.fail(error)['infrastructure']
+                infrastructure = self.recorded(error)['infrastructure']
                 self.assertEqual(infrastructure['reason'], reasons.INTERNAL_ERROR)
-                self.assertEqual(infrastructure['remedy'], reasons.remedy(reasons.INTERNAL_ERROR))
+                self.assertEqual(infrastructure['remedy'], diagnostics.default_remedy(reasons.INTERNAL_ERROR))
                 self.assertNotEqual(infrastructure['reason'], 'LabError')
 
     def test_a_remedy_of_the_raise_site_replaces_the_default(self):
-        infrastructure = self.fail(lab.LabError('m', 'missing-secret', 'Set KEY_X.'))['infrastructure']
+        infrastructure = self.recorded(lab.LabError('m', 'missing-secret', 'Set KEY_X.'))['infrastructure']
         self.assertEqual((infrastructure['reason'], infrastructure['remedy']), ('missing-secret', 'Set KEY_X.'))
 
     def test_the_printed_failure_carries_the_code_and_the_default_remedy(self):
@@ -152,13 +153,14 @@ class AttemptFailTests(unittest.TestCase):
                           'BLOCKED [internal-error]: Something',
                           'Remedy: ' + reasons.remedy('internal-error')])
 
-    def test_other_classes_keep_their_documented_behaviour(self):
-        self.assertEqual(self.fail(RuntimeError('x'))['infrastructure']['reason'], 'RuntimeError')
-        self.assertNotIn('remedy', self.fail(RuntimeError('x'))['infrastructure'])
+    def test_other_classes_are_mapped_and_keep_their_name_apart(self):
+        infrastructure = self.recorded(RuntimeError('x'))['infrastructure']
+        self.assertEqual((infrastructure['reason'], infrastructure['error_class']), ('internal-error', 'RuntimeError'))
+        self.assertEqual(infrastructure['remedy'], reasons.remedy('internal-error'))
 
     def test_placeholders_of_a_default_remedy_show_as_names(self):
-        self.assertIn('<name>', self.fail(lab.LabError('m', 'missing-secret'))['infrastructure']['remedy'])
-        self.assertNotIn('{', self.fail(lab.LabError('m', 'unsupported-pi-release'))['infrastructure']['remedy'])
+        self.assertIn('<name>', self.recorded(lab.LabError('m', 'missing-secret'))['infrastructure']['remedy'])
+        self.assertNotIn('{', self.recorded(lab.LabError('m', 'unsupported-pi-release'))['infrastructure']['remedy'])
 
 
 if __name__ == '__main__':

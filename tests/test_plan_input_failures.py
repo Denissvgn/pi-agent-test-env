@@ -10,7 +10,7 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parents[1] / 'skill' / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
 import reasons  # noqa: E402
-UTF8_MESSAGE = "BLOCKED [UnicodeDecodeError]: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"
+UTF8_MESSAGE = "BLOCKED [invalid-plan]: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"
 SYMLINK_MESSAGE = 'BLOCKED [invalid-plan]: Plan path is a symlink; pass the regular plan file'
 OBJECT_MESSAGE = 'BLOCKED [invalid-plan]: Plan must be a JSON object'
 NAME_MESSAGE = 'Agent names must be unique lowercase slugs'
@@ -54,9 +54,8 @@ class PlanInputFailureTests(unittest.TestCase):
                         result = subprocess.run([sys.executable, str(SCRIPTS / 'pi_lab.py'), *arguments], env=env,
                                                 capture_output=True, text=True, timeout=60)
                         self.assertEqual(result.returncode, 2, result.stderr)
-                        # A coded failure also prints the default remedy of its code.
-                        remedy = [] if 'UnicodeDecodeError' in expected else ['Remedy: ' + reasons.remedy('invalid-plan')]
-                        self.assertEqual(result.stderr.splitlines(), [expected, *remedy])
+                        # Every blocker also prints the default remedy of its code.
+                        self.assertEqual(result.stderr.splitlines(), [expected, 'Remedy: ' + reasons.remedy('invalid-plan')])
 
 
 if __name__ == '__main__':

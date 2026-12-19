@@ -4,11 +4,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import uuid
 
 import stage_control as controls
-from diagnostics import LabError, default_remedy, failure_text
+from diagnostics import ENVIRONMENT_STATE_CODES, LabError, default_remedy, failure_text
 import reasons
 import lab_env
 import secret_store
@@ -16,19 +17,42 @@ from resources import admission_diagnostic
 from application_credentials import CredentialError, Redactor
 
 
+# Classes the runner defines for a caller's input, by what went wrong. Matched by name along the
+# class hierarchy, so a subclass follows its parent. A class not listed here is internal-error.
+CAUSES={'ProfileError':'unsupported-agent-profile','ScorerError':'invalid-plan','ContractError':'invalid-plan',
+        'PreparationError':'invalid-plan','VariantError':'invalid-plan','ApplicationExecutionError':'invalid-plan',
+        'ApplicationExperimentError':'invalid-plan','ExperimentError':'invalid-plan','BudgetError':'invalid-plan',
+        'PatchError':'unsafe-workspace-patch','EndpointResponseError':'endpoint-error'}
+CLASS_NAME=re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
+
+
+def reason_of(exc):
+    """The reason code of any exception: always a code from reasons.py, never a class name.
+
+    A LabError, EnvError, SecretError or ControlError names its own code; any other class is mapped by
+    what it says went wrong, and what the runner does not expect is internal-error."""
+    if isinstance(exc, (LabError, lab_env.EnvError, secret_store.SecretError, controls.ControlError)):
+        code = exc.reason if isinstance(exc.reason, str) else ''
+        if code in reasons.CODES:
+            return code
+        if isinstance(exc, lab_env.EnvError):
+            return ENVIRONMENT_STATE_CODES.get(exc.state, reasons.INTERNAL_ERROR)
+        return reasons.INTERNAL_ERROR
+    if isinstance(exc, CredentialError):
+        return CredentialError.reason
+    for kind in type(exc).__mro__:
+        if CAUSES.get(kind.__name__) in reasons.CODES and kind.__module__ != 'builtins':
+            return CAUSES[kind.__name__]
+    return reasons.INTERNAL_ERROR
+
+
 def failure_fields(exc, admission):
     """Only the admission catalog and runner-owned errors supply diagnostic fields."""
     if admission is not None:
         return admission
-    if isinstance(exc, LabError):
-        # Never a class name: a LabError without a code is the runner's own defect.
-        code = exc.reason if isinstance(exc.reason, str) and exc.reason else reasons.INTERNAL_ERROR
-        return {'reason': code, 'remedy': exc.remedy or default_remedy(code)}
-    if type(exc) is CredentialError:
-        return {'reason': CredentialError.reason}
-    if type(exc) is lab_env.EnvError:
-        return {'reason': exc.reason or type(exc).__name__}
-    return {'reason': type(exc).__name__}
+    code = reason_of(exc)
+    remedy = exc.remedy if isinstance(exc, LabError) and exc.remedy else default_remedy(code)
+    return {'reason': code, 'remedy': remedy}
 
 
 def error_digest(exc):
@@ -448,8 +472,10 @@ class Attempt:
         reason = diagnostic['reason']
         guidance = diagnostic.get('remedy', '')
         if isinstance(exc, LabError):
+            # The remedy of a raise site may name a value; the table's own text is fixed.
             redactor = Redactor(secret_store.diagnostic_secrets())
-            reason, guidance = failure_text(reason, redactor), failure_text(guidance, redactor)
+            reason = failure_text(reason, redactor)
+            if exc.remedy:guidance = failure_text(guidance, redactor)
         self.record['infrastructure']['reason'] = reason
         if guidance:self.record['infrastructure']['remedy']=guidance
         else:self.record['infrastructure'].pop('remedy',None)
@@ -457,6 +483,12 @@ class Attempt:
             self.record['infrastructure']['registry_diagnostic']=diagnostic['registry_diagnostic']
         else:self.record['infrastructure'].pop('registry_diagnostic',None)
         self.record['infrastructure']['error_digest']=error_digest(exc)
+        # The class name of an unexpected error is not lost with its reason; it is a name and never a message.
+        name=type(exc).__name__
+        if (reason==reasons.INTERNAL_ERROR and not isinstance(exc,LabError) and admission_diagnostic(exc) is None
+                and CLASS_NAME.fullmatch(name)):
+            self.record['infrastructure']['error_class']=name
+        else:self.record['infrastructure'].pop('error_class',None)
         if self.record['scoring']['status']=='not_started':
             self.record['scoring'].update(status='skipped',reason='infrastructure_failure')
         elif self.record['scoring']['status']=='running':

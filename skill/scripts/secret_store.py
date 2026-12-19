@@ -45,7 +45,10 @@ def diagnostic_secrets():
 
 
 class SecretError(RuntimeError):
-    pass
+    """A secret or its store is unusable. `reason` is a code from reasons.py; an unsafe store is the default."""
+    def __init__(self, message='', reason='secret-store-insecure'):
+        super().__init__(message)
+        self.reason = reason
 
 
 def default_store() -> Path:
@@ -65,7 +68,7 @@ def _store(store) -> Path:
 
 def check_name(name: str) -> str:
     if not isinstance(name, str) or not NAME_RE.fullmatch(name):
-        raise SecretError(f'Invalid secret name {name!r}: use an environment-variable style name such as UNSLOTH_API_KEY')
+        raise SecretError(f'Invalid secret name {name!r}: use an environment-variable style name such as UNSLOTH_API_KEY', 'invalid-secret')
     return name
 
 
@@ -76,11 +79,11 @@ def secret_path(name: str, store=None) -> Path:
 def clean_value(raw: str) -> str:
     value = (raw or '').strip()
     if not value:
-        raise SecretError('Empty secret; nothing stored')
+        raise SecretError('Empty secret; nothing stored', 'invalid-secret')
     if len(value) > MAX_LEN:
-        raise SecretError(f'Secret longer than {MAX_LEN} characters; refusing')
+        raise SecretError(f'Secret longer than {MAX_LEN} characters; refusing', 'invalid-secret')
     if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value):
-        raise SecretError('Secret contains whitespace or control characters; paste only the key itself')
+        raise SecretError('Secret contains whitespace or control characters; paste only the key itself', 'invalid-secret')
     remember_secrets([value])
     return value
 
@@ -147,11 +150,11 @@ def prompt_secret(name: str) -> str:
     """Hidden input from the controlling terminal; never from a pipe by accident."""
     if not has_terminal():
         raise SecretError('No interactive terminal for hidden input. Run the command in your own terminal, '
-                          'or pipe the key with --stdin (for example from a password manager).')
+                          'or pipe the key with --stdin (for example from a password manager).', 'invalid-secret')
     first = getpass.getpass(f'{name} (input hidden): ')
     second = getpass.getpass(f'Repeat {name}: ')
     if first.strip() != second.strip():
-        raise SecretError('The two entries differ; nothing stored')
+        raise SecretError('The two entries differ; nothing stored', 'invalid-secret')
     return clean_value(first)
 
 
@@ -187,5 +190,5 @@ def status(name: str, store=None) -> dict:
 
 def read_stdin_secret() -> str:
     if sys.stdin.isatty():
-        raise SecretError('--stdin expects piped input; for typing, omit --stdin to get a hidden prompt')
+        raise SecretError('--stdin expects piped input; for typing, omit --stdin to get a hidden prompt', 'invalid-secret')
     return clean_value(sys.stdin.read(MAX_LEN + 2))

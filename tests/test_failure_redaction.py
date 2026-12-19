@@ -73,7 +73,8 @@ class SuiteFailureRedactionTests(unittest.TestCase):
                 output = errors.getvalue()
                 self.assert_redacted(output, result, ['INTERNAL [RuntimeError]: Lost <REDACTED> and <REDACTED> at <REDACTED>'])
                 self.assertEqual('Traceback (most recent call last):' in output, debug == '1')
-                self.assertEqual(json.loads(result.read_text())['infrastructure']['reason'], 'RuntimeError')
+                infrastructure = json.loads(result.read_text())['infrastructure']
+                self.assertEqual((infrastructure['reason'], infrastructure['error_class']), ('internal-error', 'RuntimeError'))
 
 
 class CommandFailureRedactionTests(unittest.TestCase):

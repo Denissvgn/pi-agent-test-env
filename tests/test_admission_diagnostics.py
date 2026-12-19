@@ -104,8 +104,10 @@ class AdmissionDiagnosticsTests(unittest.TestCase):
             error=ValueError(resources.ADMISSION_FAILURES['host-admission-busy'][0])
             error.reason='host-admission-busy';error.remedy=PRIVATE_URL
             attempt.fail(error);result=attempt.finalize()
-            self.assertEqual(result['infrastructure']['reason'],'ValueError')
-            self.assertNotIn('remedy',result['infrastructure'])
+            # The spoofed code and remedy are not trusted: the record holds a code, the table's own remedy and the class name.
+            self.assertEqual(result['infrastructure']['reason'],'internal-error')
+            self.assertEqual(result['infrastructure']['error_class'],'ValueError')
+            self.assertNotEqual(result['infrastructure'].get('remedy'),PRIVATE_URL)
             self.assertNotIn(PRIVATE_URL,json.dumps(result))
         for code in (CANARY, None, []):
             with self.subTest(code=code),self.assertRaises(ValueError) as caught:

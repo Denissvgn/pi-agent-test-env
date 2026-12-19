@@ -5,6 +5,7 @@ import io
 from pathlib import Path
 import re
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -62,11 +63,11 @@ evidence_destination_unavailable evidence_finalization_failed host-admission-bus
 host-registry-unsafe inference-quarantined inference-queue-expired
 """.split()
 
-RAISE_SITES = {'LabError': 1, 'EnvError': 2, 'AdmissionError': 0, 'IndexedError': 0, '_blocker': 2}
+RAISE_SITES = {'LabError': 1, 'EnvError': 2, 'AdmissionError': 0, 'IndexedError': 0, '_blocker': 2, 'ControlError': 1, 'SecretError': 1}
 # Raise sites whose code is computed. Each is covered by a runtime check below or validates the code itself.
 COMPUTED = {('egress.py', '_blocker'), ('lab_env.py', 'discover'), ('lab_env.py', 'require_ready'),
             ('lab_env.py', 'health_check'), ('parallel_dispatch.py', 'call'), ('pi_lab.py', 'docker_failure'),
-            ('pi_lab.py', 'resolve_endpoint_path'), ('pi_lab.py', 'validate_plan'),
+            ('pi_lab.py', 'read_input'), ('pi_lab.py', 'resolve_endpoint_path'), ('pi_lab.py', 'validate_plan'),
             ('resources.py', 'admission_diagnostic'), ('resources.py', '_registry_admission')}
 
 
@@ -103,6 +104,10 @@ class TableTests(unittest.TestCase):
                     self.assertRegex(row.code, r'[a-z]+(?:_[a-z]+)+')
                 else:
                     self.assertRegex(row.code, r'[a-z][a-z0-9]*(?:-[a-z0-9]+){0,3}')
+        # No word is typed twice in a row ("the the") and no remedy holds a URL that the failure printer would hide.
+        for row in reasons.TABLE:
+            self.assertNotRegex(row.meaning + ' ' + row.remedy, r'(?i)(?<![-\w])(\w+) \1(?![-\w])', row.code)
+            self.assertNotRegex(row.remedy, r'(?i)https?://', row.code)
         # Placeholders are only the ones a caller can fill.
         for row in reasons.TABLE:
             self.assertLessEqual(set(re.findall(r'\{(\w+)\}', row.remedy)), {'name', 'image', 'releases'}, row.code)
@@ -193,7 +198,7 @@ class RaiseSiteTests(unittest.TestCase):
                 where = f'{path.name}:{line} in {function}'
                 if argument is None:
                     # An EnvError without a code is a saved-environment state, not a blocker; nothing else may omit it.
-                    self.assertIn(name, ('EnvError', 'IndexedError'), where)
+                    self.assertIn(name, ('EnvError', 'IndexedError', 'ControlError', 'SecretError'), where)
                 elif isinstance(argument, ast.Constant):
                     if name == 'EnvError' and not argument.value:
                         continue
@@ -214,11 +219,18 @@ class RaiseSiteTests(unittest.TestCase):
         for exc in (refused, lab_env.URLError('x'), ValueError('x')):
             self.assertIn(lab_env.classify_http(exc)[0], reasons.CODES)
         self.assertIn(lab.application_credentials.CredentialError.reason, reasons.CODES)
+        self.assertLessEqual(set(diagnostics.ENVIRONMENT_STATE_CODES.values()), reasons.CODES)
         for state in ('needs-session', 'no-environment', 'needs-confirmation', 'broken', 'invalid-input', 'other'):
             with mock.patch.object(lab.lab_env, 'require_ready', side_effect=lab_env.EnvError('x', state)):
                 with self.assertRaises(lab.LabError) as caught:
                     lab.resolve_endpoint_path(mock.Mock(endpoint=None, session=None, secrets_dir=None))
             self.assertIn(caught.exception.reason, reasons.CODES)
+        with tempfile.TemporaryDirectory() as directory:
+            garbage = Path(directory) / 'garbage'
+            garbage.write_bytes(b'\xff')
+            with self.assertRaises(lab.LabError) as caught:
+                lab.read_input(lab.load_endpoint, 'invalid-endpoint', garbage)
+            self.assertEqual(caught.exception.reason, 'invalid-endpoint')
         for code in lab.egress.REMEDIES:
             self.assertIn(code, reasons.CODES)
         for code in resources.ADMISSION_FAILURES:

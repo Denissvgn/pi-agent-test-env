@@ -95,7 +95,7 @@ Each attempt has independent fields. Never infer one from another:
 
 | Field | Values and meaning |
 |---|---|
-| `infrastructure.status` | `ready`, `failed`, `not_started`; failures carry reason and phase |
+| `infrastructure.status` | `ready`, `failed`, `not_started`; failures carry reason and phase, and an unexpected error also `error_class` |
 | `invocation.status` | `not_started`, `verified`, `invalid`, `recovered`; verified requires all planned Pi stages cleanly validated |
 | `termination.reason` | `not_started`, `completed`, `process_error`, `timeout`, `turn_limit`, `token_limit`, `repeated_tool_call`, `log_limit`, `oom`, `interrupted`, `cancelled`, `cleanup_error`; interrupted is an authorized steering/recovery stop, cancelled is explicit user cancellation; preserve per-segment reasons and actual process exit codes separately |
 | `scoring.status` | `not_started`, `completed`, `error`, `skipped`, `cancelled`; use reason codes for skipped/error/cancelled |
@@ -240,13 +240,20 @@ the runner itself. A reason that is not in the table is `infrastructure`; the fo
 class names `LabError`, `ScorerError`, `ProfileError` and `JSONDecodeError`, which
 records of earlier releases carry for errors without a code, are `configuration`.
 
-Every `LabError` the runner raises names a code from the table, so
-`infrastructure.reason` is a code and never `LabError`. A `LabError` that carried
-none is recorded as `internal-error`. An unexpected exception of another class
-still records its class name. The endpoint reasons are marked `endpoint` in the
-table but are not attributed through this section, because row 4 names them
-before row 2 applies. For a failure without a code of its own, `remedy` is the
-default remedy of the code.
+`infrastructure.reason`, and the `verdict.reason` taken from it, is always a code
+from the table, whatever was raised: a `LabError`, `EnvError`, `SecretError` or
+`ControlError` names its own code, and any other exception is mapped by what went
+wrong (a plan that cannot be read or decoded is `invalid-plan`, an unreadable
+endpoint file is `invalid-endpoint`, a malformed `/models` answer is
+`endpoint-error`). What the runner did not expect, including an error that carried
+no code, is `internal-error`. A class name is never recorded as a reason. For an
+`internal-error` the record also carries `infrastructure.error_class`, the class name
+alone and never a message, so that a bug report still says what was raised; the
+terminal line of such a failure stays `INTERNAL [ClassName]` with exit code 70.
+Records of earlier releases, which hold class names as reasons, are still read as
+described above. The endpoint reasons are marked `endpoint` in the table but are not
+attributed through this section, because row 4 names them before row 2 applies. For a
+failure without a remedy of its own, `remedy` is the default remedy of the code.
 
 ## Usage summary and run-wide budgets
 

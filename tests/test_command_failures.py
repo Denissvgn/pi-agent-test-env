@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -53,7 +54,7 @@ class CommandFailureTests(unittest.TestCase):
                         "import sys, pi_lab; from unittest.mock import patch\n"
                         "with patch.object(pi_lab, 'parser', side_effect=RuntimeError('internal fixture')):\n"
                         "    sys.exit(pi_lab.cli())"]
-            shape = 'BLOCKED [ValueError]: /models must return a JSON object with a data array'
+            shape = 'BLOCKED [endpoint-error]: /models must return a JSON object with a data array'
             link = 'BLOCKED [invalid-plan]: Plan path is a symlink; pass the regular plan file'
             rows = [
                 ('plan array', direct + ['run', '--plan', str(root / 'array')], 2,
@@ -65,15 +66,16 @@ class CommandFailureTests(unittest.TestCase):
                 ('linked run plan', direct + ['run', '--plan', str(root / 'link')], 2, link),
                 ('linked validation plan', direct + ['validate-plan', '--plan', str(root / 'link')], 2, link),
                 ('plan encoding', direct + ['run', '--plan', str(root / 'encoding')], 2,
-                 "BLOCKED [UnicodeDecodeError]: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"),
+                 "BLOCKED [invalid-plan]: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"),
                 ('internal error', internal, 70, 'INTERNAL [RuntimeError]: internal fixture'),
             ]
             for name, command, code, message in rows:
                 with self.subTest(name=name):
                     result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=15)
                     self.assertEqual(result.returncode, code, result.stderr)
-                    # A coded failure prints the default remedy of its code after the message.
-                    remedy = ['Remedy: ' + reasons.remedy('invalid-plan')] if message.startswith('BLOCKED [invalid-plan]') else []
+                    # A blocked command prints the default remedy of its code after the message; an internal error does not.
+                    code = re.match(r'BLOCKED \[([a-z-]+)\]', message)
+                    remedy = ['Remedy: ' + reasons.remedy(code.group(1))] if code else []
                     self.assertEqual(result.stderr.splitlines(), [message, *remedy])
             debug = subprocess.run(internal, env={**env, 'PI_LAB_DEBUG': '1'},
                                    capture_output=True, text=True, timeout=15)
@@ -152,12 +154,16 @@ class CommandFailureTests(unittest.TestCase):
             self.assertEqual(errors.getvalue().splitlines(), ['INTERNAL [RuntimeError]: first line second line'])
             saved = json.loads(result.read_text())
             self.assertTrue(saved['sealed'])
-            self.assertEqual(saved['infrastructure']['reason'], 'RuntimeError')
+            # The record keeps a code and, apart from it, only the name of the class.
+            self.assertEqual(saved['infrastructure']['reason'], 'internal-error')
+            self.assertEqual(saved['infrastructure']['error_class'], 'RuntimeError')
+            self.assertEqual(saved['verdict']['reason'], 'internal-error')
             self.assertNotIn('untrusted', result.read_text())
+            self.assertNotIn('first line', result.read_text())
 
     def test_environment_and_secret_errors_stay_blocked_with_their_reason(self):
         cases = ((lab.lab_env.EnvError('No session id', 'needs-session', 'missing-session'), 'missing-session'),
-                 (lab.secret_store.SecretError('Secret store is not owner-only'), 'SecretError'))
+                 (lab.secret_store.SecretError('Secret store is not owner-only'), 'secret-store-insecure'))
         for failure, reason in cases:
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory, \
                     contextlib.ExitStack() as stack:

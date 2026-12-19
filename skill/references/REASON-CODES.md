@@ -26,9 +26,13 @@ and paste the output between the markers.
 - The remedy is the default. A failure that knows more (the name of the missing key,
   the image) says so in its own `remedy`, which then replaces the default. In the
   remedies, `<name>` marks a value the message supplies.
-- `internal-error` is also what a `LabError` records when it carries no code; a
-  class name is never recorded for one. Other unexpected exceptions still record
-  their class name, with exit code 70.
+- The reason of a run is always a code from this table, whatever was raised. A
+  failure that names no code of its own is mapped by its cause (an unreadable or
+  undecodable plan is `invalid-plan`, an unreadable endpoint file is
+  `invalid-endpoint`), and what the runner did not expect is `internal-error`.
+  A class name is never a reason. For an `internal-error`, `infrastructure.error_class`
+  holds the class name, and nothing else, in `result.json`; the terminal line stays
+  `INTERNAL [ClassName]` with exit code 70.
 
 <!-- BEGIN GENERATED: reason-codes -->
 | Code | Attribution | Meaning | Remedy |
@@ -71,7 +75,7 @@ and paste the output between the markers.
 | `egress-route-unsupported` | configuration | The endpoint address cannot be relayed in endpoint-only mode. | Give the endpoint a host name in base_url (for a server on this host: host.docker.internal, with --host-gateway on Linux). An https URL with an IP literal cannot be relayed without failing the certificate check, and a loopback address means the container itself. |
 | `endpoint-auth-failed` | endpoint | The model server rejected the key. | The server rejected the key. Store the correct one: `pi_lab.py secrets set <name>`. |
 | `endpoint-error` | endpoint | The model server returned errors that the retry policy did not absorb. | Read the server log, fix the cause or try again later; do not fall back to another model. |
-| `endpoint-unreachable` | endpoint | The model server could not be reached. | Check the model server is running and listens on the LAN interface, the firewall allows the port, and the base_url host/port are right. If this command runs inside an AI agent's command sandbox, the sandbox (not the network) may be denying access: re-run the SAME command with elevated/unsandboxed execution after the user approves it. Never mount the the network socket into a Pi child to work around this. |
+| `endpoint-unreachable` | endpoint | The model server could not be reached. | Check the model server is running and listens on the LAN interface, the firewall allows the port, and the base_url host/port are right. If this command runs inside an AI agent's command sandbox, the sandbox (not the network) may be denying access: re-run the SAME command with elevated/unsandboxed execution after the user approves it. Never grant a Pi child extra network access to work around this. |
 | `environment-broken` | configuration | The saved model environment fails its live check. | The saved environment fails its live check. Tell the user the reason and ask whether to fix the variable or set up a new environment. |
 | `environment-configuration-changed` | configuration | The selected inference environment changed after it was confirmed. | Confirm the new configuration and prepare a fresh execution. |
 | `environment-corrupt` | configuration | The saved model environment file is unreadable or malformed. | Remove the saved environment with `env clear` and set it up again with `env discover` and `env save`. |
@@ -102,14 +106,15 @@ and paste the output between the markers.
 | `inference-input-unsafe` | configuration | A project, plan or configuration input holds a credential or cannot be inspected. | Use inspectable, credential-free projects, plans and configuration inputs. |
 | `inference-quarantined` | infrastructure | An upstream inference request ended in an uncertain state, so the gateway stopped admitting. | Reconcile upstream uncertainty before new inference admission. |
 | `inference-queue-expired` | infrastructure | The frozen inference queue budget ran out before the stage was admitted. | Inspect the frozen queue budget; prepare an explicitly approved adjustment. |
-| `internal-error` | infrastructure | The runner reached a state its own checks consider impossible, or an error carried no code. | Re-run once with `PI_LAB_DEBUG=1` to include a traceback, keep the evidence directory and report the failure; do not retry in a loop. |
+| `internal-error` | infrastructure | The runner hit an unexpected error: an exception it does not map to a cause, or a state its own checks rule out. | Re-run once with `PI_LAB_DEBUG=1` to include a traceback, keep the evidence directory and report the failure; do not retry in a loop. |
 | `invalid-arguments` | configuration | The command line asks for something the command does not support. | Read the message, correct the options (a plain run needs --project and --plan) and re-run. |
-| `invalid-base-url` | configuration | The base URL is not an http(s) URL that ends in /v1 without credentials, query or fragment. | Pass a base URL such as http://host:port/v1 without credentials, query or fragment. |
+| `invalid-base-url` | configuration | The base URL is not an http(s) URL that ends in /v1 without credentials, query or fragment. | Pass a base URL of the form scheme, host, optional port and /v1, without credentials, query or fragment. |
 | `invalid-build-input` | configuration | An image build request has no verified Pi version, an invalid package spec or an unsafe Dockerfile or context. | Pass --pi-version with an exact version, valid --apt-package specs, and a reviewed Dockerfile with a dedicated build context that is not / or your home directory. |
 | `invalid-endpoint` | configuration | The endpoint definition is not valid. | Fix the field named in the message in the endpoint file; see PROJECTS.md for the accepted fields. |
 | `invalid-environment-file` | configuration | The --environment file for the image probe is not valid. | Fix the file to match schema 1 (required_commands and at most 12 probes with the documented fields); see references/PROJECTS.md. |
 | `invalid-plan` | configuration | The plan file or one of its fields is not valid. | Fix the field named in the message so the plan matches the plan schema in TEST-CONTRACT.md, then run `validate-plan` before `run`. |
 | `invalid-project` | configuration | The project path is not a usable project directory. | Pass a project directory that is neither / nor your complete home directory. |
+| `invalid-secret` | configuration | A secret name or value, or the way it is supplied, is not acceptable. | Use a name like UNSLOTH_API_KEY, a single-line key without whitespace, and either a terminal for hidden input or --stdin with piped input. |
 | `invalid-session` | configuration | The session id is not valid. | Use a session id of 1 to 64 letters, digits, dots, underscores or hyphens, as `env new-session` prints. |
 | `invalid-stage-control` | configuration | A stage control command names an unknown, ambiguous or finished stage. | Run `status` for the run, pick a running stage and pass its label with --stage. |
 | `isolation-probe-failed` | configuration | The filesystem isolation probe failed in the selected image. | Read boundary/stderr.log in the evidence directory; select an image and Docker engine that pass the isolation probe. |
@@ -135,9 +140,10 @@ and paste the output between the markers.
 | `runtime-modified` | infrastructure | A runtime helper file changed, or is not a regular reviewed file, after the run began. | Do not edit the installed skill during a run. Reinstall the skill from its reviewed source, then start a new run. |
 | `secret-store-insecure` | configuration | The secret store is not owner-only, is a symbolic link or lies inside the project. | Fix the secret file permissions (`chmod 600 <file>`, owned by you, not a symlink) or re-run `secrets set`. |
 | `selection-conflict` | configuration | An agent stage binding has more than one owner. | Choose one explicit owner for each agent stage binding. |
+| `session-unusable` | infrastructure | The Pi session of a stage cannot be read or continued safely. | Do not edit or move session files under the run directory; start a new attempt instead of continuing this stage. |
 | `setup-failed` | configuration | A setup command of the plan failed. | Read the log of the setup stage named in the message, fix the command or the project and re-run. |
 | `steering-refused` | configuration | The steering message is empty or too large. | Send a non-empty message of at most 128 KiB. |
-| `symlink-refused` | configuration | A runner directory, record or control channel is a symbolic link. | Replace the link with a real directory or file owned by this user, or pass another path, then re-run. |
+| `symlink-refused` | configuration | A runner directory, record or control channel is a symbolic link or not a regular file of this user. | Replace the link with a real directory or file owned by this user, or pass another path, then re-run. |
 | `task-invalid` | configuration | The task text is empty, too large or not UTF-8 text. | Pass a non-empty UTF-8 task of at most 100000 bytes with --task or --task-file. |
 | `tmp-not-writable` | infrastructure | The image does not give containers a writable noexec /tmp for every user id. | Use an image without a VOLUME or mount on /tmp, and a Docker Engine that honours --tmpfs; see the /tmp paragraph in references/SECURITY.md. |
 | `transient-retries-unsupported` | configuration | transient_retries was set on an endpoint that is served through the indexed gateway. | Omit transient_retries: the indexed gateway quarantines an uncertain upstream request, so retries apply only to direct endpoints. |

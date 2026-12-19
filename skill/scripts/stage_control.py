@@ -17,7 +17,13 @@ LIMIT_MAX = {'timeout_seconds':3600, 'max_turns':100, 'max_total_tokens':1000000
 NATIVE_LIMIT_MAX = {'max_tool_calls':500, 'reporting_reserve_calls':20, 'reporting_reserve_seconds':120}
 
 class ControlError(RuntimeError):
-    pass
+    """A stage-control failure. `reason` is a code from reasons.py; without one the cause is unexpected."""
+    reason = 'internal-error'
+
+    def __init__(self, message='', reason=None):
+        super().__init__(message)
+        if reason:
+            self.reason = reason
 
 
 class LockBusy(ControlError):
@@ -67,7 +73,7 @@ def now():
 def atomic(path, value, mode=0o600):
     path = Path(path)
     if path.is_symlink():
-        raise ControlError('Symlinked parent record rejected')
+        raise ControlError('Symlinked parent record rejected', 'symlink-refused')
     temp = path.with_name('.' + path.name + '-' + uuid.uuid4().hex)
     try:
         with registry_diagnostics.operation('temporary_create', mutating=True):
@@ -89,7 +95,7 @@ def read(path):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd) as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            raise ControlError('Record is not a regular file')
+            raise ControlError('Record is not a regular file', 'symlink-refused')
         data = f.read(1024 * 1024 + 1)
     if len(data) > 1024 * 1024:
         raise ControlError('Record exceeds limit')
@@ -107,7 +113,7 @@ def lock(runroot, stage_id=None):
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_nlink != 1:
-            raise ControlError('Unsafe control lock')
+            raise ControlError('Unsafe control lock', 'symlink-refused')
         _flock(fd, fcntl.LOCK_EX)
         yield
     finally:
@@ -117,7 +123,7 @@ def create(runroot, workspace, label, operation, task, control, state, stage_id,
     runroot = Path(runroot).resolve()
     workspace, control, state = map(lambda p: Path(p).resolve(), (workspace,control,state))
     if any(p==workspace or workspace in p.parents for p in (runroot,control,state)):
-        raise ControlError('Parent sources must remain outside the workspace')
+        raise ControlError('Parent sources must remain outside the workspace', 'path-inside-project')
     root = runroot / 'stages'; root.mkdir(exist_ok=True)
     identity_path = runroot / 'identity.json'
     with lock(runroot):
@@ -127,7 +133,7 @@ def create(runroot, workspace, label, operation, task, control, state, stage_id,
         folder = root / stage_id; folder.mkdir()
         plan = read(runroot / 'plan.json') if (runroot / 'plan.json').exists() else {}
         st = os.stat(workspace, follow_symlinks=False)
-        if not stat.S_ISDIR(st.st_mode): raise ControlError('Workspace must be a real directory')
+        if not stat.S_ISDIR(st.st_mode): raise ControlError('Workspace must be a real directory', 'invalid-project')
         desc = {'document_type':'stage', 'schema':2, **identity, 'stage_id':stage_id,
                 'admission_lock_file':str(Path(admission_path).resolve()) if admission_path else None,
                 'segment_id':None, 'label':label, 'kind':operation, 'workspace':str(workspace),
@@ -149,14 +155,14 @@ def resolve(runroot, target=None):
         for path in (runroot/'stages').glob('*/descriptor.json'):
             d=read(path)
             if d.get('label')==target: matches.append(d['stage_id'])
-        if len(matches)!=1: raise ControlError('Wrong/ambiguous stage target or unsupported legacy control record')
+        if len(matches)!=1: raise ControlError('Wrong/ambiguous stage target or unsupported legacy control record', 'invalid-stage-control')
         target=matches[0]
     d=read(runroot/'stages'/target/'descriptor.json')
     if d.get('schema')!=2 or d.get('stage_id')!=target:
-        raise ControlError('Unsupported or wrong stage descriptor')
+        raise ControlError('Unsupported or wrong stage descriptor', 'invalid-stage-control')
     control=runroot/'controls'/target
     if d['control']!=str(control) or d['inbox']!=str(control/'inbox') or d['outbox']!=str(control/'outbox'):
-        raise ControlError('Stage paths do not match parent-owned sources')
+        raise ControlError('Stage paths do not match parent-owned sources', 'invalid-stage-control')
     state=read(runroot/'stages'/target/'state.json')
     return d,state
 
@@ -164,7 +170,7 @@ def transition(runroot, desc, status, **fields):
     with lock(runroot,desc['stage_id']):
         path=Path(runroot)/'stages'/desc['stage_id']/'state.json'; previous=read(path)
         allowed={'pending':{'running','stopped'}, 'running':{'stopping'}, 'stopping':{'stopped'}, 'stopped':{'finalized'}}
-        if status not in allowed.get(previous['status'],set()): raise ControlError('Invalid lifecycle transition')
+        if status not in allowed.get(previous['status'],set()): raise ControlError('Invalid lifecycle transition', 'invalid-stage-control')
         updated={**previous,**fields,'status':status,'revision':previous['revision']+1,'updated_at':now()}
         atomic(path,updated)
         atomic(Path(runroot)/'active_stage.json',{'schema':2,'stage_id':desc['stage_id'],'label':desc['label']})
@@ -181,9 +187,9 @@ def command_record(desc,state,kind,payload,context=None):
 
 def check_mutable(desc,state,expected=None,allow_pending=False):
     statuses={'pending'} if allow_pending else {'running'}
-    if state['status'] not in statuses: raise ControlError('Stage is not eligible for mutation')
-    if expected is not None and expected!=state['revision']: raise ControlError('Stale stage revision')
-    if desc['kind']!='agent': raise ControlError('Execution controls require an agent stage')
+    if state['status'] not in statuses: raise ControlError('Stage is not eligible for mutation', 'invalid-stage-control')
+    if expected is not None and expected!=state['revision']: raise ControlError('Stale stage revision', 'invalid-stage-control')
+    if desc['kind']!='agent': raise ControlError('Execution controls require an agent stage', 'invalid-stage-control')
 
 def observations(desc):
     out={}
@@ -209,7 +215,7 @@ def start_budget(runroot,desc,start,cleanup_grace=0,native_control=None):
         if set(limits) & set(NATIVE_LIMIT_MAX):
             import native_budget_controls
             native_budget_controls.validate_budget(limits)
-            if native_control is None:raise ControlError('Native budget has no live parent control')
+            if native_control is None:raise ControlError('Native budget has no live parent control', 'budget-update-refused')
         budget={'schema':2,'revision':0,'original_limits':limits,'effective_limits':dict(limits),
                 'started_host_monotonic':start,'deadline_host_monotonic':start+limits['timeout_seconds'],
                 'cleanup_grace_seconds':cleanup_grace,'phase':'active'}
@@ -235,14 +241,14 @@ def process_budget_requests(runroot,desc,closing=False,native_control=None):
     with lock(runroot,desc['stage_id']):
         budget=read(budget_path(runroot,desc));state=read(Path(runroot)/'stages'/desc['stage_id']/'state.json')
         if budget.get('native_budget_error'):
-            raise ControlError('Native budget update unconfirmed; further authority is blocked')
+            raise ControlError('Native budget update unconfirmed; further authority is blocked', 'budget-update-refused')
         requests=Path(runroot)/'stages'/desc['stage_id']/'budget-requests'
         responses=requests.parent/'budget-updates';responses.mkdir(exist_ok=True)
         pending=[]
         for path in requests.glob('*.json'):
             try:
                 request=read(path)
-                if not isinstance(request,dict):raise ControlError('Budget request is not an object')
+                if not isinstance(request,dict):raise ControlError('Budget request is not an object', 'budget-update-refused')
             except (OSError,ValueError,ControlError) as exc:
                 _reject_unreadable(requests,responses,desc,path,exc)
                 continue
@@ -256,29 +262,29 @@ def process_budget_requests(runroot,desc,closing=False,native_control=None):
                     atomic(budget_path(runroot,desc),budget)
                     atomic(responses/path.name,{**previous,'status':'rejected',
                         'reason':'native_budget_update_unconfirmed','helper_applied':'unknown'})
-                    raise ControlError('Interrupted native budget update; no retry permitted')
+                    raise ControlError('Interrupted native budget update; no retry permitted', 'budget-update-refused')
                 continue
             reason=None
             try:
                 if request.get('schema')!=2 or request.get('kind')!='extend_budget' or request.get('id')!=path.stem:
-                    raise ControlError('Malformed budget command')
+                    raise ControlError('Malformed budget command', 'budget-update-refused')
                 check_mutable(desc,state,request['expected_stage_revision'])
                 if closing or budget['phase']!='active' or time.monotonic()>=budget['deadline_host_monotonic']:
-                    raise ControlError('Budget update is late or supervisor stopped')
-                if request['expected_budget_revision']!=budget['revision']:raise ControlError('Stale budget revision')
+                    raise ControlError('Budget update is late or supervisor stopped', 'budget-update-refused')
+                if request['expected_budget_revision']!=budget['revision']:raise ControlError('Stale budget revision', 'budget-update-refused')
                 if any(request.get(k)!=desc.get(k) for k in ('stage_id','run_id','attempt_id')):
-                    raise ControlError('Wrong budget target')
+                    raise ControlError('Wrong budget target', 'budget-update-refused')
                 values=request['limits']
-                if set(values)!=set(budget['effective_limits']):raise ControlError('Incomplete limits')
+                if set(values)!=set(budget['effective_limits']):raise ControlError('Incomplete limits', 'budget-update-refused')
                 if any(type(v) is not int or not 0<v<={**LIMIT_MAX, **NATIVE_LIMIT_MAX}[k] or v<budget['effective_limits'][k] for k,v in values.items()):
-                    raise ControlError('Invalid or reduced budget')
+                    raise ControlError('Invalid or reduced budget', 'budget-update-refused')
                 if set(values) & set(NATIVE_LIMIT_MAX):
                     import native_budget_controls
                     native_budget_controls.validate_budget(values)
                     if (native_control is None or any(values[key] != budget['effective_limits'][key]
                             for key in ('reporting_reserve_calls', 'reporting_reserve_seconds'))):
-                        raise ControlError('Native budget requires live control and unchanged reserves')
-                if values==budget['effective_limits']:raise ControlError('Ineffective update')
+                        raise ControlError('Native budget requires live control and unchanged reserves', 'budget-update-refused')
+                if values==budget['effective_limits']:raise ControlError('Ineffective update', 'budget-update-refused')
             except (ControlError,KeyError,TypeError) as exc:reason=str(exc)
             response={'schema':2,'id':request.get('id'),'stage_id':desc['stage_id'],
                       'status':'rejected' if reason else 'applied','reason':reason,
@@ -350,7 +356,7 @@ def _native_unconfirmed(runroot,desc,budget,response,target):
     atomic(budget_path(runroot,desc),budget)
     atomic(target,{**response,'status':'rejected',
         'reason':'native_budget_update_unconfirmed','helper_applied':'unknown'})
-    raise ControlError('Native budget update unconfirmed; no retry permitted') from None
+    raise ControlError('Native budget update unconfirmed; no retry permitted', 'budget-update-refused') from None
 
 
 def _reject_unreadable(requests,responses,desc,path,exc):
@@ -413,7 +419,7 @@ def history_lock(runroot):
         return
     fd=os.open(Path(runroot)/'interventions.jsonl',os.O_RDWR|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_nlink!=1:raise ControlError('Unsafe intervention history')
+        if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_nlink!=1:raise ControlError('Unsafe intervention history', 'symlink-refused')
         _flock(fd,fcntl.LOCK_EX)
         token=_history_held.set((key,fd))
         try:
@@ -431,7 +437,7 @@ def history(runroot):
     if not path.exists():return []
     fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):raise ControlError('Unsafe intervention history')
+        if not stat.S_ISREG(os.fstat(fd).st_mode):raise ControlError('Unsafe intervention history', 'symlink-refused')
         _flock(fd,fcntl.LOCK_SH)
         return _history_fd(fd)
     finally:os.close(fd)
@@ -444,7 +450,7 @@ def audit(runroot,context,status,**details):
     path=Path(runroot)/'interventions.jsonl'
     fd=os.open(path,os.O_RDWR|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_nlink!=1:raise ControlError('Unsafe intervention history')
+        if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_nlink!=1:raise ControlError('Unsafe intervention history', 'symlink-refused')
         _flock(fd,fcntl.LOCK_EX)
         return _append_event(fd,runroot,context,status,details)
     finally:os.close(fd)

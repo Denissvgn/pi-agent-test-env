@@ -31,6 +31,11 @@ def failure_text(text, redactor):
     return re.sub(r'https?://[^\s]+', '<REDACTED>', text, flags=re.IGNORECASE)
 
 
+# The code of a saved-environment failure that carries a state but no reason of its own.
+ENVIRONMENT_STATE_CODES = {'needs-session': 'environment-needs-session', 'no-environment': 'environment-no-environment',
+                           'needs-confirmation': 'environment-needs-confirmation', 'broken': 'environment-broken',
+                           'invalid-input': 'environment-invalid-input'}
+
 SANDBOX_HINT = ('If this command runs inside an AI agent\'s command sandbox, the sandbox (not Docker) may be '
                 'denying access: re-run the SAME command with elevated/unsandboxed execution after the user '
                 'approves it. Never mount the Docker socket into a Pi child to work around this.')

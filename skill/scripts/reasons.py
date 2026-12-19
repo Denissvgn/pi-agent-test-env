@@ -50,6 +50,9 @@ class Reason(NamedTuple):
 _SANDBOX_HINT = ('If this command runs inside an AI agent\'s command sandbox, the sandbox (not Docker) may be '
                  'denying access: re-run the SAME command with elevated/unsandboxed execution after the user '
                  'approves it. Never mount the Docker socket into a Pi child to work around this.')
+_NETWORK_SANDBOX_HINT = ('If this command runs inside an AI agent\'s command sandbox, the sandbox (not the network) may '
+                         'be denying access: re-run the SAME command with elevated/unsandboxed execution after the '
+                         'user approves it. Never grant a Pi child extra network access to work around this.')
 
 TABLE = (
     Reason('admission-error', INFRASTRUCTURE,
@@ -122,8 +125,8 @@ TABLE = (
            ('Run the command named in the message in a terminal to see why it fails, fix the cause, '
             'then re-run; run `doctor` to check the prerequisites together.')),
     Reason('internal-error', INFRASTRUCTURE,
-           ('The runner reached a state its own checks consider impossible, or an error carried no '
-            'code.'),
+           ('The runner hit an unexpected error: an exception it does not map to a cause, or a state '
+            'its own checks rule out.'),
            ('Re-run once with `PI_LAB_DEBUG=1` to include a traceback, keep the evidence directory '
             'and report the failure; do not retry in a loop.')),
     Reason('runtime-modified', INFRASTRUCTURE,
@@ -153,7 +156,7 @@ TABLE = (
            ('Keep the lock file, the secret store and the evidence directory outside the project; '
             'pass a path outside it with --lock-file, --secrets-dir or --results-dir.')),
     Reason('symlink-refused', CONFIGURATION,
-           'A runner directory, record or control channel is a symbolic link.',
+           'A runner directory, record or control channel is a symbolic link or not a regular file of this user.',
            ('Replace the link with a real directory or file owned by this user, or pass another '
             'path, then re-run.')),
     Reason('image-missing', CONFIGURATION,
@@ -294,6 +297,10 @@ TABLE = (
            'No run exists in the results directory.',
            ('Pass --run with an existing run directory or --results-dir with the directory that '
             'holds runs.')),
+    Reason('session-unusable', INFRASTRUCTURE,
+           'The Pi session of a stage cannot be read or continued safely.',
+           ('Do not edit or move session files under the run directory; start a new attempt instead '
+            'of continuing this stage.')),
     Reason('control_lock_busy', INFRASTRUCTURE,
            'A control-plane lock stayed held for longer than the bounded wait.',
            ('Find the process that holds the lock (a stopped steer, extend-budget or patch '
@@ -301,7 +308,7 @@ TABLE = (
     Reason('endpoint-unreachable', ENDPOINT,
            'The model server could not be reached.',
            ('Check the model server is running and listens on the LAN interface, the firewall allows the '
-            'port, and the base_url host/port are right. ' + _SANDBOX_HINT.replace('Docker', 'the network'))),
+            'port, and the base_url host/port are right. ' + _NETWORK_SANDBOX_HINT)),
     Reason('endpoint-auth-failed', ENDPOINT,
            'The model server rejected the key.',
            ('The server rejected the key. Store the correct one: `python3 '
@@ -325,7 +332,7 @@ TABLE = (
     Reason('invalid-base-url', CONFIGURATION,
            ('The base URL is not an http(s) URL that ends in /v1 without credentials, query or '
             'fragment.'),
-           'Pass a base URL such as http://host:port/v1 without credentials, query or fragment.'),
+           'Pass a base URL of the form scheme, host, optional port and /v1, without credentials, query or fragment.'),
     Reason('context-too-small', CONFIGURATION,
            'The context window of the model is smaller than the endpoint requires.',
            ('Load the model with a larger context window or lower context_window and max_tokens in '
@@ -337,6 +344,10 @@ TABLE = (
             'Or export {name} in the parent shell, or pipe it: `<password-manager command> | '
             'python3 "$SKILL_DIR/scripts/pi_lab.py" secrets set {name} --stdin`. Never ask the user '
             'to paste a key into chat.')),
+    Reason('invalid-secret', CONFIGURATION,
+           'A secret name or value, or the way it is supplied, is not acceptable.',
+           ('Use a name like UNSLOTH_API_KEY, a single-line key without whitespace, and either a '
+            'terminal for hidden input or --stdin with piped input.')),
     Reason('secret-store-insecure', CONFIGURATION,
            'The secret store is not owner-only, is a symbolic link or lies inside the project.',
            ('Fix the secret file permissions (`chmod 600 <file>`, owned by you, not a symlink) or '

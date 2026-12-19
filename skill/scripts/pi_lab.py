@@ -54,7 +54,7 @@ from usage_contract import combine as combine_usage, summarize as summarize_usag
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'runtime'))
 import pi_contract
 import release_contracts
-from diagnostics import LabError, classify_docker_error, failure_text, first_line, remedy
+from diagnostics import ENVIRONMENT_STATE_CODES, LabError, classify_docker_error, failure_text, first_line, remedy
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'runtime'
@@ -500,7 +500,7 @@ def probe_image(args, image: str) -> dict:
         control = top / 'control'
         workspace.mkdir()
         control.mkdir()
-        environment = load_environment(Path(args.environment)) if getattr(args, 'environment', None) else validate_environment({})
+        environment = read_input(load_environment, 'invalid-environment-file', Path(args.environment)) if getattr(args, 'environment', None) else validate_environment({})
         save(control / 'environment.json', environment)
         (control / 'environment.json').chmod(0o644)
         control_channels(control, args.uid)
@@ -618,6 +618,14 @@ def expand_parameter(value: str) -> str:
             raise LabError(f'Export {name} or replace the template value before running', 'invalid-endpoint')
         return found
     return re.sub(r'\$\{([A-Z_][A-Z0-9_]*)\}', replace, value)
+
+
+def read_input(loader, code, *arguments, **options):
+    """Run a loader of an input file; an unreadable, undecodable or malformed file becomes a blocker with `code`."""
+    try:
+        return loader(*arguments, **options)
+    except (OSError, ValueError) as exc:
+        raise LabError(str(exc), code) from exc
 
 
 def load_endpoint(path: Path) -> dict:
@@ -1389,10 +1397,7 @@ def resolve_endpoint_path(args) -> Path:
                  'no-environment': 'Run the environment setup flow: `env discover`, user picks a model, `env save`.',
                  'needs-confirmation': 'Ask the user to confirm the saved environment, then run `env confirm --session ID`.',
                  'broken': 'Ask the user to fix the failing variable or set up a new environment (`env status` explains).'}
-        codes = {'needs-session': 'environment-needs-session', 'no-environment': 'environment-no-environment',
-                 'needs-confirmation': 'environment-needs-confirmation', 'broken': 'environment-broken',
-                 'invalid-input': 'environment-invalid-input'}
-        raise LabError(str(exc), codes.get(exc.state, 'environment-broken'), steps.get(exc.state, '')) from None
+        raise LabError(str(exc), ENVIRONMENT_STATE_CODES.get(exc.state, 'environment-broken'), steps.get(exc.state, '')) from None
 
 
 def _suite_admission(args, existing_identity):
@@ -1516,7 +1521,7 @@ def _execute_suite(args,attempt,smoke=False):
     summary['agent_profile']={'id':profile['id'],'kind':profile['kind'],'sha256':agent_profiles.identity(profile),'requested':profile,'loading':'unverified'}
     summary['infrastructure']['phase']='endpoint'
     indexed=getattr(args,'_indexed_session',None)
-    endpoint = copy.deepcopy(indexed.original) if indexed else load_endpoint(resolve_endpoint_path(args))
+    endpoint = copy.deepcopy(indexed.original) if indexed else read_input(load_endpoint, 'invalid-endpoint', resolve_endpoint_path(args))
     upstream_endpoint=copy.deepcopy(endpoint)
     preflight_arguments=['preflight'];preflight_timeout=150
     if indexed:
@@ -1546,7 +1551,7 @@ def _execute_suite(args,attempt,smoke=False):
     admitted_plan = None
     stage_credentials = {}
     if not smoke and project is not None and args.plan:
-        planpath, raw = getattr(args, '_loaded_plan', None) or load_plan(args.plan)
+        planpath, raw = getattr(args, '_loaded_plan', None) or read_input(load_plan, 'invalid-plan', args.plan)
         admitted_plan = validate_plan(raw, planpath.parent, profile,external_bindings=bool(indexed and getattr(args,'_indexed_bindings',None)))
         overrides = budget_overrides(args, admitted_plan)
         if overrides: summary['budget_overrides'] = overrides
@@ -1842,7 +1847,7 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
 
 def preflight_only(args):
     indexed=getattr(args,'_indexed_session',None)
-    c = indexed.endpoint() if indexed else load_endpoint(resolve_endpoint_path(args))
+    c = indexed.endpoint() if indexed else read_input(load_endpoint, 'invalid-endpoint', resolve_endpoint_path(args))
     key = endpoint_secret(c, args)
     host = require_host(args)
     network = egress.admit(sys.modules[__name__], args, c)
@@ -2125,11 +2130,11 @@ def _cmd_patch_session(args):
     runroot=find_run_dir(args)
     try:
         if getattr(args,'message',None) or getattr(args,'interrupt',False):
-            raise controls.ControlError('Prepared-stage patching has no live steering; omit --message/--interrupt')
+            raise controls.ControlError('Prepared-stage patching has no live steering; omit --message/--interrupt', 'unsafe-workspace-patch')
         desc,state=controls.resolve(runroot,getattr(args,'stage',None))
         lease=desc.get('admission_lock_file')
         if not lease or Path(lease)==Path(desc['workspace']) or Path(desc['workspace']) in Path(lease).parents:
-            raise controls.ControlError('No safe host writer lease recorded; patching unsupported')
+            raise controls.ControlError('No safe host writer lease recorded; patching unsupported', 'unsafe-workspace-patch')
         with admission_lock(lease,0), controls.lock(runroot):
             desc,state=controls.resolve(runroot,getattr(args,'stage',None))
             with controls.lock(runroot,desc['stage_id']):
@@ -2142,7 +2147,7 @@ def _cmd_patch_session(args):
                     if other['stage_id']==desc['stage_id'] or other['workspace']!=desc['workspace']: continue
                     lifecycle=controls.read(path.parent/'state.json')
                     if lifecycle['status']!='finalized' or not lifecycle.get('cleanup_confirmed'):
-                        raise controls.ControlError('Workspace writers are active or cleanup is unconfirmed')
+                        raise controls.ControlError('Workspace writers are active or cleanup is unconfirmed', 'unsafe-workspace-patch')
                 source=checked_path(Path(args.file))
                 fd=os.open(source,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
                 with os.fdopen(fd,'rb') as f:
@@ -2791,7 +2796,7 @@ def main(argv=None):
     if args.op=='validate-agent-profile':
         profile=agent_profiles.load(args.agent_profile);print(json.dumps({'valid':True,'profile_id':profile['id'],'sha256':agent_profiles.identity(profile)}));return 0
     if args.op == 'validate-plan':
-        path, raw = load_plan(args.plan, max_chars=None)
+        path, raw = read_input(load_plan, 'invalid-plan', args.plan, max_chars=None)
         import application_contracts
         if raw.get('document_type') in ('application_plan_source','application_execution_plan'):
             if args.agent_profile or args.external_inference_bindings:raise LabError('Application inputs bind profiles and inference explicitly', 'invalid-arguments')
@@ -2822,10 +2827,10 @@ def main(argv=None):
             return indexed_broker.doctor(args,sys.modules[__name__])
         return cmd_doctor(args)
     if args.op == 'env':
-        return lab_env.run(args, lambda path: load_endpoint(checked_path(path)))
+        return lab_env.run(args, lambda path: read_input(load_endpoint, 'invalid-endpoint', checked_path(path)))
     if args.op in ('run','smoke'):
         if args.op=='run' and args.plan:
-            args._loaded_plan = load_plan(args.plan)
+            args._loaded_plan = read_input(load_plan, 'invalid-plan', args.plan)
             _, raw = args._loaded_plan
             if raw.get('schema')==2:args._indexed_plan_selection=not bool(getattr(args,'inference_env',None))
         return run_suite(args,smoke=args.op=='smoke')
@@ -2944,8 +2949,10 @@ def emit_failure(exc, *, phase=None, held_by=''):
             label = f'BLOCKED [{code}]{location}'
             exit_code = EXIT_NEEDS_SECRET if code == 'missing-secret' else 2
         else:
-            label = f'INTERNAL [{code}]'
+            # An unexpected exception keeps its class name on the terminal; the saved record keeps a code.
+            label = f'INTERNAL [{type(exc).__name__}]'
             exit_code = 70
+            guidance = ''
         print(' '.join(sanitize(f'{label}: {message}').splitlines()), file=sys.stderr)
         if guidance:
             print('Remedy: ' + ' '.join(sanitize(guidance).splitlines()), file=sys.stderr)
