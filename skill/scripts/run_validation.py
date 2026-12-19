@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from diagnostics import LabError
+import release_contracts
 
 
 @dataclass
@@ -65,6 +66,7 @@ def _compiled(lab, args, project) -> Admitted:
 
 def _plan(lab, args, project) -> Admitted:
     import agent_profiles
+    import browser_security
     import egress
     import indexed_execution
     import outcomes
@@ -82,11 +84,16 @@ def _plan(lab, args, project) -> Admitted:
         indexed_execution.check_plan_selection(args, plan, None)
     overrides = lab.budget_overrides(args, plan) or overrides
     plan = agent_profiles.apply(plan, profile)
+    lab.require_run_user(args)
+    if args.platform is not None:
+        lab.require_supported_platform(args.platform)
+    browser_security.requested(args)
     endpoint = None
     if args.endpoint:
         endpoint = lab.read_input(lab.load_endpoint, 'invalid-endpoint', lab.checked_path(Path(args.endpoint)))
         if args.network == egress.MODE:
             egress.admit(lab, args, endpoint, plan)
+    _some_release(lab, args, profile, endpoint)
     if getattr(args, 'environment', None):
         lab.read_input(lab.load_environment, 'invalid-environment-file', Path(args.environment))
     if not project.is_dir():
@@ -104,3 +111,21 @@ def _plan(lab, args, project) -> Admitted:
     lab.require_stage_networking(plan, args)
     return Admitted(project=project, plan_path=path, plan=plan, profile=profile, endpoint=endpoint,
                     policy=policy, overrides=overrides)
+
+
+def _some_release(lab, args, profile, endpoint) -> None:
+    """Refuse the event contract, endpoint settings or agent profile that no reviewed Pi release accepts.
+
+    A run learns the release from the image and applies the same three checks to it. The image is not read
+    here, so only a refusal that every reviewed release shares can be decided; the newest release speaks."""
+    refusal = None
+    for release in release_contracts.RELEASES:
+        try:
+            lab.require_event_contract(args.event_contract, release)
+            if endpoint is not None:
+                lab.model_receipt(endpoint, release)
+            lab.require_profile_admitted(profile, release)
+            return
+        except LabError as exc:
+            refusal = exc
+    raise refusal

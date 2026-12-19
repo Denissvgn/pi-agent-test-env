@@ -25,12 +25,14 @@ PLACEHOLDERS = {
     'probe-dry-run-random': ('probe-<random>', 'a scratch directory of the image probe, made when the probe starts'),
 }
 RUN, ATTEMPT, STAGE, SEGMENT, CONTAINER, IMAGE, PLATFORM, PROBE = PLACEHOLDERS
-NATIVE_BUDGET_FIELDS = frozenset({'max_tool_calls', 'reporting_reserve_calls', 'reporting_reserve_seconds'})
 NOT_CHECKED = [
     'The Docker daemon, its version, its resources and the platform it runs.',
-    'The image: that it exists, its platform and the Pi release it carries.',
+    'The image: that it exists, its platform and the Pi release it carries. The event contract, the endpoint '
+    'settings and the agent profile are refused here only when no reviewed Pi release accepts them.',
     'The saved model environment, when --endpoint is not given, and its confirmation for the session.',
     'The model endpoint and the key: no key is read and no request is sent.',
+    'The values of application credentials: only their names are shown.',
+    'That a named Docker network passed to --network exists.',
     'The project copy: its size, unreadable entries and the files the copy leaves out.',
     'The host lease and the launch registry.',
 ]
@@ -51,7 +53,7 @@ def unsupported(args, admitted) -> list[str]:
         reasons.append('indexed inference takes its endpoints and keys from the catalog and runs its own gateway network')
     if args.network == egress.MODE:
         reasons.append('--network endpoint-only creates its network and relay, and rewrites the stage arguments, when the run starts')
-    if any(NATIVE_BUDGET_FIELDS & set(task) for task in (admitted.plan or {}).get('agents', [])):
+    if any(egress.NATIVE_BUDGET_FIELDS & set(task) for task in (admitted.plan or {}).get('agents', [])):
         reasons.append('native tool budgets start a helper that owns the network of the stage')
     if getattr(args, 'browser_sandbox_policy', 'docker-default') != 'docker-default':
         reasons.append('the selected browser sandbox policy copies its seccomp profile into the run directory')

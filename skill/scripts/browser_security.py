@@ -46,9 +46,14 @@ def verify(path):
     return path
 
 
+def requested(args):
+    """The browser policy that the options select, or the refusal of a combination that no host can admit."""
+    return selection(getattr(args, 'profile', 'core'), getattr(args, 'browser_sandbox_policy', 'docker-default'),
+                     getattr(args, 'platform', None), getattr(args, 'allow_browser_no_sandbox', False))
+
+
 def for_args(args):
-    selected = selection(getattr(args, 'profile', 'core'), getattr(args, 'browser_sandbox_policy', 'docker-default'),
-                         getattr(args, 'platform', None), getattr(args, 'allow_browser_no_sandbox', False))
+    selected = requested(args)
     if selected['policy'] == 'chromium-userns' and getattr(args, 'native_platform', None) != 'linux/arm64':
         raise BrowserPolicySelectionError('chromium-userns requires a verified native ARM64 Docker daemon; emulation is unsupported')
     return selected

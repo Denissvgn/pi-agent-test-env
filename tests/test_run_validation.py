@@ -205,6 +205,10 @@ class MissingOptionTests(Fixture):
 class RefusalTests(Fixture):
     """Each refusal exits 2 with its own reason, in both formats, before any host call."""
 
+    def changed_profile(self):
+        shutil.copytree(ROOT / 'assets/profiles/fixture-lookup', self.root / 'changed')
+        (self.root / 'changed' / 'fixtures.json').write_text('{"changed": "after the profile was reviewed"}')
+
     def cases(self):
         (self.root / 'broken-endpoint.json').write_text(json.dumps({'base_url': 'http://example.invalid/v1'}))
         (self.root / 'broken-environment.json').write_text('{')
@@ -260,6 +264,17 @@ class RefusalTests(Fixture):
             ('in-place project with a link', self.options('--in-place', project=False) + ['--project', str(self.root / 'linked-project')],
              'in-place-linked-entry', None),
             ('endpoint file with an indexed environment', self.options('--inference-env', 'local'), 'selection-conflict', None),
+            ('root user id', self.options('--uid', 0), 'root-user-refused', None),
+            ('negative user id', self.options('--uid', -1), 'root-user-refused', None),
+            ('negative group id', self.options('--gid', -1), 'root-user-refused', None),
+            ('process-exit event contract', self.options('--event-contract', 'process-exit'), 'unsupported-event-contract', None),
+            ('chromium-userns with the core profile', self.options('--browser-sandbox-policy', 'chromium-userns'),
+             'browser-policy-invalid', None),
+            ('chromium-userns without sandboxing', self.options('--profile', 'browser', '--allow-browser-no-sandbox',
+                                                                '--browser-sandbox-policy', 'chromium-userns'),
+             'browser-policy-invalid', None),
+            ('agent profile whose asset changed', self.options('--agent-profile', self.root / 'changed' / 'profile.json'),
+             'invalid-agent-profile', lambda: self.changed_profile()),
             ('host network without its permission', self.options('--network', 'host'), 'network-mode-refused', None),
             ('endpoint-only network with a loopback endpoint', self.options('--network', 'endpoint-only'), 'egress-route-unsupported',
              lambda: self.endpoint.write_text(json.dumps({**ENDPOINT, 'base_url': 'http://127.0.0.1:8000/v1'}))),
@@ -278,6 +293,65 @@ class RefusalTests(Fixture):
         self.assertFalse(self.results.exists())
         self.assertFalse(self.lease.exists())
         self.assertEqual(list(self.home.iterdir()), [])
+
+
+class OptionOnlyRefusalTests(Fixture):
+    """What the host check decides from the options alone is decided before the host is asked."""
+
+    def test_the_dry_run_refuses_what_a_run_refuses_from_its_options(self):
+        for extra, reason in ((('--uid', 0), 'root-user-refused'), (('--gid', -1), 'root-user-refused'),
+                              (('--event-contract', 'process-exit'), 'unsupported-event-contract'),
+                              (('--browser-sandbox-policy', 'chromium-userns'), 'browser-policy-invalid')):
+            for fmt in ('text', 'json'):
+                with self.subTest(extra=extra, format=fmt):
+                    self.refused(self.options('--dry-run', *extra), reason, fmt)
+
+    def test_a_platform_that_the_parser_lets_through_is_refused_before_the_host(self):
+        # The parser limits --platform to two values; the check also covers a caller that sets another.
+        args = lab.parser().parse_args(self.options())
+        args.platform = 'linux/s390x'
+        before = self.watched()
+        with self.untouchable():
+            with self.assertRaises(lab.LabError) as caught:
+                lab.validate_run_args(args)
+        self.assertEqual(caught.exception.reason, 'platform-unsupported')
+        self.assertEqual(self.watched(), before)
+        for platform in ('linux/arm64', 'linux/amd64', None):
+            args.platform = platform
+            with self.untouchable():
+                self.assertIsNotNone(lab.validate_run_args(args).plan)
+
+    def test_the_parser_still_rejects_an_unknown_platform_in_both_formats(self):
+        for fmt in ('text', 'json'):
+            with self.subTest(format=fmt):
+                before = self.watched()
+                with self.untouchable() as (out, err), self.assertRaises(SystemExit):
+                    lab.parser().parse_args(self.options('--platform', 'linux/s390x'))
+                self.assertEqual(self.watched(), before)
+
+    def test_the_options_that_the_host_check_accepts_are_admitted(self):
+        for extra in (('--uid', 1), ('--gid', 0), ('--platform', 'linux/arm64'), ('--platform', 'linux/amd64'),
+                      ('--event-contract', 'settled'), ('--profile', 'browser', '--browser-sandbox-policy', 'chromium-userns',
+                                                        '--platform', 'linux/arm64')):
+            with self.subTest(extra=extra):
+                args = lab.parser().parse_args(self.options(*extra))
+                with self.untouchable():
+                    self.assertIsNotNone(lab.validate_run_args(args).plan)
+
+    def test_the_host_check_uses_the_same_functions(self):
+        args = lab.parser().parse_args(self.options('--uid', 0, '--platform', 'linux/arm64'))
+        with mock.patch.object(lab, 'docker_info', return_value={'OSType': 'linux', 'Architecture': 'aarch64'}), \
+                mock.patch.object(lab, 'command', return_value=mock.Mock(stdout='[{"Endpoints": {}}]\n')):
+            with self.assertRaises(lab.LabError) as caught:
+                lab.require_host(args)
+        self.assertEqual(caught.exception.reason, 'root-user-refused')
+        args = lab.parser().parse_args(self.options())
+        args.platform = 'linux/s390x'
+        with mock.patch.object(lab, 'docker_info', return_value={'OSType': 'linux', 'Architecture': 'aarch64'}), \
+                mock.patch.object(lab, 'command', return_value=mock.Mock(stdout='[{"Endpoints": {}}]\n')):
+            with self.assertRaises(lab.LabError) as caught:
+                lab.require_host(args)
+        self.assertEqual(caught.exception.reason, 'platform-unsupported')
 
 
 class SubprocessTests(Fixture):
@@ -353,10 +427,17 @@ class LegalRunTests(Fixture):
                       ('--platform', 'linux/arm64'), ('--platform', 'linux/amd64'), ('--profile', 'browser'),
                       ('--image', 'registry.invalid/pi:test'), ('--score-after-cancel',), ('--allow-setup-network',),
                       ('--agent-profile', ROOT / 'assets/profiles/builtin.json'),
-                      ('--event-contract', 'process-exit'), ('--lock-wait-seconds', 5), ('--prompt-secret',),
+                      ('--event-contract', 'settled'), ('--lock-wait-seconds', 5), ('--prompt-secret',),
+                      ('--uid', 1), ('--gid', 0), ('--uid', 1000, '--gid', 1000),
                       ('--secrets-dir', self.secrets), ('--in-place',)):
             with self.subTest(extra):
                 self.assertIsNotNone(self.admitted(*extra).plan)
+
+    def test_the_fixture_profile_of_each_reviewed_release_is_admitted(self):
+        shutil.copytree(ROOT / 'assets/profiles/fixture-lookup', self.root / 'profile')
+        for name in ('profile.json', 'profile.pi-1.2.0.json', 'profile.pi-1.5.2.json'):
+            with self.subTest(name):
+                self.assertEqual(self.admitted('--agent-profile', self.root / 'profile' / name).profile['kind'], 'fixture-lookup')
 
     def test_a_plan_that_allows_what_it_asks_for(self):
         self.plan.write_text(json.dumps({**PLAN, 'setup': [{'name': 'deps', 'argv': ['true'], 'network': 'inherit'}],

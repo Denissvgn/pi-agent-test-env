@@ -172,6 +172,18 @@ def docker_info() -> dict:
     return info
 
 
+def require_run_user(args) -> None:
+    """Containers never run as root: a user or group id that the options give is refused from the options alone."""
+    if args.uid <= 0 or args.gid < 0:
+        raise LabError('Use a non-root host user (or explicitly choose a nonzero --uid and prepare ownership).', 'root-user-refused')
+
+
+def require_supported_platform(platform: str) -> None:
+    """The container platforms of this skill; a platform that the options name is decided without the daemon."""
+    if platform not in ('linux/arm64', 'linux/amd64'):
+        raise LabError(f'This skill supports linux/arm64 and linux/amd64, found {platform}', 'platform-unsupported')
+
+
 def require_host(args) -> dict:
     info = docker_info()
     if info.get('OSType') != 'linux':
@@ -182,16 +194,14 @@ def require_host(args) -> dict:
     if endpoint.startswith(('ssh://', 'tcp://', 'http://', 'https://')):
         raise LabError('Remote Docker daemon not supported by this runner: bind sources must exist on the daemon host.',
                        'docker-remote', remedy('docker-remote'))
-    if args.uid <= 0 or args.gid < 0:
-        raise LabError('Use a non-root host user (or explicitly choose a nonzero --uid and prepare ownership).', 'root-user-refused')
+    require_run_user(args)
     host_machine = norm_arch(platform.machine())
     daemon_arch = norm_arch(info.get('Architecture', ''))
     if getattr(args, 'browser_sandbox_policy', 'docker-default') == 'chromium-userns' and daemon_arch != 'arm64':
         raise LabError('chromium-userns requires observed ARM64 daemon architecture; host inference or emulation is insufficient', 'browser-policy-invalid')
     if args.platform is None:
         args.platform = 'linux/' + (daemon_arch or host_machine)
-    if args.platform not in ('linux/arm64', 'linux/amd64'):
-        raise LabError(f'This skill supports linux/arm64 and linux/amd64, found {args.platform}', 'platform-unsupported')
+    require_supported_platform(args.platform)
     args.native_platform = 'linux/' + (daemon_arch or host_machine)
     registry=ownership_registry.CURRENT.get()
     if registry is not None:registry.bind_daemon(info.get('ID'))
@@ -1809,6 +1819,27 @@ def _suite_admission(args, existing_identity):
     return existing_admission_lock(args.lock_file,existing_identity,args.lock_wait_seconds)
 
 
+def require_event_contract(event_contract: str, release: str) -> None:
+    """A reviewed Pi release completes on agent_settled; process-exit is historical inspection only."""
+    if event_contract != release_contracts.contract(release)['completion']:
+        raise LabError('Reviewed Pi releases require agent_settled; process-exit is historical inspection only',
+                       'unsupported-event-contract')
+
+
+def model_receipt(endpoint: dict, release: str) -> dict:
+    """The reasoning receipt of an endpoint for a Pi release, or the refusal of its settings."""
+    try:_,_,_,reasoning_receipt=pi_contract.model_configuration(endpoint,release)
+    except ValueError as exc:
+        raise LabError(str(exc),'unsupported-pi-settings','Review PI-COMPATIBILITY.md; omit numeric reasoning budgets for this profile or qualify the explicitly selected release.') from exc
+    return reasoning_receipt
+
+
+def require_profile_admitted(profile: dict, release: str) -> None:
+    """The agent profile must match the contract of the Pi release."""
+    try: agent_profiles.admit(profile, release)
+    except ValueError as exc: raise LabError(str(exc), 'unsupported-agent-profile') from exc
+
+
 @secret_store.diagnostic_scope()
 def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity=None):
     """Run under ordinary admission or an explicitly bound existing native lease.
@@ -1981,14 +2012,9 @@ def _execute_suite(args,attempt,smoke=False):
     args.release_contract = admit_image(image)
     args.observed_pi_version = args.release_contract['release']
     summary['release_contract'] = args.release_contract
-    if args.event_contract != release_contracts.contract(args.observed_pi_version)['completion']:
-        raise LabError('Reviewed Pi releases require agent_settled; process-exit is historical inspection only',
-                       'unsupported-event-contract')
-    try:_,_,_,reasoning_receipt=pi_contract.model_configuration(endpoint,args.observed_pi_version)
-    except ValueError as exc:
-        raise LabError(str(exc),'unsupported-pi-settings','Review PI-COMPATIBILITY.md; omit numeric reasoning budgets for this profile or qualify the explicitly selected release.') from exc
-    try: agent_profiles.admit(profile, args.observed_pi_version)
-    except ValueError as exc: raise LabError(str(exc), 'unsupported-agent-profile') from exc
+    require_event_contract(args.event_contract, args.observed_pi_version)
+    reasoning_receipt=model_receipt(endpoint,args.observed_pi_version)
+    require_profile_admitted(profile, args.observed_pi_version)
     if indexed:
         for binding in indexed.bindings.values():pi_contract.model_configuration(binding['configuration']['endpoint'],args.observed_pi_version)
     summary['reasoning']=reasoning_receipt
