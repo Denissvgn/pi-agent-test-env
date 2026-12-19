@@ -136,6 +136,58 @@ class ProtectedLinkTests(unittest.TestCase):
         self.assertEqual({row['path'] for row in found}, {'hop', 'solo.txt', 'real/data.txt'})
 
 
+class LinkTargetLimitTests(unittest.TestCase):
+    def many(self, top, count):
+        write(top / 'files' / 'target.txt')
+        for number in range(count):
+            write(top / 'files' / f'f{number}.txt')
+            (top / 'tests').mkdir(exist_ok=True)
+            os.symlink(f'../files/f{number}.txt', top / 'tests' / f'l{number}')
+
+    def test_up_to_the_limit_it_runs_and_one_above_it_stops_with_a_reason(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(lab, 'MAX_PROTECTED_LINK_TARGETS', 3):
+            top = Path(td)
+            self.many(top, 3)
+            self.assertEqual(len(lab.protected_link_targets(top, ['tests'])), 3)
+            os.symlink('../files/target.txt', top / 'tests' / 'l3')
+            with self.assertRaises(lab.LabError) as stopped:
+                lab.protected_link_targets(top, ['tests'])
+        self.assertEqual(stopped.exception.reason, 'too-many-links')
+        self.assertEqual(reasons.attribution('too-many-links'), 'configuration')
+        self.assertIn('protect fewer paths', str(stopped.exception))
+
+    def test_a_directory_full_of_links_is_not_read_far_past_the_limit(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(lab, 'MAX_PROTECTED_LINK_TARGETS', 3):
+            top = Path(td)
+            self.many(top, 200)
+            real, reads = os.readlink, []
+
+            def counting(path, *a, **k):
+                reads.append(path)
+                return real(path, *a, **k)
+            with mock.patch.object(lab.os, 'readlink', side_effect=counting), self.assertRaises(lab.LabError):
+                lab.protected_link_targets(top, ['tests'])
+        self.assertLessEqual(len(reads), 4)
+
+    def test_a_run_with_more_targets_than_the_limit_starts_no_agent(self):
+        with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+            from test_results import fixture, mocked_suite
+            top = Path(td)
+            args = fixture(top)
+            self.many(top / 'project', 4)
+            lab.save(Path(args.plan), plan_of('tests'))
+            args.include, args.exclude = [], []
+            stack.enter_context(mock.patch.object(lab, 'MAX_PROTECTED_LINK_TARGETS', 3))
+            mocked_suite(stack)
+            stack.enter_context(mock.patch.object(lab, 'run_stage', side_effect=AssertionError('a stage started')))
+            stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            code = lab.run_suite(args)
+            record = lab.controls.read((top / 'results' / 'latest').resolve() / 'summary.json')
+        self.assertEqual(code, 2)
+        self.assertEqual(record['infrastructure']['reason'], 'too-many-links')
+        self.assertEqual(record['agents'], [])
+
+
 class IncludeBelowRestoredDirectoryTests(unittest.TestCase):
     def copy(self, include):
         with tempfile.TemporaryDirectory() as td:

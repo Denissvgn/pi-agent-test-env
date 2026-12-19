@@ -1428,6 +1428,11 @@ def change_line(record: dict) -> str:
     return line
 
 
+# The most link targets a run adds to its protected set. Above it the run stops before any agent starts:
+# a protected path that cannot be fully guarded is never left half guarded.
+MAX_PROTECTED_LINK_TARGETS = 10000
+
+
 def protected_link_targets(workspace: Path, declared: list[str]) -> list[dict]:
     """The paths that a link under the declared protected paths leads to, inside the copy.
 
@@ -1437,7 +1442,8 @@ def protected_link_targets(workspace: Path, declared: list[str]) -> list[dict]:
     was used. Every link is read at this moment only: a link is never followed after an agent has run.
     A link the container cannot resolve inside the workspace (absolute, or above it) names nothing the
     agent can write, so it adds nothing. Each target is protected as a path in its own right, so a link
-    to a link is followed hop by hop and a target that holds links is walked too."""
+    to a link is followed hop by hop and a target that holds links is walked too. More than
+    MAX_PROTECTED_LINK_TARGETS targets stop the run: a partial set would leave the rest unguarded."""
     root = Path(os.path.abspath(workspace))
     seen = {os.path.normpath(name) for name in declared}
     queue = list(seen)
@@ -1449,11 +1455,14 @@ def protected_link_targets(workspace: Path, declared: list[str]) -> list[dict]:
         target = os.path.normpath(os.path.join(os.path.dirname(link), text, *rest))
         if target in ('.', '..') or target.startswith('../') or target in seen:
             return
+        if len(added) >= MAX_PROTECTED_LINK_TARGETS:
+            raise LabError(f'The protected paths hold links to more than {MAX_PROTECTED_LINK_TARGETS} other paths; '
+                           'protect fewer paths or remove the links', 'too-many-links')
         seen.add(target)
         queue.append(target)
         added.append({'path': Path(target).as_posix(), 'link': link})
 
-    while queue and len(added) < 10000:
+    while queue:
         name = queue.pop(0)
         parts = Path(name).parts
         current = root

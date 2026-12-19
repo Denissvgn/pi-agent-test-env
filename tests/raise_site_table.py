@@ -51,6 +51,7 @@ SITES = {
     ('pi_lab.py', '_extend_budget', "'No effective budget increase requested'"): (('budget-update-refused',), ('configuration',)),
     ('pi_lab.py', '_extend_budget', "'Stale budget revision'"): (('budget-update-refused',), ('configuration',)),
     ('pi_lab.py', 'add', "f'Project copy exceeds {limit_mb} MiB; add --exclude or stage a smalle"): (('project-too-large',), ('configuration',)),
+    ('pi_lab.py', 'add', "f'The protected paths hold links to more than {MAX_PROTECTED_LINK_TARG"): (('too-many-links',), ('configuration',)),
     ('pi_lab.py', 'admit_image', 'str(exc)'): (('image-incompatible', 'unsupported-pi-release'), ('configuration', 'configuration')),
     ('pi_lab.py', 'browser_check', "'browser-check requires the Docker daemon native platform; emulation c"): (('browser-policy-invalid',), ('configuration',)),
     ('pi_lab.py', 'browser_check', "'browser-check requires the browser profile'"): (('browser-policy-invalid',), ('configuration',)),

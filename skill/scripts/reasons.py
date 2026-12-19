@@ -236,6 +236,10 @@ TABLE = (
            'A file or directory of the project cannot be read, so the project cannot be copied.',
            ('Fix the permissions of the path named in the message, or add an --exclude pattern for it, '
             'then re-run.')),
+    Reason('too-many-links', CONFIGURATION,
+           'The protected paths hold links to more targets than the runner can guard.',
+           ('Protect fewer paths, or remove or replace the links below the protected paths, then '
+            're-run; a run is never started with only part of the protected set guarded.')),
     Reason('project-too-large', CONFIGURATION,
            'The project copy exceeds the size limit.',
            ('Add --exclude patterns for generated or vendored files, stage a smaller checkout, or '
