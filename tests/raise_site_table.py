@@ -276,6 +276,8 @@ SITES = {
     ('pi_lab.py', 'run_stage', "'Compiled application stage binding unavailable'"): (('internal-error',), ('infrastructure',)),
     ('pi_lab.py', 'run_stage', "'Parent run/control sources must remain outside the workspace'"): (('path-inside-project',), ('configuration',)),
     ('pi_lab.py', 'run_suite', "'The host admission lock must remain outside the project'"): (('path-inside-project',), ('configuration',)),
+    ('pi_lab.py', 'run_suite', 'str(exc) <- outcomes.Attempt'): (('evidence_destination_unavailable',), ('infrastructure',)),
+    ('pi_lab.py', 'run_suite', 'str(exc) <- attempt.finalize'): (('evidence_finalization_failed',), ('infrastructure',)),
     ('pi_lab.py', 'safe_relative', "'Expected a project-relative string path'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'safe_relative', "f'Expected a project-relative path outside .pi-lab: {value!r}'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'save', "f'Refusing symlinked parent record: {path}'"): (('symlink-refused',), ('configuration',)),

@@ -39,6 +39,10 @@ CAUSES={'ProfileError':'unsupported-agent-profile','ScorerError':'invalid-plan',
 CLASS_NAME=re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
 
 
+# The output state of the running command, shared with pi_lab (which reads and updates this object).
+OUTPUT = {'format': 'text', 'op': None, 'document': False}
+
+
 def reason_of(exc):
     """The reason code of any exception: always a code from reasons.py, never a class name.
 
@@ -553,8 +557,10 @@ class Attempt:
         try:controls.atomic(self.root/'summary.json',self.sealed)
         except (OSError,ValueError,controls.ControlError):
             import sys
-            print(json.dumps({'schema':2,'attempt_id':self.record['attempt_id'],
-                              'reason':'progress_view_unavailable','result_persisted':True}),file=sys.stderr)
+            # In json format stderr holds one failure object at most; this text line is for a person.
+            if OUTPUT['format'] != 'json':
+                print(json.dumps({'schema':2,'attempt_id':self.record['attempt_id'],
+                                  'reason':'progress_view_unavailable','result_persisted':True}),file=sys.stderr)
         return copy.deepcopy(self.sealed)
 
 

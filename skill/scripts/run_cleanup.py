@@ -449,9 +449,8 @@ def labelled_resources(runroot):
     return {'state': 'counted', 'run_id': run_id, 'containers': containers, 'networks': networks}
 
 
-def status_line(runroot):
-    """One status line: how many labelled containers and networks of this run still exist."""
-    value = labelled_resources(runroot)
+def labelled_line(value):
+    """The status line of labelled_resources(): built from the value, so one read serves the text and the JSON."""
     if value['state'] == 'unknown':
         return f"Labelled Docker Resources: unknown ({value['detail']})"
     return (f"Labelled Docker Resources: {value['containers']} container(s), {value['networks']} network(s) "

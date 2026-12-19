@@ -450,6 +450,9 @@ failed/unscorable cells, remaining findings and artifact links.
 Run exit/status: clean autonomous PASS=0; FAIL/ASSISTED/RECOVERED=1;
 BLOCKED/INTERRUPTED=2. A missing key exits 3 from doctor, secrets, preflight, run and
 smoke; run/smoke still seal BLOCKED with exit_code 2 in their record.
+`status --watch` waits for the run to be sealed, so a run whose supervisor died is
+watched until Ctrl-C (exit 130); with `--format json` it prints one compact object
+per poll, and it exits with the sealed exit code (2 for a missing key).
 Invocation validity, task correctness, assistance and infrastructure are separate.
 Compiled application completion is an additional independent gate; report
 incompleteness remains a failure even with valid invocation and a passing task

@@ -47,6 +47,8 @@ and remedy of this table. The stdout of `run`, `smoke`, `preflight`, `doctor` an
 `ensure-image` is always one JSON document, also when the command is blocked, and
 its `document_type` names it (`run_result`, `preflight_report`, `doctor_report`,
 `image_receipt`). `status --watch` ends with the exit code of the sealed run.
+A command line that argparse rejects under `--format json` is the same failure
+object, with reason `invalid-arguments` and exit code 2, and no usage text.
 
 <!-- BEGIN GENERATED: reason-codes -->
 | Code | Attribution | Meaning | Remedy |

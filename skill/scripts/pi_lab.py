@@ -82,7 +82,7 @@ EXIT_NEEDS_SECRET = 3
 # The output of the running command. main() sets it from --format and the command name; cli() resets it.
 # In json format a failure is one object on stderr, a document is one object on stdout, and human notes
 # are not printed on stderr at all, so a failing command's stderr parses as a single JSON document.
-OUTPUT = {'format': 'text', 'op': None, 'document': False}
+OUTPUT = outcomes.OUTPUT
 # The commands whose stdout is always one JSON document, with the document type each prints.
 DOCUMENT_TYPES = {'ensure-image': 'image_receipt', 'doctor': 'doctor_report', 'preflight': 'preflight_report',
                   'run': 'run_result', 'smoke': 'run_result'}
@@ -1791,8 +1791,9 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
         existing_lease_identity=dict(existing_lease_identity)
     initial=copy.deepcopy(initial_record) if initial_record is not None else outcomes.initial()
     try:attempt=outcomes.Attempt(args,initial)
-    except (OSError,ValueError,controls.ControlError):
+    except (OSError,ValueError,controls.ControlError) as exc:
         report=outcomes.fallback(initial,'evidence_destination','evidence_destination_unavailable')
+        emit_failure(LabError(str(exc),'evidence_destination_unavailable'),phase='evidence_destination')
         emit_document(report,indent=None)
         return 2
     internal_error = False
@@ -1860,8 +1861,9 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
         internal_error = code == 70
         process_code = EXIT_NEEDS_SECRET if code == EXIT_NEEDS_SECRET else None
     try:report=attempt.finalize()
-    except (OSError,ValueError,controls.ControlError):
+    except (OSError,ValueError,controls.ControlError) as exc:
         report=outcomes.fallback(attempt.record,'finalization','evidence_finalization_failed')
+        emit_failure(LabError(str(exc),'evidence_finalization_failed'),phase='finalization')
         emit_document(report,indent=None)
         return 2
     emit_document(report,ensure_ascii=False)
@@ -2356,6 +2358,7 @@ def status_view(args) -> tuple[dict, list[str]]:
         except ValueError:
             heartbeat = {}
 
+    labelled = __import__('run_cleanup').labelled_resources(runroot)
     verdict = summary.get('verdict') if isinstance(summary.get('verdict'), dict) and isinstance(summary['verdict'].get('outcome'), str) else None
     host_info = summary.get('host', {})
     view = {'schema': 1, 'run_id': summary.get('run_id'), 'run_dir': str(runroot),
@@ -2368,8 +2371,8 @@ def status_view(args) -> tuple[dict, list[str]]:
             'image': summary.get('image', {}).get('reference', 'unknown'),
             'active_stage': {'label': stage_label, 'status': active.get('status', 'running'),
                              'exit_code': active.get('exit_code', '-')},
-            'labelled_resources': __import__('run_cleanup').labelled_resources(runroot),
-            'parent_budget': None, 'native_tool_budget': None, 'budget_commands': [],
+            'labelled_resources': labelled,
+            'parent_budget': None, 'native_tool_budget': None, 'native_tool_budget_error': None, 'budget_commands': [],
             'telemetry': None, 'stderr_tail': []}
     out = []
     out.append("=== PI RUN STATUS ===")
@@ -2382,7 +2385,7 @@ def status_view(args) -> tuple[dict, list[str]]:
     out.append(f"Host Architecture: {host_info.get('native_platform', 'unknown')} (Selected: {host_info.get('selected_platform', 'unknown')})")
     out.append(f"Image: {summary.get('image', {}).get('reference', 'unknown')}")
     out.append(f"Active Stage: {stage_label} (Status: {active.get('status', 'running')}, Exit: {active.get('exit_code', '-')})")
-    out.append(__import__('run_cleanup').status_line(runroot))
+    out.append(__import__('run_cleanup').labelled_line(labelled))
     if desc and (controls.budget_path(runroot,desc)).exists():
         budget=controls.read(controls.budget_path(runroot,desc))
         out.append(f"Parent Budget: revision {budget['revision']} ({budget['phase']}), effective {budget['effective_limits']}")
@@ -2401,7 +2404,9 @@ def status_view(args) -> tuple[dict, list[str]]:
                                               'remaining': native['remaining_admissible_calls'],
                                               'blocked': counts['blocked'], 'accounting': native['accounting'],
                                               'per_tool_charged': {name: values['charged'] for name, values in native['per_tool'].items()}}
-            except (KeyError,ValueError,OSError):out.append('Native Tool Budget: accounting unavailable')
+            except (KeyError,ValueError,OSError):
+                out.append('Native Tool Budget: accounting unavailable')
+                view['native_tool_budget_error'] = 'accounting unavailable'
         for path in sorted((controls.budget_path(runroot,desc).parent/'budget-updates').glob('*.json'))[-3:]:
             update=controls.read(path)
             out.append(f"Budget command {update['id']}: {update['status']} (host authoritative; worker observation untrusted)")
@@ -2426,7 +2431,11 @@ def status_view(args) -> tuple[dict, list[str]]:
         out.append(f"Container Architecture: {heartbeat.get('container_arch', 'unknown')}")
         warnings = budget_warnings(heartbeat)
         out.extend(warnings)
+        # Observed, from the child's own clock: never negative, and null when the stamp is missing or ahead of ours.
+        stamp = heartbeat.get('timestamp')
+        age = time.time() - stamp if type(stamp) in (int, float) and math.isfinite(stamp) else None
         view['telemetry'] = {'status': heartbeat.get('status', 'unknown'), 'turns': turn, 'max_turns': max_turns,
+                             'heartbeat_age_seconds': round(age, 3) if age is not None and age >= 0 else None,
                              'tokens': tokens, 'max_total_tokens': max_tokens,
                              'reported_usage': {name: value.get('reported') for name, value in usage.items()},
                              'elapsed_seconds': elapsed, 'timeout_seconds': timeout,
@@ -2923,13 +2932,49 @@ FORMAT_HELP = 'Print a failure as one JSON object on stderr ({text,json}, defaul
 
 def positive_seconds(text: str) -> float:
     value = float(text)
-    if not value > 0:
-        raise argparse.ArgumentTypeError('must be a positive number of seconds')
+    if not (math.isfinite(value) and value > 0):
+        raise argparse.ArgumentTypeError('must be a finite number of seconds above zero')
     return value
 
 
+class ArgumentParser(argparse.ArgumentParser):
+    """argparse, with one change: under --format json a rejected command line is one failure object on stderr.
+
+    Text format keeps argparse's usage text exactly as it was."""
+
+    def error(self, message):
+        if OUTPUT['format'] != 'json':
+            return super().error(message)
+        redactor = application_credentials.Redactor(secret_store.diagnostic_secrets())
+        failure = {'status': 'BLOCKED', 'reason': 'invalid-arguments', 'phase': None,
+                   'message': ' '.join(failure_text(message, redactor).splitlines()),
+                   'remedy': reasons.remedy('invalid-arguments'), 'exit_code': 2}
+        print(json.dumps(redactor.value(failure), ensure_ascii=False), file=sys.stderr)
+        if OUTPUT['op'] and not OUTPUT['document']:
+            document = failure_document(OUTPUT['op'], failure)
+            if document is not None:
+                emit_document(document)
+        sys.exit(2)
+
+
+def command_line(tokens: list[str]) -> tuple[str, str | None]:
+    """The format and the command named on a command line, read before argparse has judged it."""
+    fmt, op, skip = 'text', None, False
+    for index, token in enumerate(tokens):
+        if skip:
+            skip = False
+        elif token == '--format':
+            fmt = 'json' if index + 1 < len(tokens) and tokens[index + 1] == 'json' else fmt
+            skip = True
+        elif token == '--format=json':
+            fmt = 'json'
+        elif not token.startswith('-') and op is None:
+            op = token
+    return fmt, op
+
+
 def parser():
-    p = argparse.ArgumentParser(description=__doc__, epilog=EXIT_CODES_HELP,
+    p = ArgumentParser(description=__doc__, epilog=EXIT_CODES_HELP,
                                 formatter_class=partial(argparse.HelpFormatter, max_help_position=32))
     p.add_argument('--version', action=_VersionAction, help='Show the skill version and exit')
     sub = p.add_subparsers(dest='op', required=True, metavar='COMMAND')
@@ -3243,6 +3288,8 @@ def register_command_modules(sub):
 
 
 def main(argv=None):
+    tokens = sys.argv[1:] if argv is None else list(argv)
+    OUTPUT.update(zip(('format', 'op'), command_line(tokens)), document=False)
     args = parser().parse_args(argv)
     OUTPUT.update(format=getattr(args, 'format', 'text'), op=args.op, document=False)
     args._explicit_options={value.split('=',1)[0] for value in (sys.argv[1:] if argv is None else argv) if value.startswith('--')}
@@ -3469,12 +3516,13 @@ def emit_failure(exc, *, phase=None, held_by=''):
     return failure['exit_code']
 
 
-def failure_document(op: str, exc) -> dict | None:
-    """The one document a command prints on stdout when it fails before printing its own (None if it prints none)."""
+def failure_document(op: str, failure: dict) -> dict | None:
+    """The one document a command prints on stdout when it fails before printing its own (None if it prints none).
+
+    `failure` is a classified failure: status, reason, remedy and exit_code."""
     kind = DOCUMENT_TYPES.get(op)
     if kind is None:
         return None
-    failure = classify_failure(exc)
     redactor = application_credentials.Redactor(secret_store.diagnostic_secrets())
     if kind == 'run_result':
         # The same record as an evidence-free run result: status, reason and exit code of the failure.
@@ -3489,7 +3537,7 @@ def failure_document(op: str, exc) -> dict | None:
 def cli_failure(exc):
     code = emit_failure(exc)
     if OUTPUT['op'] and not OUTPUT['document']:
-        document = failure_document(OUTPUT['op'], exc)
+        document = failure_document(OUTPUT['op'], classify_failure(exc))
         if document is not None:
             emit_document(document)
     return code
