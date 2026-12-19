@@ -570,6 +570,51 @@ TABLE = (
     Reason('task-invalid', CONFIGURATION,
            'The task text is empty, too large or not UTF-8 text.',
            'Pass a non-empty UTF-8 task of at most 100000 bytes with --task or --task-file.'),
+    Reason('run-not-sealed', CONFIGURATION,
+           'The run has no sealed result, so its change is not final.',
+           'Wait for the run to end (`status --watch`), or name a finished run with --run.'),
+    Reason('run-not-passed', CONFIGURATION,
+           'The run did not end as PASS, so its change is not applied by default.',
+           ('Read the result and the diff of the run. Pass --allow-failed only if you want this change '
+            'although the run did not pass.')),
+    Reason('run-not-applicable', CONFIGURATION,
+           'The run left no separate change to show or apply, for example because it ran in place.',
+           ('Name a run that worked on a copy of a project and reached its change record. The files of an '
+            'in-place run are already in the project.')),
+    Reason('change-record-invalid', CONFIGURATION,
+           'A record of the run that describes its change is missing, damaged or contradicts itself.',
+           'Do not use this run directory; run the plan again.'),
+    Reason('workspace-changed', CONFIGURATION,
+           'The copy in the run directory is no longer what the run recorded.',
+           ('Something changed workspace/ after the run ended. Run the plan again, or compare and copy '
+            'the files yourself.')),
+    Reason('project-changed', CONFIGURATION,
+           'The project is not in the state that the run copied.',
+           ('Restore the state that the run started from, for example with your version control, or run '
+            'the plan again on the project as it is now. A change that was already applied reports this too.')),
+    Reason('project-busy', INFRASTRUCTURE,
+           'Another apply is writing to this project.',
+           'Wait until the other apply has ended, then try again.'),
+    Reason('protected-path', CONFIGURATION,
+           'The change touches a path that the plan protects.',
+           ('Review the change and make it in the project yourself if you want it. No option applies a '
+            'change to a protected path.')),
+    Reason('unsafe-change-path', CONFIGURATION,
+           ('The change names a path or a link that could leave the project, a reserved directory, or two '
+            'spellings of one path.'),
+           ('Nothing of this change is applied. Review the path that the message names and make that part '
+            'of the change yourself.')),
+    Reason('uncopied-path-exists', CONFIGURATION,
+           'The change would replace something in the project that the run never copied.',
+           ('Compare the two versions yourself, or move the path that the message names out of the project '
+            'and run the plan again.')),
+    Reason('confirmation-required', CONFIGURATION,
+           'The change was not confirmed.',
+           'Read the list that `apply --check` prints, then pass --yes or answer y on a terminal.'),
+    Reason('apply-failed', INFRASTRUCTURE,
+           'The change could not be written completely.',
+           ('Read apply.json in the run directory: it lists what was applied and what was not. Fix the '
+            'cause in the message and restore the project with your version control before you try again.')),
 )
 
 

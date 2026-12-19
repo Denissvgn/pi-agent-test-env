@@ -396,6 +396,66 @@ Empty directories are not recorded anywhere. The secret-name patterns apply to t
 project snapshot, not to `changes.json`: a new file named `.env.local` or `api.key`
 is an ordinary entry.
 
+## Showing and applying a change
+
+```bash
+python3 "$SKILL_DIR/scripts/pi_lab.py" diff [--run RUN] [--project DIR] [--stat | --patch FILE]
+python3 "$SKILL_DIR/scripts/pi_lab.py" apply [--run RUN] --project DIR [--check] [--allow-failed] [--yes]
+```
+
+Both commands read a sealed run that worked on a copy of a project; `--run` defaults to
+the latest run. The run does not record where the project is, so `--project` names it
+(for `diff` the default is the current directory). They compare `changes.json` with
+`workspace/` and with the project, and stop when the copy is no longer what the run
+recorded. They never run Git and never follow a link. `--format json` prints one
+document (`run_diff` or `run_apply`).
+
+**`diff`** prints a unified diff with `a/` and `b/` prefixes that `git apply` accepts.
+A binary file, or one above 16 MiB, is listed without its content, and `git apply`
+refuses a diff that holds one rather than leaving it out. On a terminal, control
+characters are written out; `--patch` and a pipe get the exact bytes. `--patch FILE`
+creates a new file and refuses an existing one. The run keeps no copy of the original
+files. When the project is not in the state that the run copied, `diff` therefore prints
+only the changed paths and says so on stderr, and `--patch` is refused.
+
+**`apply`** adds, modifies and deletes exactly the paths in `changes.json`. `--check` does
+every check, prints the actions and writes nothing. Without `--yes` it asks once on a
+terminal and refuses when there is none, or with `--format json`. A refusal exits with 2
+and writes nothing, not even `apply.json`:
+
+| Reason | Refused |
+| --- | --- |
+| `run-not-sealed`, `run-not-applicable` | a run that has not ended; an in-place, smoke or compiled run, or one without a change record |
+| `run-not-passed` | any status but `PASS` (also `ASSISTED` and `RECOVERED`), unless `--allow-failed` is given |
+| `change-record-invalid` | a record that is missing, damaged or contradicts the sealed result |
+| `workspace-changed` | a copy that differs from the record, for example edited after the run; also a file that the run could not read and so recorded as deleted |
+| `project-changed` | a project whose hashes differ from those of the start of the run, so also a second apply of the same run |
+| `uncopied-path-exists` | a path that the record calls added while the project has it: the copy leaves out secret names, `--exclude` matches and ignored directories. Also a file in the place of a directory that holds anything the change does not delete |
+| `protected-path` | a change to a protected path, to the target of a protected link, to something below one or to a parent of one. No option overrides this |
+| `unsafe-change-path` | a path that is absolute, has `..`, passes through a link, or is in `.git`, `.pi-lab`, `.pi-runtime` or an excluded directory; two spellings (case or Unicode form) of what can be one path in the project; a new link that is absolute, leaves the project, passes through another link or leads to something the run did not copy |
+| `confirmation-required`, `project-busy` | a change that was not confirmed; another `apply` at work in the project |
+
+Another spelling of a protected or reserved path counts as that path on every file system.
+Rename a file by case only yourself when the project's file system ignores case.
+
+Every new content is first written to a temporary file (`.pi-apply-*`) in the project and
+then renamed into place. A file that becomes a link or a directory, or the reverse, is a
+deletion and then an addition. Of the permissions only the executable bit is taken over;
+an existing file keeps its other bits, and a new file is writable for its owner only. A
+replaced file is a new file, so its hard links, extended attributes and access lists do
+not follow. A directory is removed only when the change emptied it and the copy does not
+have it. Paths in `omitted` are counted and not applied.
+
+`apply.json` in the run directory records the outcome: `status`, `counts` and `applied`
+for what was done, `not_applied` for what was not, `created_directories`,
+`removed_directories` and `error`. `status` is `APPLIED`; `FAILED` when a write failed half
+way (exit 2, `apply-failed`); `INTERRUPTED` when a signal stopped it between two steps
+(exit 130); or `APPLYING` while it works. A process that is killed outright leaves
+`APPLYING` and possibly `.pi-apply-*` files: the lists are then not filled in. After an
+incomplete apply, restore the project with your version control. Do not edit the project
+while `apply` runs; each file is compared once more just before it is replaced or deleted,
+but other programs are not locked out.
+
 ## Provenance and comparison
 
 Retain source revision plus dirty-tree/snapshot digest and exclusions; original
