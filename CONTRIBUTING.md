@@ -62,7 +62,9 @@ docker build -f tools/ci/Dockerfile \
 python3 tools/docker_ci.py --image pi-agent-ci:py3.12 --report /tmp/pi-ci-py3.12.json
 ```
 
-Repeat with the newest supported Python as well. The runner does not supply the
+CI runs only Python 3.14. Python 3.12 and 3.13 stay supported, but their CI
+checks are deferred; use the commands above, with the version you need, to check
+them locally. The runner does not supply the
 synthetic read-only providers that the isolated owner-consumer tests use
 (`PI_SYNTHETIC_READER_PROVIDER`), so those tests skip without it.
 

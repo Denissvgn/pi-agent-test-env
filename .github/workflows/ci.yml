@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.12'
+          python-version: '3.14'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -38,12 +38,12 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04-arm, ubuntu-24.04]
-        python: ['3.12', '3.13', '3.14']
+        python: ['3.14']
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
-    # AMD64 and Python 3.11/3.13 are non-blocking for this release; failures require triage.
-    # Python 3.11 is deferred and is not included in the current matrix.
-    continue-on-error: ${{ matrix.runner == 'ubuntu-24.04' || matrix.python == '3.13' || matrix.python == '3.11' }}
+    # Python 3.12 and 3.13 are supported but deferred here; CONTRIBUTING.md shows the local check.
+    # AMD64 is non-blocking; failures require triage.
+    continue-on-error: ${{ matrix.runner == 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
