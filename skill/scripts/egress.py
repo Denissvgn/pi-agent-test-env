@@ -736,6 +736,6 @@ def doctor(lab, args):
             return item
     except lab.LabError as exc:
         reason = exc.reason or 'egress-proof-unavailable'
-        item['detail'] = str(exc)[:1000]
+        item['detail'] = lab.lab_env.redacted(str(exc))[:1000]
     item.update(reason=reason, remedy=REMEDIES.get(reason, REMEDIES['egress-not-contained']))
     return item

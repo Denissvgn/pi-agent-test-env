@@ -2240,8 +2240,6 @@ def cmd_doctor(args) -> int:
     checks = []
 
     def add(check_name, status, detail, reason='', **fields):
-        if status in ('fail', 'warn'):
-            detail = lab_env.redacted(detail)
         item = {'check': check_name, 'status': status, 'detail': detail}
         if reason:
             item['reason'] = reason
@@ -2354,12 +2352,14 @@ def cmd_doctor(args) -> int:
                 add('pi-release-contract', 'ok', selected['id'])
                 checks.append(_tmp_check(args, probed_image))
             except LabError as exc:
-                add('image-probe', 'fail', str(exc)[:1000], exc.reason or 'image-missing', image=args.image)
+                add('image-probe', 'fail', lab_env.redacted(str(exc))[:1000], exc.reason or 'image-missing', image=args.image)
 
     if getattr(args, 'egress_proof', False):
         checks.append(egress.doctor(sys.modules[__name__], args) if docker_ok
                       else {'check': 'egress-containment', 'status': 'skip', 'detail': 'Docker unavailable'})
 
+    # Every failing and warning row is redacted once, here, whichever code appended it.
+    checks = [lab_env.redacted_row(c) if c['status'] in ('fail', 'warn') else c for c in checks]
     blockers = [c for c in checks if c['status'] == 'fail']
     report = {'status': 'BLOCKED' if blockers else 'READY', 'checks': checks,
               'scope': 'Prerequisite diagnostics; Pi release admission is observed only with --probe-image',

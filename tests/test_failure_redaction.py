@@ -165,13 +165,111 @@ class ReportedFailureRedactionTests(unittest.TestCase):
                 code, out, err = self.run_command(Path(directory), 'doctor --endpoint ENDPOINT', source)
                 self.assertEqual(code, 2, err)
                 checks = {item['check']: item for item in json.loads(out)['checks']}
-                # The Docker check runs before the key is resolved, so only its URL is known to hide.
+                # The Docker error is printed after the key was resolved, so it hides the key too.
                 for name in ('docker', 'endpoint-host-reachability'):
                     self.assertEqual(checks[name]['status'], 'fail')
                     self.assertIn('<REDACTED>', checks[name]['detail'])
                     self.assertNotIn('leak.invalid', checks[name]['detail'])
-                self.assertNotIn(INFERENCE_KEY, checks['endpoint-host-reachability']['detail'])
-                self.assertNotIn(INFERENCE_KEY, err)
+                for stream in (out, err):
+                    self.assertNotIn(INFERENCE_KEY, stream)
+
+    def run_doctor(self, root, key, argv, patches, project_files=()):
+        """doctor with a made-up key in the environment; returns its exit code, stdout and stderr."""
+        endpoint = {'base_url': self.BASE_URL, 'model': 'fixture-model', 'context_window': 8192,
+                    'max_tokens': 1024, 'api_key_env': 'FIXTURE_INFERENCE_KEY'}
+        (root / 'endpoint.json').write_text(json.dumps(endpoint))
+        project = root / 'project'
+        project.mkdir()
+        for name in project_files:
+            (project / name).write_text('synthetic')
+        environment = {'PI_LAB_SECRETS_DIR': str(root / 'secrets'), 'PI_LAB_DEBUG': '0', 'FIXTURE_INFERENCE_KEY': key}
+        info = {'ServerVersion': '27.0.0', 'OSType': 'linux', 'Architecture': 'aarch64'}
+
+        def docker(command, **named):
+            if command[:3] == ['docker', 'context', 'inspect']:
+                return mock.Mock(returncode=0, stdout=json.dumps([{'Endpoints': {'docker': {'Host': 'unix:///var/run/docker.sock'}}}]))
+            return mock.Mock(returncode=0, stdout='arm64\n')
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, environment))
+            stack.enter_context(mock.patch.object(lab, 'docker_info', return_value=info))
+            stack.enter_context(mock.patch.object(lab, 'command', side_effect=docker))
+            for patch in patches:
+                stack.enter_context(patch)
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            code = lab.cli(['doctor', '--endpoint', str(root / 'endpoint.json'), '--skip-network',
+                            '--lock-file', str(root / 'lease'), '--secrets-dir', str(root / 'secrets'),
+                            '--project', str(project), *argv])
+        return code, out.getvalue(), err.getvalue(), {item['check']: item for item in json.loads(out.getvalue())['checks']}
+
+    def test_the_whole_doctor_report_hides_a_key_in_every_failing_and_warning_row(self):
+        key = 'madeup-0123456789abcdef'
+        across_the_cut = 'x' * (1000 - 6) + key  # the first six characters of the key sit before the 1000 character cut
+        failure = mock.patch.object(lab, 'require_host', side_effect=lab.LabError(across_the_cut + ' at ' + self.BASE_URL))
+        tmp_row = {'check': 'tmp-writable', 'status': 'fail', 'detail': 'not writable', 'reason': 'tmp-not-writable',
+                   'remedy': 'Use an image without a VOLUME on /tmp.', 'observed': {'error': f'mount said {key}'}}
+        probe = mock.patch.object(lab, 'probe_image', return_value={'id': 'fixture', 'capabilities': {'pi': '0.87.1'}})
+        admit = mock.patch.object(lab, 'admit_image', return_value={'id': 'fixture-release'})
+        scenarios = (
+            ('docker row', [], [], [mock.patch.object(lab, 'docker_info', side_effect=lab.LabError('daemon said ' + key))],
+             {'docker': 'fail'}),
+            ('image-probe and egress rows', ['--probe-image', '--egress-proof'], [], [failure],
+             {'image-probe': 'fail', 'egress-containment': 'fail'}),
+            ('warning row', [], [key + '.pem'], [], {'project-secrets': 'warn'}),
+            ('nested text of a row', ['--probe-image'], [],
+             [mock.patch.object(lab, 'require_host', return_value={}), probe, admit,
+              mock.patch.object(lab, '_tmp_check', return_value=tmp_row)], {'tmp-writable': 'fail'}),
+        )
+        for name, argv, files, patches, expected in scenarios:
+            with self.subTest(scenario=name), tempfile.TemporaryDirectory() as directory:
+                code, out, err, checks = self.run_doctor(Path(directory), key, argv, patches, files)
+                self.assertEqual(code, 0 if set(expected.values()) == {'warn'} else 2, err)
+                for check, status in expected.items():
+                    self.assertEqual(checks[check]['status'], status, check)
+                    # A marker cut by the 1000 character limit still starts like the marker.
+                    self.assertIn('<REDAC', json.dumps(checks[check]))
+                for stream in (out, err):
+                    self.assertNotIn(key, stream)
+                    self.assertNotIn(key[:6], stream)
+                    self.assertNotIn('leak.invalid/v1/models', stream)
+        # The row keeps its fields; only the texts in it change.
+        self.assertEqual(checks['tmp-writable']['remedy'], tmp_row['remedy'])
+        self.assertEqual(checks['tmp-writable']['reason'], 'tmp-not-writable')
+
+    def test_an_unreadable_saved_environment_and_a_secret_store_error_hide_a_resolved_key(self):
+        echo = f'echo {INFERENCE_KEY} from {self.BASE_URL}'
+
+        def unreadable(*args, **named):
+            lab.secret_store.resolve_secret('FIXTURE_INFERENCE_KEY')  # an earlier step of the command resolved the key
+            raise lab.lab_env.EnvError('Saved environment is unreadable: ' + echo, 'broken', 'environment-corrupt')
+
+        def refused(*args, **named):
+            raise lab.secret_store.SecretError(echo)
+        cases = (('status', 'env status --session fixture', mock.patch.object(lab.lab_env, 'load_saved', side_effect=unreadable)),
+                 ('check', 'env check --no-chat', mock.patch.object(lab.lab_env, 'health_check', side_effect=refused)))
+        for name, argv, patch in cases:
+            with self.subTest(command=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                endpoint = {'base_url': self.BASE_URL, 'model': 'fixture-model', 'context_window': 8192,
+                            'max_tokens': 1024, 'api_key_env': 'FIXTURE_INFERENCE_KEY'}
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.dict(os.environ, {'FIXTURE_INFERENCE_KEY': INFERENCE_KEY,
+                                                                     'PI_LAB_SECRETS_DIR': str(root / 'secrets')}))
+                    if name == 'check':
+                        stack.enter_context(mock.patch.object(lab.lab_env, 'load_saved', return_value=(endpoint, {})))
+                        lab.secret_store.remember_secrets([])
+                    stack.enter_context(patch)
+                    stack.enter_context(contextlib.redirect_stdout(out))
+                    stack.enter_context(contextlib.redirect_stderr(err))
+                    code = lab.cli(argv.split())
+                self.assertEqual(code, 12, err.getvalue())
+                report = json.loads(out.getvalue())
+                self.assertEqual(report['state'], 'broken')
+                self.assertEqual(report['detail'].count('<REDACTED>'), 2 if name == 'status' else 1, report['detail'])
+                for stream in (out.getvalue(), err.getvalue()):
+                    self.assertNotIn('leak.invalid', stream)
 
 
 if __name__ == '__main__':

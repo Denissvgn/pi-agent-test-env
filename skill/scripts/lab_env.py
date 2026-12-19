@@ -254,6 +254,19 @@ def redacted(text: str) -> str:
     return failure_text(text, Redactor(secret_store.diagnostic_secrets()))
 
 
+def redacted_row(row: dict) -> dict:
+    """A doctor row with every text in it redacted, nested texts included; its check, status, reason and remedy stay."""
+    def walk(value):
+        if isinstance(value, str):
+            return redacted(value)
+        if isinstance(value, dict):
+            return {key: walk(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        return value
+    return {key: item if key in ('check', 'status', 'reason', 'remedy') else walk(item) for key, item in row.items()}
+
+
 def classify_http(exc: Exception) -> tuple[str, str]:
     if isinstance(exc, HTTPError):
         return ('endpoint-auth-failed' if exc.code in (401, 403) else 'endpoint-unreachable'), f'HTTP {exc.code}'
