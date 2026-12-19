@@ -17,28 +17,13 @@ import stat
 import threading
 import time
 from types import MappingProxyType
+import reasons
 import registry_diagnostics
 
-ADMISSION_FAILURES = MappingProxyType({
-    'host-registry-capacity': (
-        'The bounded host launch registry has insufficient capacity',
-        'Keep dependent execution stopped. Run `registry-compact` with the same lease to archive released records that no retained ownership needs; if pending, quarantined or owner-proof records still fill the registry, resolve them with registry-recover or the owner cleanup procedure. Do not delete records by hand or bypass the host lease.'),
-    'host-registry-unsafe': (
-        'Prior owned execution cannot be safely reconciled',
-        'Keep dependent execution stopped. Inspect the owner-only launch registry and confirm owned writer absence and sensitive cleanup before requesting recovery; do not delete records or bypass the host lease.'),
-    'host-admission-busy': (
-        'Another pi-agent-test-env operation holds the host lock; wait or use --lock-wait-seconds',
-        'Wait for the owning operation to finish, or use --lock-wait-seconds with a bounded value up to 3600. A holder record whose pid no longer exists is not a stuck lock: the kernel releases the lease when its process dies. Do not delete the lock or use another lock file to bypass admission.'),
-    'resource-policy-invalid': (
-        'The resource policy or admission wait is invalid',
-        'Review the resource policy and CLI overrides against RESOURCES.md. Use finite supported limits and a lock wait in 0..3600 seconds; correct the input before dispatch.'),
-    'admission-lock-insecure': (
-        'Refusing a symlinked admission-lock file',
-        'Use the reviewed same-user admission lock outside the project. Resolve the unsafe lock path with its owner before retrying; do not delete an active lock or substitute a bypass lock.'),
-    'admission-lock-unavailable': (
-        'The admission lock could not be accessed',
-        'Check access to the reviewed admission-lock directory and file on the parent host. Preserve existing lock ownership and do not bypass the lease.'),
-})
+# The codes of a failed admission, each with its message (the meaning) and remedy from reasons.py.
+ADMISSION_CODES = ('host-registry-capacity', 'host-registry-unsafe', 'host-admission-busy', 'resource-policy-invalid',
+                   'admission-lock-insecure', 'admission-lock-unavailable')
+ADMISSION_FAILURES = MappingProxyType({code: (reasons.meaning(code), reasons.remedy(code)) for code in ADMISSION_CODES})
 
 
 class AdmissionError(ValueError):

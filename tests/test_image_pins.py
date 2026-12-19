@@ -347,7 +347,7 @@ class ValidatorAdmissionTests(unittest.TestCase):
         import outcomes
         self.assertEqual(outcomes.blocked_attribution('image-incompatible'), 'configuration')
         self.assertIn('image-incompatible', diagnostics.REMEDIES)
-        self.assertIn('`image-incompatible`', (ROOT / 'references/EVALUATION-CONTRACT.md').read_text())
+        self.assertIn('`image-incompatible`', (ROOT / 'references/REASON-CODES.md').read_text())
 
     def test_registry_identities_are_unchanged_by_the_new_check(self):
         before = copy.deepcopy(release_contracts.snapshot())

@@ -232,32 +232,21 @@ outcome than was recorded:
 ### Attribution of a blocked run
 
 `blocked` takes its attribution from `infrastructure.reason` through one closed
-table. `configuration` is the caller's input: plan, project, endpoint, key,
-image choice and options. `infrastructure` is the host: Docker, the admission
-lock, the launch registry, the inference queue and the runner itself. A reason
-that is not in the table, including any exception class name other than the
-four listed, is `infrastructure`.
+table, the column "Attribution" of [REASON-CODES.md](REASON-CODES.md), which lists
+every reason code with its meaning and remedy. `configuration` is the caller's
+input: plan, project, endpoint, key, image choice and options. `infrastructure` is
+the host: Docker, the admission lock, the launch registry, the inference queue and
+the runner itself. A reason that is not in the table is `infrastructure`; the four
+class names `LabError`, `ScorerError`, `ProfileError` and `JSONDecodeError`, which
+records of earlier releases carry for errors without a code, are `configuration`.
 
-| Attribution | Reasons |
-|---|---|
-| `configuration` | `application-credentials`, `browser-policy-invalid`, `browser-sandbox-blocked`, `budget-override-invalid`, `image-incompatible`, `image-missing`, `in-place-inspection-error`, `in-place-linked-entry`, `invalid-project`, `missing-secret`, `model-not-found`, `resource-policy-invalid`, `secret-store-insecure`, `unsupported-agent-profile`, `unsupported-event-contract`, `unsupported-pi-release`, `unsupported-pi-settings` |
-| `configuration`, saved environment | `environment-broken`, `environment-invalid-input`, `environment-missing`, `environment-needs-confirmation`, `environment-needs-session`, `environment-no-environment`, `confirmation-conflict`, `confirmation-invalid`, `context-too-small`, `environment-corrupt`, `invalid-base-url`, `invalid-endpoint`, `invalid-session`, `missing-session` |
-| `configuration`, indexed environments | `catalog-insecure`, `catalog-invalid`, `credential-unavailable`, `environment-configuration-changed`, `environment-index-stale`, `environment-not-found`, `environment-revoked`, `environment-unconfirmed`, `inference-authority-changed`, `inference-configuration-secret`, `inference-input-unsafe`, `selection-conflict`, `transient-retries-unsupported`, `unsupported-api-adapter` |
-| `configuration`, class names | `LabError`, `ScorerError`, `ProfileError`, `JSONDecodeError` |
-| `configuration`, network mode | `egress-route-unsupported`, `feature-conflict`, `network-mode-refused` |
-| `infrastructure`, Docker | `docker-cli-missing`, `docker-context-invalid`, `docker-daemon-unavailable`, `docker-error`, `docker-permission-denied`, `docker-remote` |
-| `infrastructure`, host admission | `admission-error`, `admission-lock-insecure`, `admission-lock-unavailable`, `host-admission-busy`, `host-registry-capacity`, `host-registry-unsafe`, `inference-queue-expired`, `inference-quarantined` |
-| `infrastructure`, runner | `controller_lost`, `evidence_destination_unavailable`, `evidence_finalization_failed` |
-| `infrastructure`, network mode | `egress-not-contained`, `egress-relay-exited`, `egress-cleanup-unconfirmed`, `egress-proof-unavailable` |
-
-A class name is recorded when the error carried no reason code. `LabError` is
-then almost always a refused input: the endpoint file, the environment file,
-the plan, a project path or the project contract. The exceptions that share the
-bare name are a Docker command that failed without a classified cause, a host
-without a usable Linux engine or non-root user, a refused symlink in a runner
-directory and a failed isolation or browser probe; none of these clears by
-waiting, so stop-and-report is still the right action for them. The endpoint
-reasons are not in this table because row 4 names them before row 2 applies.
+Every `LabError` the runner raises names a code from the table, so
+`infrastructure.reason` is a code and never `LabError`. A `LabError` that carried
+none is recorded as `internal-error`. An unexpected exception of another class
+still records its class name. The endpoint reasons are marked `endpoint` in the
+table but are not attributed through this section, because row 4 names them
+before row 2 applies. For a failure without a code of its own, `remedy` is the
+default remedy of the code.
 
 ## Usage summary and run-wide budgets
 

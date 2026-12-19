@@ -55,12 +55,12 @@ class SuiteFailureRedactionTests(unittest.TestCase):
 
                 def stage(*args, **kwargs):
                     if args[4].startswith('setup'):
-                        raise lab.LabError(detail)
+                        raise lab.LabError(detail, 'setup-failed')
                     return {'exit_code': 0, 'cleanup_confirmed': True}
                 stack.enter_context(mock.patch.object(lab, 'run_stage', side_effect=stage))
                 self.assertEqual(lab.run_suite(args), 2)
                 output = errors.getvalue()
-                self.assert_redacted(output, result, ['BLOCKED [LabError] phase=setup: Lost <REDACTED> and <REDACTED> at <REDACTED>'])
+                self.assert_redacted(output, result, ['BLOCKED [setup-failed] phase=setup: Lost <REDACTED> and <REDACTED> at <REDACTED>'])
                 self.assertEqual('Traceback (most recent call last):' in output, debug == '1')
 
     def test_internal_failure_message_is_redacted_with_and_without_debug(self):
@@ -96,7 +96,7 @@ class CommandFailureRedactionTests(unittest.TestCase):
 
     def test_resolved_inference_key_is_redacted_when_a_command_fails_outside_a_run(self):
         detail = f'Lost {INFERENCE_KEY} at {ENDPOINT_URL}'
-        cases = (('blocked', 2, lab.LabError(detail, remedy=f'Replace {INFERENCE_KEY}'), 'BLOCKED [LabError]'),
+        cases = (('blocked', 2, lab.LabError(detail, 'docker-error', remedy=f'Replace {INFERENCE_KEY}'), 'BLOCKED [docker-error]'),
                  ('internal', 70, RuntimeError(detail), 'INTERNAL [RuntimeError]'))
         for debug, source in (('0', 'env'), ('1', 'env'), ('0', 'store'), ('1', 'store')):
             for name, expected, failure, label in cases:

@@ -431,6 +431,9 @@ host admission with --lock-wait-seconds rather than bypassing its lock.
 Known admission reasons and bounded nonsecret next actions are documented in
 [RESOURCES.md](references/RESOURCES.md); preserve sealed blocked outcomes instead
 of treating a busy lease as permission to dispatch through another lock.
+Every blocked run records one reason code in `result.json` (`infrastructure.reason`,
+repeated in `verdict.reason`); [REASON-CODES.md](references/REASON-CODES.md) lists each
+code with its meaning, attribution and remedy.
 Repair Docker/sandbox access on the parent; do not mount Docker into children or install
 packages into the model server. Browser sandbox/software rendering exceptions
 require explicit approval for trusted local tests.

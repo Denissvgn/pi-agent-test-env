@@ -403,7 +403,7 @@ class SealedRunTests(unittest.TestCase):
     def test_setup_failure_and_failed_preflight_are_named_from_the_stage_records(self):
         cases={'setup':('setup-1-prepare',{'outcome':'setup_failed','attribution':'configuration','phase':'setup','stage':'setup-1-prepare','reason':'process_error'}),
                'preflight':('preflight',{'outcome':'endpoint_error','attribution':'endpoint','phase':'preflight','stage':'preflight','reason':'process_error'}),
-               'boundary':('boundary',{'outcome':'blocked','attribution':'configuration','phase':'preflight','stage':'boundary','reason':'LabError'})}
+               'boundary':('boundary',{'outcome':'blocked','attribution':'configuration','phase':'preflight','stage':'boundary','reason':'isolation-probe-failed'})}
         for name,(failing,expected) in cases.items():
             with self.subTest(stage=name),tempfile.TemporaryDirectory() as td,contextlib.ExitStack() as stack:
                 top=Path(td);a=arguments(top,setup=[{'name':'prepare','argv':['false']}])
@@ -585,8 +585,11 @@ class ReferenceTests(unittest.TestCase):
         for word in (*OUTCOMES,*PHASES,'none','model','endpoint','configuration','infrastructure','operator',
                      'usage_summary','budget_overrides','--max-turns','--max-total-tokens','--agent-timeout-seconds'):
             self.assertIn('`'+word+'`',text)
+        # The reason table lives in REASON-CODES.md; the contract page points to it for attribution.
+        self.assertIn('(REASON-CODES.md)',text)
+        codes=(ROOT/'references/REASON-CODES.md').read_text()
         for reason in outcomes.BLOCKED_CONFIGURATION | outcomes.BLOCKED_INFRASTRUCTURE | set(outcomes.ENDPOINT_REASONS):
-            self.assertIn('`'+reason+'`',text)
+            if reason[:1].islower():self.assertIn('`'+reason+'`',codes)
 
     def test_status_prints_the_verdict_as_one_line_once_the_run_is_sealed(self):
         with tempfile.TemporaryDirectory() as td:

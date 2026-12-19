@@ -76,7 +76,7 @@ def save(path: Path, value: Any) -> None:
     """Atomic parent-side JSON write. Never call this on a child-writable path."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
-        raise LabError(f'Refusing symlinked parent record: {path}')
+        raise LabError(f'Refusing symlinked parent record: {path}', 'symlink-refused')
     temp = path.with_name('.' + path.name + '-' + uuid.uuid4().hex)
     try:
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -93,9 +93,9 @@ def command(argv: list[str], timeout: int = 30, required: bool = True):
     try:
         result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise LabError(f'{argv[0]}: {exc}') from exc
+        raise LabError(f'{argv[0]}: {exc}', 'command-failed') from exc
     if required and result.returncode:
-        raise LabError(result.stderr.strip() or result.stdout.strip() or f'Command exited {result.returncode}: {argv[0]}')
+        raise LabError(result.stderr.strip() or result.stdout.strip() or f'Command exited {result.returncode}: {argv[0]}', 'command-failed')
     return result
 
 
@@ -139,7 +139,7 @@ def docker_info() -> dict:
 def require_host(args) -> dict:
     info = docker_info()
     if info.get('OSType') != 'linux':
-        raise LabError('A Linux container engine is required')
+        raise LabError('A Linux container engine is required', 'docker-unavailable')
     context = command(['docker', 'context', 'show']).stdout.strip()
     ctx = json.loads(command(['docker', 'context', 'inspect', context]).stdout)[0]
     endpoint = os.environ.get('DOCKER_HOST') or ctx.get('Endpoints', {}).get('docker', {}).get('Host', '')
@@ -147,7 +147,7 @@ def require_host(args) -> dict:
         raise LabError('Remote Docker daemon not supported by this runner: bind sources must exist on the daemon host.',
                        'docker-remote', remedy('docker-remote'))
     if args.uid <= 0 or args.gid < 0:
-        raise LabError('Use a non-root host user (or explicitly choose a nonzero --uid and prepare ownership).')
+        raise LabError('Use a non-root host user (or explicitly choose a nonzero --uid and prepare ownership).', 'root-user-refused')
     host_machine = norm_arch(platform.machine())
     daemon_arch = norm_arch(info.get('Architecture', ''))
     if getattr(args, 'browser_sandbox_policy', 'docker-default') == 'chromium-userns' and daemon_arch != 'arm64':
@@ -155,7 +155,7 @@ def require_host(args) -> dict:
     if args.platform is None:
         args.platform = 'linux/' + (daemon_arch or host_machine)
     if args.platform not in ('linux/arm64', 'linux/amd64'):
-        raise LabError(f'This skill supports linux/arm64 and linux/amd64, found {args.platform}')
+        raise LabError(f'This skill supports linux/arm64 and linux/amd64, found {args.platform}', 'platform-unsupported')
     args.native_platform = 'linux/' + (daemon_arch or host_machine)
     registry=ownership_registry.CURRENT.get()
     if registry is not None:registry.bind_daemon(info.get('ID'))
@@ -169,7 +169,7 @@ def checked_path(path: Path, *, follow_final=True) -> Path:
     path = path.expanduser()
     result = path.resolve() if follow_final else path.parent.resolve() / path.name
     if any(c in str(result) for c in ',\n\r'):
-        raise LabError('Docker bind source paths containing commas or newlines are not supported')
+        raise LabError('Docker bind source paths containing commas or newlines are not supported', 'path-unsupported')
     return result
 
 
@@ -179,12 +179,12 @@ def state_dir(workspace: Path, label: str, uid: int | None = None) -> Path:
     for part in ('.pi-lab', label):
         p = p / part
         if p.is_symlink():
-            raise LabError(f'Refusing symlinked runtime directory: {p}')
+            raise LabError(f'Refusing symlinked runtime directory: {p}', 'symlink-refused')
         p.mkdir(exist_ok=True)
     for name in ('agent', 'home', 'tmp', 'cache', 'config', 'run', 'sessions'):
         dest = p / name
         if dest.is_symlink():
-            raise LabError(f'Refusing symlink: {dest}')
+            raise LabError(f'Refusing symlink: {dest}', 'symlink-refused')
         dest.mkdir(exist_ok=True)
         if name == 'run':
             dest.chmod(0o700)
@@ -199,7 +199,7 @@ def control_channels(control: Path, uid: int | None = None) -> tuple[Path, Path]
     inbox, outbox = control / 'inbox', control / 'outbox'
     for path in (inbox, outbox):
         if path.is_symlink():
-            raise LabError(f'Refusing symlinked control channel: {path}')
+            raise LabError(f'Refusing symlinked control channel: {path}', 'symlink-refused')
         path.mkdir(parents=True, exist_ok=True)
     same_user = hasattr(os, 'getuid') and uid == os.getuid()
     outbox.chmod(0o700 if same_user else 0o777)
@@ -211,7 +211,7 @@ def docker_args(args, image: str, workspace: Path, control: Path, state: Path,
     runtime = '/pi-state'
     helpers = helpers or RUNTIME
     if workspace.resolve()==helpers.resolve() or workspace.resolve() in helpers.resolve().parents:
-        raise LabError('Runtime helpers must have no writable project alias')
+        raise LabError('Runtime helpers must have no writable project alias', 'path-inside-project')
     result = ['docker', 'run', '--name', name, '--init', '--platform', args.platform,
               '--label=org.pi-agent-test-env.managed=1',
               '--label=org.pi-agentic-development.managed=1',
@@ -477,15 +477,15 @@ def image_info(image: str, selected_platform: str) -> dict:
     data = json.loads(command(['docker', 'image', 'inspect', image]).stdout)[0]
     actual = data.get('Os', '') + '/' + norm_arch(data.get('Architecture', ''))
     if actual != selected_platform:
-        raise LabError(f'{image}: {actual}, required {selected_platform}. Do not mix Linux ARM64 with linux64/x86 Chrome.')
+        raise LabError(f'{image}: {actual}, required {selected_platform}. Do not mix Linux ARM64 with linux64/x86 Chrome.', 'image-platform-mismatch')
     if data.get('Config', {}).get('Volumes'):
-        raise LabError('Image declares VOLUME entries; implicit writable mounts violate this runtime contract')
+        raise LabError('Image declares VOLUME entries; implicit writable mounts violate this runtime contract', 'image-unsafe')
     for value in data.get('Config', {}).get('Env') or []:
         name, _, content = value.partition('=')
         if name.startswith('PI_APP_'):
-            raise LabError('Image declares the reserved application-credential namespace; use a clean image')
+            raise LabError('Image declares the reserved application-credential namespace; use a clean image', 'image-unsafe')
         if content and re.search(r'(API_KEY|ACCESS_TOKEN|AUTH_TOKEN|PASSWORD|SECRET)$', name):
-            raise LabError(f'Image contains potential baked credential variable {name}; use a clean image')
+            raise LabError(f'Image contains potential baked credential variable {name}; use a clean image', 'image-unsafe')
     return {'id': data['Id'], 'reference': image, 'platform': actual,
             'repo_digests': data.get('RepoDigests', []), 'created': data.get('Created')}
 
@@ -523,11 +523,11 @@ def probe_image(args, image: str) -> dict:
                 controls.atomic(receipt_path,probe_receipt)
         if result['exit_code']:
             detail = (top / 'logs/stderr.log').read_text(errors='replace')[-6000:]
-            raise LabError(f'Image capability probe failed: {detail}')
+            raise LabError(f'Image capability probe failed: {detail}', 'image-probe-failed')
         try:
             info['capabilities'] = json.loads((top / 'logs/stdout.jsonl').read_text())
         except ValueError as exc:
-            raise LabError('Image probe did not produce valid JSON') from exc
+            raise LabError('Image probe did not produce valid JSON', 'image-probe-failed') from exc
         try:
             release_contracts.require_validator_report(info['capabilities'].get('validators')
                                                        if isinstance(info['capabilities'], dict) else None)
@@ -575,21 +575,21 @@ def ensure_image(args) -> dict:
             except LabError as exc:
                 attempted.append({'candidate': candidate, 'reason': str(exc)})
     if args.policy == 'reuse':
-        raise LabError('No acceptable existing image: ' + json.dumps(attempted))
+        raise LabError('No acceptable existing image: ' + json.dumps(attempted), 'image-missing')
     if not re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?', args.pi_version):
-        raise LabError('A build needs --pi-version with an explicitly verified version (no default/latest/range). Reuse does not require a build pin.')
+        raise LabError('A build needs --pi-version with an explicitly verified version (no default/latest/range). Reuse does not require a build pin.', 'invalid-build-input')
     for package in args.apt_package:
         if not re.fullmatch(r'[a-z0-9][a-z0-9+.-]*(?:=[A-Za-z0-9.+:~_-]+)?', package):
-            raise LabError(f'Invalid apt package spec: {package}')
+            raise LabError(f'Invalid apt package spec: {package}', 'invalid-build-input')
     dockerfile = checked_path(Path(args.dockerfile)) if args.dockerfile else ROOT / 'docker/Dockerfile'
     context = checked_path(Path(args.build_context)) if args.build_context else (dockerfile.parent if args.dockerfile else ROOT / 'docker')
     if not dockerfile.is_file() or not context.is_dir() or context in (Path('/'), Path.home()):
-        raise LabError('Use an existing reviewed Dockerfile and a dedicated environment-only build context, not / or home')
+        raise LabError('Use an existing reviewed Dockerfile and a dedicated environment-only build context, not / or home', 'invalid-build-input')
     try:
         base = resolve_base(args, dockerfile)
         buildkit_image = buildkit_reference(args)
     except (OSError, ValueError) as exc:
-        raise LabError(str(exc)) from exc
+        raise LabError(str(exc), 'invalid-build-input') from exc
     build_receipt = limited_build(args, dockerfile, context, command)
     receipt = probe_image(args, args.image)
     receipt['release_contract'] = admit_image(receipt, args.pi_version)
@@ -610,12 +610,12 @@ def ensure_image(args) -> dict:
 
 def expand_parameter(value: str) -> str:
     if not isinstance(value, str):
-        raise LabError('Expected a string parameter')
+        raise LabError('Expected a string parameter', 'invalid-endpoint')
     def replace(match):
         name = match.group(1)
         found = os.environ.get(name, '')
         if not found:
-            raise LabError(f'Export {name} or replace the template value before running')
+            raise LabError(f'Export {name} or replace the template value before running', 'invalid-endpoint')
         return found
     return re.sub(r'\$\{([A-Z_][A-Z0-9_]*)\}', replace, value)
 
@@ -629,26 +629,26 @@ def normalize_endpoint(value: dict) -> dict:
     required = {'base_url', 'model', 'context_window', 'max_tokens', 'api_key_env'}
     allowed = required | {'input', 'compat', 'reasoning','host_base_url','sampling','server_provenance','transient_retries'}
     if not isinstance(c, dict) or not required.issubset(c) or set(c) - allowed:
-        raise LabError('Endpoint needs base_url, model, context_window, max_tokens, api_key_env; optional input, compat, reasoning, host_base_url, sampling, server_provenance, transient_retries. No literal keys or unknown fields.')
+        raise LabError('Endpoint needs base_url, model, context_window, max_tokens, api_key_env; optional input, compat, reasoning, host_base_url, sampling, server_provenance, transient_retries. No literal keys or unknown fields.', 'invalid-endpoint')
     for route in ('base_url','host_base_url'):
         value=c.get(route,c['base_url'])
-        if not isinstance(value,str):raise LabError(f'{route} must be a URL string')
+        if not isinstance(value,str):raise LabError(f'{route} must be a URL string', 'invalid-endpoint')
         c[route]=expand_parameter(value).rstrip('/')
         u=urlsplit(c[route])
         if u.scheme not in ('http','https') or not u.hostname or u.username or u.password or u.query or u.fragment:
-            raise LabError(f'Invalid {route}: use trusted http(s), without URL credentials/query/fragment')
+            raise LabError(f'Invalid {route}: use trusted http(s), without URL credentials/query/fragment', 'invalid-endpoint')
         try:u.port
-        except ValueError:raise LabError(f'Invalid {route} port') from None
-        if not u.path.rstrip('/').endswith('/v1'):raise LabError(f'{route} requires a Chat Completions URL ending in /v1')
+        except ValueError:raise LabError(f'Invalid {route} port', 'invalid-endpoint') from None
+        if not u.path.rstrip('/').endswith('/v1'):raise LabError(f'{route} requires a Chat Completions URL ending in /v1', 'invalid-endpoint')
     c['model'] = expand_parameter(c['model'])
     if not isinstance(c['api_key_env'], str) or not re.fullmatch(r'[A-Z_][A-Z0-9_]*', c['api_key_env']):
-        raise LabError('api_key_env must name an environment variable, not contain a secret')
+        raise LabError('api_key_env must name an environment variable, not contain a secret', 'invalid-endpoint')
     if not c['model'].strip() or c['model'].startswith('REPLACE_'):
-        raise LabError('Exact model ID is required; replace the example placeholder')
+        raise LabError('Exact model ID is required; replace the example placeholder', 'invalid-endpoint')
     if not all(type(c[k]) is int for k in ('context_window', 'max_tokens')) or not (0 < c['max_tokens'] < c['context_window']):
-        raise LabError('Require 0 < max_tokens < context_window, both integers')
+        raise LabError('Require 0 < max_tokens < context_window, both integers', 'invalid-endpoint')
     if c.get('input', ['text']) not in (['text'], ['text', 'image']):
-        raise LabError('input must be [text] or [text, image]')
+        raise LabError('input must be [text] or [text, image]', 'invalid-endpoint')
     if 'reasoning' in c:
         r = c['reasoning']
         if isinstance(r, bool):
@@ -656,65 +656,65 @@ def normalize_endpoint(value: dict) -> dict:
         elif isinstance(r, dict):
             allowed_r = {'enabled', 'level', 'budget_tokens'}
             if set(r) - allowed_r:
-                raise LabError("reasoning dict only accepts 'enabled', 'level', 'budget_tokens'")
+                raise LabError("reasoning dict only accepts 'enabled', 'level', 'budget_tokens'", 'invalid-endpoint')
             if 'enabled' in r and type(r['enabled']) is not bool:
-                raise LabError('reasoning.enabled must be a boolean')
+                raise LabError('reasoning.enabled must be a boolean', 'invalid-endpoint')
             if 'level' in r and r['level'] not in ('off', 'minimal', 'low', 'medium', 'high'):
-                raise LabError("reasoning.level must be one of 'off', 'minimal', 'low', 'medium', 'high'")
+                raise LabError("reasoning.level must be one of 'off', 'minimal', 'low', 'medium', 'high'", 'invalid-endpoint')
             if 'budget_tokens' in r:
                 if type(r['budget_tokens']) is not int or r['budget_tokens'] <= 0 or r['budget_tokens'] >= c['context_window']:
-                    raise LabError('reasoning.budget_tokens must be an integer between 1 and context_window')
+                    raise LabError('reasoning.budget_tokens must be an integer between 1 and context_window', 'invalid-endpoint')
         else:
-            raise LabError("reasoning must be a boolean or a dict with 'enabled', 'level', 'budget_tokens'")
+            raise LabError("reasoning must be a boolean or a dict with 'enabled', 'level', 'budget_tokens'", 'invalid-endpoint')
     try:pi_contract.sampling_settings(c);pi_contract.transient_retry_settings(c)
-    except ValueError as exc:raise LabError(str(exc)) from exc
+    except ValueError as exc:raise LabError(str(exc), 'invalid-endpoint') from exc
     declared=c.get('server_provenance',{})
     if not isinstance(declared,dict) or set(declared)-{'engine','version','weights','quantization','configuration_digest'} or any(not isinstance(x,str) or not x.strip() or len(x)>512 for x in declared.values()):
-        raise LabError('server_provenance accepts bounded user-declared engine/version/weights/quantization/configuration_digest strings only')
+        raise LabError('server_provenance accepts bounded user-declared engine/version/weights/quantization/configuration_digest strings only', 'invalid-endpoint')
     compat = c.get('compat', {})
     bool_fields = {'supportsStore', 'supportsDeveloperRole', 'supportsReasoningEffort', 'supportsUsageInStreaming'}
     if not isinstance(compat, dict) or set(compat) - (bool_fields | {'maxTokensField'}):
-        raise LabError('Unknown endpoint compat field; extend the adapter with tests instead of passing arbitrary request fields')
+        raise LabError('Unknown endpoint compat field; extend the adapter with tests instead of passing arbitrary request fields', 'invalid-endpoint')
     if any(type(compat[k]) is not bool for k in bool_fields & compat.keys()):
-        raise LabError('compat capability fields must be booleans')
+        raise LabError('compat capability fields must be booleans', 'invalid-endpoint')
     if compat.get('maxTokensField', 'max_tokens') not in ('max_tokens', 'max_completion_tokens'):
-        raise LabError('Unsupported maxTokensField')
+        raise LabError('Unsupported maxTokensField', 'invalid-endpoint')
     return c
 
 
 def validate_environment(value: dict) -> dict:
     """A trusted, offline, key-free image capability contract. Not project setup."""
     if not isinstance(value, dict) or set(value) - {'schema', 'required_commands', 'probes'} or value.get('schema', 1) != 1:
-        raise LabError('Environment schema 1 accepts required_commands and probes only')
+        raise LabError('Environment schema 1 accepts required_commands and probes only', 'invalid-environment-file')
     names = value.get('required_commands', [])
     if not isinstance(names, list) or len(names) > 40 or not all(isinstance(x, str) and re.fullmatch(r'[A-Za-z0-9_.+-]+', x) for x in names):
-        raise LabError('required_commands must be a list of executable names, not paths/shell expressions')
+        raise LabError('required_commands must be a list of executable names, not paths/shell expressions', 'invalid-environment-file')
     probes = value.get('probes', [])
     if not isinstance(probes, list) or len(probes) > 12:
-        raise LabError('At most 12 environment probes are allowed')
+        raise LabError('At most 12 environment probes are allowed', 'invalid-environment-file')
     output = {'schema': 1, 'required_commands': list(dict.fromkeys(names)), 'probes': []}
     seen = set()
     for probe in probes:
         if not isinstance(probe, dict) or set(probe) - {'name', 'argv', 'stdout_regex', 'timeout_seconds'}:
-            raise LabError('Unknown environment probe field')
+            raise LabError('Unknown environment probe field', 'invalid-environment-file')
         t = dict(probe)
         name = t.get('name', '')
         if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,50}', name) or name in seen:
-            raise LabError('Environment probes need unique lowercase names')
+            raise LabError('Environment probes need unique lowercase names', 'invalid-environment-file')
         seen.add(name)
         argv = t.get('argv')
         if not isinstance(argv, list) or not argv or not all(isinstance(x, str) and x and '\x00' not in x for x in argv):
-            raise LabError('Environment probe argv must be a nonempty string array')
+            raise LabError('Environment probe argv must be a nonempty string array', 'invalid-environment-file')
         t.setdefault('timeout_seconds', 30)
         if type(t['timeout_seconds']) is not int or not 0 < t['timeout_seconds'] <= 120:
-            raise LabError('Environment probe timeout must be 1..120 seconds')
+            raise LabError('Environment probe timeout must be 1..120 seconds', 'invalid-environment-file')
         if 'stdout_regex' in t:
             if not isinstance(t['stdout_regex'], str) or len(t['stdout_regex']) > 1000:
-                raise LabError('stdout_regex must be a short regular expression')
+                raise LabError('stdout_regex must be a short regular expression', 'invalid-environment-file')
             try:
                 re.compile(t['stdout_regex'])
             except re.error as exc:
-                raise LabError(f'Invalid stdout_regex: {exc}') from exc
+                raise LabError(f'Invalid stdout_regex: {exc}', 'invalid-environment-file') from exc
         output['probes'].append(t)
     return output
 
@@ -736,31 +736,31 @@ def check_project_contract(workspace: Path, plan: dict, *, metadata_reader=None)
         for name in list(dict.fromkeys(plan.get('required_paths', []) + plan['protected_paths'])):
             path = workspace / safe_relative(name)
             if not metadata_reader(path, 'exists'):
-                raise LabError('Required/protected project metadata unavailable')
+                raise LabError('Required/protected project metadata unavailable', 'project-missing')
         for stage in plan['agents'] + plan['setup'] + plan['checks']:
             relative = working_directory(stage.get('cwd', '.'))
             if not metadata_reader(workspace / relative, 'directory'):
-                raise LabError('Stage directory metadata unavailable')
+                raise LabError('Stage directory metadata unavailable', 'project-missing')
         return
     for name in list(dict.fromkeys(plan.get('required_paths', []) + plan['protected_paths'])):
         path = workspace / name
         if not path.exists():
-            raise LabError(f'Required/protected project path is missing: {name}; adapt the plan before execution')
+            raise LabError(f'Required/protected project path is missing: {name}; adapt the plan before execution', 'project-missing')
         if not path.resolve().is_relative_to(workspace.resolve()):
-            raise LabError(f'Project path escapes the workspace: {name}')
+            raise LabError(f'Project path escapes the workspace: {name}', 'invalid-plan')
     # Stage cwd must exist before setup; creating an output directory is part of a command.
     for stage in plan['agents'] + plan['setup'] + plan['checks']:
         path = (workspace / stage.get('cwd', '.')).resolve()
         if not path.is_relative_to(workspace.resolve()) or not path.is_dir():
-            raise LabError(f'Missing or escaping stage cwd: {stage.get("cwd", ".")}')
+            raise LabError(f'Missing or escaping stage cwd: {stage.get("cwd", ".")}', 'project-missing')
 
 
 def safe_relative(value: str) -> str:
     if not isinstance(value, str):
-        raise LabError('Expected a project-relative string path')
+        raise LabError('Expected a project-relative string path', 'invalid-plan')
     p = Path(value)
     if not value or not p.parts or p.is_absolute() or '..' in p.parts or '\x00' in value or '\\' in value or p.parts[0] == '.pi-lab':
-        raise LabError(f'Expected a project-relative path outside .pi-lab: {value!r}')
+        raise LabError(f'Expected a project-relative path outside .pi-lab: {value!r}', 'invalid-plan')
     return p.as_posix()
 
 
@@ -771,17 +771,17 @@ def load_plan(filename, *, max_chars=1024 * 1024):
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise LabError('Plan path is a symlink; pass the regular plan file') from None
+            raise LabError('Plan path is a symlink; pass the regular plan file', 'invalid-plan') from None
         raise
     with os.fdopen(fd, encoding='utf-8') as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-            raise LabError('Plan must be a regular file')
+            raise LabError('Plan must be a regular file', 'invalid-plan')
         body = source.read() if max_chars is None else source.read(max_chars + 1)
     if max_chars is not None and len(body) > max_chars:
-        raise LabError('Plan exceeds the size limit')
+        raise LabError('Plan exceeds the size limit', 'invalid-plan')
     value = json.loads(body)
     if not isinstance(value, dict):
-        raise LabError('Plan must be a JSON object')
+        raise LabError('Plan must be a JSON object', 'invalid-plan')
     if value.get('document_type') in ('application_plan_source', 'application_execution_plan'):
         import application_contracts
         value = application_contracts.loads(body)
@@ -791,7 +791,7 @@ def load_plan(filename, *, max_chars=1024 * 1024):
 def validate_plan(value: dict, base: Path, agent_profile=None,external_bindings=False, *, dependency_reader=None) -> dict:
     agent_profile=agent_profile or agent_profiles.builtin()
     if not isinstance(value, dict):
-        raise LabError('Plan must be a JSON object')
+        raise LabError('Plan must be a JSON object', 'invalid-plan')
     if type(value.get('schema')) is int and value['schema']==2:
         import indexed_contract
         if 'inference_bindings' not in value:raise indexed_contract.IndexedError('selection-conflict')
@@ -803,18 +803,18 @@ def validate_plan(value: dict, base: Path, agent_profile=None,external_bindings=
         else:mapping=indexed_contract.stage_map(mapping,names)
         return {**normalized,'schema':2,'inference_bindings':mapping}
     if value.get('schema') != 1:
-        raise LabError('Plan schema must be 1')
+        raise LabError('Plan schema must be 1', 'invalid-plan')
     if set(value) - {'schema', 'name', 'agents', 'setup', 'checks', 'protected_paths', 'required_paths'}:
-        raise LabError('Unknown plan field')
+        raise LabError('Unknown plan field', 'invalid-plan')
     for field in ('agents', 'checks', 'setup', 'protected_paths', 'required_paths'):
         if not isinstance(value.get(field, []), list):
-            raise LabError(f'Plan {field} must be an array')
+            raise LabError(f'Plan {field} must be an array', 'invalid-plan')
     if not value.get('agents') or not value.get('checks'):
-        raise LabError('A plan needs real agent stages AND independent checks; prose alone cannot pass')
+        raise LabError('A plan needs real agent stages AND independent checks; prose alone cannot pass', 'invalid-plan')
     if len(value['agents']) > 8 or len(value['checks']) > 20 or len(value.get('setup', [])) > 20:
-        raise LabError('Plan exceeds bounded agent/check count')
+        raise LabError('Plan exceeds bounded agent/check count', 'invalid-plan')
     if 'name' in value and not isinstance(value['name'], str):
-        raise LabError('Plan name must be a string')
+        raise LabError('Plan name must be a string', 'invalid-plan')
     result = {'schema': 1, 'name': value.get('name', 'agent-tests'), 'agents': [],
               'setup': [], 'checks': [], 'protected_paths': [], 'required_paths': []}
     for name in value.get('required_paths', []):
@@ -824,11 +824,11 @@ def validate_plan(value: dict, base: Path, agent_profile=None,external_bindings=
     names = set()
     for i, task in enumerate(value['agents']):
         if not isinstance(task, dict):
-            raise LabError('Each agent stage must be an object')
+            raise LabError('Each agent stage must be an object', 'invalid-plan')
         if set(task) - {'name', 'prompt', 'prompt_file', 'tools', 'require_tools', 'access',
                         'timeout_seconds', 'max_turns', 'max_total_tokens', 'cwd', 'application_secrets',
                         'max_tool_calls', 'reporting_reserve_calls', 'reporting_reserve_seconds'}:
-            raise LabError(f'Unknown field in agent {i}')
+            raise LabError(f'Unknown field in agent {i}', 'invalid-plan')
         t = dict(task)
         if 'application_secrets' in t:
             try:
@@ -836,11 +836,11 @@ def validate_plan(value: dict, base: Path, agent_profile=None,external_bindings=
             except application_credentials.CredentialError as exc:
                 raise LabError(str(exc), exc.reason) from None
         if ('prompt' in t) == ('prompt_file' in t):
-            raise LabError('Each agent needs exactly one of prompt or prompt_file')
+            raise LabError('Each agent needs exactly one of prompt or prompt_file', 'invalid-plan')
         if 'prompt_file' in t:
             selected = t.pop('prompt_file')
             if not isinstance(selected, str):
-                raise LabError('Prompt file must be a string path')
+                raise LabError('Prompt file must be a string path', 'invalid-plan')
             if dependency_reader is None:
                 source = (base / selected).resolve()
                 t['prompt'] = source.read_text()
@@ -848,14 +848,14 @@ def validate_plan(value: dict, base: Path, agent_profile=None,external_bindings=
                 source = base / safe_relative(selected)
                 body = dependency_reader(source, 128 * 1024)
                 if type(body) is not bytes or len(body) > 128 * 1024:
-                    raise LabError('Prompt dependency exceeds its bound')
+                    raise LabError('Prompt dependency exceeds its bound', 'invalid-plan')
                 try: t['prompt'] = body.decode('utf-8')
-                except UnicodeError: raise LabError('Prompt dependency is not UTF-8') from None
+                except UnicodeError: raise LabError('Prompt dependency is not UTF-8', 'invalid-plan') from None
         if not isinstance(t['prompt'], str) or not t['prompt'].strip() or len(t['prompt'].encode()) > 128 * 1024:
-            raise LabError('Agent prompt must be nonempty and at most 128 KiB')
+            raise LabError('Agent prompt must be nonempty and at most 128 KiB', 'invalid-plan')
         t.setdefault('name', f'agent-{i+1}')
         if not isinstance(t['name'], str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,50}', t['name']) or t['name'] in names:
-            raise LabError('Agent names must be unique lowercase slugs')
+            raise LabError('Agent names must be unique lowercase slugs', 'invalid-plan')
         names.add(t['name'])
         t['cwd'] = working_directory(t.get('cwd', '.'))
         t.setdefault('tools', ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'])
@@ -868,46 +868,46 @@ def validate_plan(value: dict, base: Path, agent_profile=None,external_bindings=
                 native_budget_controls.native_limits({key: t[key] for key in native_fields if key in t},
                                                       timeout_seconds=t.get('timeout_seconds', 900))
             except ValueError as exc:
-                raise LabError('Invalid native tool budget: ' + str(exc)) from None
+                raise LabError('Invalid native tool budget: ' + str(exc), 'invalid-plan') from None
             if isinstance(t['tools'], list):
                 t['tools'] = [*t['tools']]
                 if 'budget_status' not in t['tools']: t['tools'].append('budget_status')
         if not isinstance(t['tools'], list) or not isinstance(t['require_tools'], list) or not all(isinstance(tool, str) for tool in t['tools'] + t['require_tools']):
-            raise LabError('Tool allowlists must be string arrays')
+            raise LabError('Tool allowlists must be string arrays', 'invalid-plan')
         allowed_tools = TOOLS | set(agent_profile['tools']) | ({'budget_status'} if budgeted else set())
         if not t['tools'] or set(t['tools']) - allowed_tools or set(t['require_tools']) - set(t['tools']):
-            raise LabError('Invalid tools/require_tools')
+            raise LabError('Invalid tools/require_tools', 'invalid-plan')
         if budgeted and len(set(t['tools'])) != len(t['tools']):
-            raise LabError('Budgeted tool names must be unique')
+            raise LabError('Budgeted tool names must be unique', 'invalid-plan')
         t.setdefault('access', 'rw')
         if t['access'] not in ('ro', 'rw'):
-            raise LabError('access must be ro or rw')
+            raise LabError('access must be ro or rw', 'invalid-plan')
         for name, default, maximum in [('timeout_seconds', 900, 3600), ('max_turns', 24, 100),
                                       ('max_total_tokens', 500000, 10000000)]:
             t.setdefault(name, default)
             if type(t[name]) is not int or not 0 < t[name] <= maximum:
-                raise LabError(f'Invalid {name}')
+                raise LabError(f'Invalid {name}', 'invalid-plan')
         result['agents'].append(t)
     for section in ('setup', 'checks'):
         for i, task in enumerate(value.get(section, [])):
             if not isinstance(task, dict):
-                raise LabError('Each setup/check stage must be an object')
+                raise LabError('Each setup/check stage must be an object', 'invalid-plan')
             if set(task) - {'name', 'argv', 'timeout_seconds', 'network', 'cwd', 'scorer'}:
-                raise LabError(f'Unknown {section} field')
+                raise LabError(f'Unknown {section} field', 'invalid-plan')
             t = dict(task)
             argv = t.get('argv')
             if not isinstance(argv, list) or not argv or not all(isinstance(x, str) and x and '\x00' not in x for x in argv):
-                raise LabError('Check argv must be a nonempty string array; not a shell string')
+                raise LabError('Check argv must be a nonempty string array; not a shell string', 'invalid-plan')
             t.setdefault('name', f'{section}-{i+1}')
             if not isinstance(t['name'], str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,50}', t['name']):
-                raise LabError('Check names must be lowercase slugs')
+                raise LabError('Check names must be lowercase slugs', 'invalid-plan')
             t['cwd'] = working_directory(t.get('cwd', '.'))
             t.setdefault('timeout_seconds', 300)
             t.setdefault('network', 'none')
             if t['network'] not in ('none', 'inherit') or type(t['timeout_seconds']) is not int or not 0 < t['timeout_seconds'] <= 3600:
-                raise LabError('Invalid check timeout/network')
+                raise LabError('Invalid check timeout/network', 'invalid-plan')
             if 'scorer' in t:
-                if section!='checks':raise LabError('Scorers are independent checks only')
+                if section!='checks':raise LabError('Scorers are independent checks only', 'invalid-plan')
                 t['scorer']=scoring.validate(t['scorer'],base)
             result[section].append(t)
     return result
@@ -1022,7 +1022,7 @@ def snapshot(src: Path, dst: Path, additional: list[str], limit_mb: int, score_c
             elif stat.S_ISREG(mode):
                 total += child.stat().st_size
                 if total > limit_mb * 1024 * 1024:
-                    raise LabError(f'Project copy exceeds {limit_mb} MiB; add --exclude or stage a smaller checkout')
+                    raise LabError(f'Project copy exceeds {limit_mb} MiB; add --exclude or stage a smaller checkout', 'project-too-large')
                 try:
                     shutil.copy2(child, target / child.name)  # New inode, not a hard link.
                 except PermissionError:
@@ -1181,11 +1181,11 @@ def trusted_runtime(runroot):
     with controls.lock(runroot):
         if target.exists():
             if tree_hashes(target,include_ignored=True)!=controls.read(runroot/'runtime-snapshot.json'):
-                raise LabError('Runtime snapshot changed')
+                raise LabError('Runtime snapshot changed', 'runtime-modified')
             return target
         for path in RUNTIME.rglob('*'):
             if path.is_symlink() or (path.is_file() and path.stat().st_nlink!=1):
-                raise LabError('Runtime helper sources must be non-linked reviewed files')
+                raise LabError('Runtime helper sources must be non-linked reviewed files', 'runtime-modified')
         temp=runroot/('.trusted-runtime-'+uuid.uuid4().hex)
         try:
             shutil.copytree(RUNTIME,temp,ignore=shutil.ignore_patterns('__pycache__'))
@@ -1242,7 +1242,7 @@ def run_stage(args, image: str, runroot: Path, workspace: Path, label: str,
                                 or set(application_secrets) != set((task or {}).get('application_secrets', {}))):
         raise LabError('Application credentials require an assigned agent and owned snapshot', 'application-credentials')
     if workspace.resolve()==runroot.resolve() or workspace.resolve() in runroot.resolve().parents:
-        raise LabError('Parent run/control sources must remain outside the workspace')
+        raise LabError('Parent run/control sources must remain outside the workspace', 'path-inside-project')
     helpers=trusted_runtime(runroot)
     network=egress.stage_network(sys.modules[__name__],args,operation[0],network)
     # UUID sources are created exactly once, outside every writable child mount.
@@ -1324,7 +1324,7 @@ def run_stage(args, image: str, runroot: Path, workspace: Path, label: str,
             specification=getattr(args,'_application_execution',{})
             stage=next((item for item in specification.get('plan',{}).get('stages',[])
                         if item['id']==task['application_execution']['stage_id']),None)
-            if stage is None:raise LabError('Compiled application stage binding unavailable')
+            if stage is None:raise LabError('Compiled application stage binding unavailable', 'internal-error')
             completion=application_completion.stage_result(stage,result.get('application_completion_context'),
                 result,result.get('application_credentials'))
             result['application_completion']=completion['projection']
@@ -1389,7 +1389,10 @@ def resolve_endpoint_path(args) -> Path:
                  'no-environment': 'Run the environment setup flow: `env discover`, user picks a model, `env save`.',
                  'needs-confirmation': 'Ask the user to confirm the saved environment, then run `env confirm --session ID`.',
                  'broken': 'Ask the user to fix the failing variable or set up a new environment (`env status` explains).'}
-        raise LabError(str(exc), 'environment-' + exc.state, steps.get(exc.state, '')) from None
+        codes = {'needs-session': 'environment-needs-session', 'no-environment': 'environment-no-environment',
+                 'needs-confirmation': 'environment-needs-confirmation', 'broken': 'environment-broken',
+                 'invalid-input': 'environment-invalid-input'}
+        raise LabError(str(exc), codes.get(exc.state, 'environment-broken'), steps.get(exc.state, '')) from None
 
 
 def _suite_admission(args, existing_identity):
@@ -1434,7 +1437,7 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
         if getattr(args,'project',None):
             project=checked_path(Path(args.project));lease=Path(args.lock_file).expanduser().absolute()
             if lease==project or project in lease.parents or project in lease.resolve().parents:
-                raise LabError('The host admission lock must remain outside the project')
+                raise LabError('The host admission lock must remain outside the project', 'path-inside-project')
         private=getattr(args,'_parallel_session',None)
         if existing_lease_identity is not None and private is not None:
             raise AdmissionError('resource-policy-invalid')
@@ -1504,7 +1507,7 @@ def _observe_last_process(attempt):
 def _execute_suite(args,attempt,smoke=False):
     if getattr(args,'compiled_plan',None):
         import application_dispatch
-        if smoke:raise LabError('Compiled application plans require the run command')
+        if smoke:raise LabError('Compiled application plans require the run command', 'invalid-arguments')
         return application_dispatch.execute(args,attempt,sys.modules[__name__])
     runroot=attempt.root;summary=attempt.record
     summary['event_contract']=args.event_contract
@@ -1609,7 +1612,7 @@ def _execute_suite(args,attempt,smoke=False):
             summary['workspace_mode'] = 'new-smoke-workspace'
         else:
             if project is None or not args.plan:
-                raise LabError('run needs --project and --plan')
+                raise LabError('run needs --project and --plan', 'invalid-arguments')
             plan = admitted_plan
             if args.in_place:
                 # Admission covers the complete writable mount; tree_hashes()
@@ -1658,24 +1661,24 @@ def _execute_suite(args,attempt,smoke=False):
             for t in plan[phase]:
                 allowed = args.allow_setup_network if phase == 'setup' else args.allow_check_network
                 if t['network'] == 'inherit' and not allowed:
-                    raise LabError(f'{phase}/{t["name"]} requests networking: review it and explicitly allow that phase')
+                    raise LabError(f'{phase}/{t["name"]} requests networking: review it and explicitly allow that phase', 'network-not-allowed')
         summary['infrastructure']['phase']='preflight'
         endpoint=egress.begin(sys.modules[__name__],args,image,runroot,endpoint,summary['network'])
         boundary_result = run_stage(args, image['id'], runroot, workspace, 'boundary', ['boundary'], network='none', redaction_secrets=redaction_secrets)
         attempt.process(boundary_result)
         if boundary_result['exit_code'] or boundary_result.get('cleanup_confirmed') is not True:
-            raise LabError('Filesystem isolation probe failed; inspect boundary/stderr.log')
+            raise LabError('Filesystem isolation probe failed; inspect boundary/stderr.log', 'isolation-probe-failed')
         api = run_stage(args, image['id'], runroot, workspace, 'preflight', preflight_arguments,
                         endpoint=endpoint, secret=secret, timeout=preflight_timeout, redaction_secrets=redaction_secrets)
         attempt.process(api)
         if api['exit_code'] or api.get('cleanup_confirmed') is not True:
-            raise LabError('Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.')
+            raise LabError('Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.', 'preflight-failed')
         if args.profile == 'browser':
             browser_result = run_stage(args, image['id'], runroot, workspace, 'browser',
                                       ['browser'] + (['--webgl'] if args.software_webgl else []), network='none', redaction_secrets=redaction_secrets)
             attempt.process(browser_result)
             if browser_result['exit_code'] or browser_result.get('cleanup_confirmed') is not True:
-                raise LabError('Real Chromium smoke failed. Inspect browser/stderr.log; do not auto-disable its sandbox.')
+                raise LabError('Real Chromium smoke failed. Inspect browser/stderr.log; do not auto-disable its sandbox.', 'browser-probe-failed')
         summary['infrastructure']['phase']='setup'
         for i, t in enumerate(plan['setup']):
             label = f'setup-{i+1}-{t["name"]}'
@@ -1683,7 +1686,7 @@ def _execute_suite(args,attempt,smoke=False):
                           network=args.network if t['network'] == 'inherit' else 'none', timeout=t['timeout_seconds'], redaction_secrets=redaction_secrets)
             attempt.process(r)
             if r['exit_code'] or r.get('cleanup_confirmed') is not True:
-                raise LabError(f'Setup command failed: {label}')
+                raise LabError(f'Setup command failed: {label}', 'setup-failed')
         summary['infrastructure'].update(status='ready',phase='agents')
         failed = False
         for i, task in enumerate(plan['agents']):
@@ -1696,7 +1699,7 @@ def _execute_suite(args,attempt,smoke=False):
                     ['preflight','--request-timeout',str(limits['request_timeout_seconds'])],endpoint=endpoint,secret=secret,
                     timeout=limits['container_timeout_seconds'],redaction_secrets=redaction_secrets)
                 attempt.process(preflight)
-                if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:raise LabError('Indexed stage preflight failed')
+                if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:raise LabError('Indexed stage preflight failed', 'preflight-failed')
             if indexed:
                 pi_contract.model_configuration(endpoint,args.observed_pi_version)
             label = f'agent-{i+1}-{task["name"]}'
@@ -1899,7 +1902,7 @@ def find_run_dir(args) -> Path:
                   key=lambda p: p.stat().st_mtime)
     if runs:
         return runs[-1]
-    raise LabError(f'No runs found in {results}')
+    raise LabError(f'No runs found in {results}', 'run-not-found')
 
 
 def stage_channels(runroot: Path, stage_label: str) -> tuple[Path, Path]:
@@ -1949,7 +1952,7 @@ def cmd_status(args):
         active = {**desc, **state}
     except (OSError, ValueError, controls.ControlError):
         if getattr(args, 'stage', None):
-            raise LabError('Unknown/ambiguous stage')
+            raise LabError('Unknown/ambiguous stage', 'invalid-stage-control')
         desc = None
     stage_label = active.get('label') or 'unknown'
     heartbeat_file = Path(desc['outbox']) / 'heartbeat.json' if desc else None
@@ -2052,7 +2055,7 @@ def cmd_extend_budget(args):
 def _cmd_extend_budget(args):
     runroot,desc,state = mutable_stage(args)
     wait=float(getattr(args,'wait_seconds',0))
-    if not math.isfinite(wait) or not 0<=wait<=10:raise LabError('wait-seconds must be finite and 0..10')
+    if not math.isfinite(wait) or not 0<=wait<=10:raise LabError('wait-seconds must be finite and 0..10', 'budget-update-refused')
     with controls.lock(runroot,desc['stage_id']):
         desc,state=controls.resolve(runroot,desc['stage_id'])
         controls.check_mutable(desc,state,getattr(args,'revision',None))
@@ -2069,23 +2072,23 @@ def _cmd_extend_budget(args):
 
 def _extend_budget(args,runroot,desc,state):
     budget=controls.read(controls.budget_path(runroot,desc))
-    if budget.get('native_budget_error'):raise LabError('Native budget accounting is unavailable; a new authorized attempt is required')
+    if budget.get('native_budget_error'):raise LabError('Native budget accounting is unavailable; a new authorized attempt is required', 'budget-update-refused')
     if budget['phase']!='active' or time.monotonic()>=budget['deadline_host_monotonic']:
-        raise LabError('Budget update is late or no active supervisor')
+        raise LabError('Budget update is late or no active supervisor', 'budget-update-refused')
     expected=getattr(args,'budget_revision',None)
-    if expected is not None and expected!=budget['revision']:raise LabError('Stale budget revision')
+    if expected is not None and expected!=budget['revision']:raise LabError('Stale budget revision', 'budget-update-refused')
     values=dict(budget['effective_limits'])
     for flag,key in [('turns','max_turns'),('timeout','timeout_seconds'),('tokens','max_total_tokens'),('tool_calls','max_tool_calls')]:
         value=getattr(args,flag,None)
         if value is None:continue
-        if key not in values:raise LabError('Native tool limits must be declared before execution')
-        if not re.fullmatch(r'\+?[0-9]+',str(value)):raise LabError('Budget must be a positive integer or +increment')
+        if key not in values:raise LabError('Native tool limits must be declared before execution', 'budget-update-refused')
+        if not re.fullmatch(r'\+?[0-9]+',str(value)):raise LabError('Budget must be a positive integer or +increment', 'budget-update-refused')
         number=int(str(value).lstrip('+'))
         new=values[key]+number if str(value).startswith('+') else number
         maximum={**controls.LIMIT_MAX, **controls.NATIVE_LIMIT_MAX}[key]
-        if not 0<new<=maximum or new<=values[key]:raise LabError('Budget update must increase within finite allowed bounds')
+        if not 0<new<=maximum or new<=values[key]:raise LabError('Budget update must increase within finite allowed bounds', 'budget-update-refused')
         values[key]=new
-    if values==budget['effective_limits']:raise LabError('No effective budget increase requested')
+    if values==budget['effective_limits']:raise LabError('No effective budget increase requested', 'budget-update-refused')
     request=controls.command_record(desc,state,'extend_budget',{
         'expected_budget_revision':budget['revision'],'limits':values},args._intervention)
     folder=controls.budget_path(runroot,desc).parent/'budget-requests';folder.mkdir(exist_ok=True)
@@ -2105,7 +2108,7 @@ def _cmd_steer(args):
         desc,state = controls.resolve(runroot,desc['stage_id'])
         controls.check_mutable(desc,state,getattr(args,'revision',None))
         data=controls.command_record(desc,state,'steer',{'message':args.message,'interrupt':bool(args.interrupt)},args._intervention)
-        if not isinstance(args.message,str) or not args.message.strip() or len(args.message.encode())>128*1024:raise LabError('Steering message must be nonempty and bounded')
+        if not isinstance(args.message,str) or not args.message.strip() or len(args.message.encode())>128*1024:raise LabError('Steering message must be nonempty and bounded', 'steering-refused')
         controls.audit(runroot,data,'accepted')
         path=Path(desc['inbox'])/'directives';path.mkdir(exist_ok=True)
         controls.atomic(path/(data['id']+'.json'),data,0o644)
@@ -2791,7 +2794,7 @@ def main(argv=None):
         path, raw = load_plan(args.plan, max_chars=None)
         import application_contracts
         if raw.get('document_type') in ('application_plan_source','application_execution_plan'):
-            if args.agent_profile or args.external_inference_bindings:raise LabError('Application inputs bind profiles and inference explicitly')
+            if args.agent_profile or args.external_inference_bindings:raise LabError('Application inputs bind profiles and inference explicitly', 'invalid-arguments')
             final=raw['document_type']=='application_execution_plan'
             plan=(application_contracts.validate_ir(raw) if final else application_contracts.validate_source(raw))
             print(json.dumps({'valid':True,'document_type':plan['document_type'],'stages':len(plan['stages']),

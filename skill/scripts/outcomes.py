@@ -8,7 +8,8 @@ import stat
 import uuid
 
 import stage_control as controls
-from diagnostics import LabError, failure_text
+from diagnostics import LabError, default_remedy, failure_text
+import reasons
 import lab_env
 import secret_store
 from resources import admission_diagnostic
@@ -20,7 +21,9 @@ def failure_fields(exc, admission):
     if admission is not None:
         return admission
     if isinstance(exc, LabError):
-        return {'reason': exc.reason or type(exc).__name__, 'remedy': exc.remedy}
+        # Never a class name: a LabError without a code is the runner's own defect.
+        code = exc.reason if isinstance(exc.reason, str) and exc.reason else reasons.INTERNAL_ERROR
+        return {'reason': code, 'remedy': exc.remedy or default_remedy(code)}
     if type(exc) is CredentialError:
         return {'reason': CredentialError.reason}
     if type(exc) is lab_env.EnvError:
@@ -105,30 +108,10 @@ OUTCOME_ATTRIBUTION={'pass':'none','pass_recovered':'none','pass_assisted':'none
 # caller's input (plan, project, endpoint, key, image choice, options); infrastructure is the
 # host (Docker, admission lock, launch registry, inference queue, the runner itself). A reason
 # absent from this closed table, including any other exception class name, is infrastructure.
-BLOCKED_CONFIGURATION=frozenset((
-    # Class names recorded for uncoded errors whose raise sites validate caller input.
-    'LabError','ScorerError','ProfileError','JSONDecodeError',
-    'application-credentials','browser-policy-invalid','browser-sandbox-blocked','budget-override-invalid',
-    'image-incompatible','image-missing','in-place-inspection-error','in-place-linked-entry','invalid-project','missing-secret',
-    'model-not-found','resource-policy-invalid','secret-store-insecure','unsupported-agent-profile',
-    'python-version',
-    'unsupported-event-contract','unsupported-pi-release','unsupported-pi-settings',
-    'environment-broken','environment-invalid-input','environment-missing','environment-needs-confirmation',
-    'environment-needs-session','environment-no-environment',
-    'confirmation-conflict','confirmation-invalid','context-too-small','environment-corrupt',
-    'invalid-base-url','invalid-endpoint','invalid-session','missing-session',
-    'catalog-insecure','catalog-invalid','credential-unavailable','environment-configuration-changed',
-    'environment-index-stale','environment-not-found','environment-revoked','environment-unconfirmed',
-    'inference-authority-changed','inference-configuration-secret','inference-input-unsafe',
-    'selection-conflict','transient-retries-unsupported','unsupported-api-adapter',
-    'egress-route-unsupported','feature-conflict','network-mode-refused'))
-BLOCKED_INFRASTRUCTURE=frozenset((
-    'docker-cli-missing','docker-context-invalid','docker-daemon-unavailable','docker-error',
-    'docker-permission-denied','docker-remote',
-    'admission-error','admission-lock-insecure','admission-lock-unavailable','host-admission-busy',
-    'host-registry-capacity','host-registry-unsafe','inference-queue-expired','inference-quarantined',
-    'controller_lost','evidence_destination_unavailable','evidence_finalization_failed',
-    'egress-not-contained','egress-relay-exited','egress-cleanup-unconfirmed','egress-proof-unavailable'))
+# Both sets come from reasons.py. The class names are what records of earlier releases carry for
+# errors without a code; they stay configuration so that those records keep their attribution.
+BLOCKED_CONFIGURATION=reasons.codes_with(reasons.CONFIGURATION)|{'LabError','ScorerError','ProfileError','JSONDecodeError'}
+BLOCKED_INFRASTRUCTURE=reasons.codes_with(reasons.INFRASTRUCTURE)
 # Reason codes that name the model endpoint; either spelling of the separator is read.
 ENDPOINT_REASONS={'endpoint-unreachable':'endpoint_unreachable','endpoint-auth-failed':'endpoint_auth_failed',
                   'endpoint-error':'endpoint_error','chat-failed':'endpoint_error'}
