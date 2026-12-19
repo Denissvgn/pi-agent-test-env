@@ -385,8 +385,6 @@ call/FD/control budgets before lookup. Its fixed POSIX adapter retains
 individual C-library returns, including interrupted close, without retries.
 Fresh synthetic macOS and Linux checks do not qualify real credentials, crash
 durability, IPC or a deployment, and the CLI has no registration command.
-The matching `tools/qualification/secret_registration_*.py` paths are maintainer
-aliases for these installed modules.
 
 MIT licensed. This is an independent project, not an official Pi or Docker release.
 

@@ -159,7 +159,34 @@ def collect(repo, number, head):
             'review_decision': decision, 'checks': checks, 'statuses': statuses, 'status_summary': status_summary}
 
 
+class MissingReview(ValueError):
+    """Neither an expected reviewer nor a review of record is named."""
+
+
+def validate_request(repo, number, head, expected_reviewers, required_checks, review_of_record):
+    """Refuse unusable input. Messages are fixed text, so a refusal never repeats the input."""
+    if (not isinstance(repo, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo)
+            or type(number) is not int or number <= 0
+            or not isinstance(head, str) or not re.fullmatch(r'[0-9a-f]{40}', head)):
+        raise ValueError('Use owner/repository, a positive PR number and an exact 40-character head SHA')
+    # A one-shot iterator would be empty when the names are evaluated, so only real sequences are accepted.
+    if not isinstance(expected_reviewers, (list, tuple)) or not isinstance(required_checks, (list, tuple)):
+        raise ValueError('Expected reviewers and required checks must be lists of names')
+    if review_of_record is not None and not isinstance(review_of_record, str):
+        raise ValueError('The review of record must be text')
+    if not expected_reviewers and not (review_of_record or '').strip():
+        raise MissingReview('Without --expect-reviewer, --independent-review TEXT is required to name the review of record')
+    if any(not isinstance(name, str) or not name or name != name.strip() for name in required_checks):
+        raise ValueError('Required check names must be nonempty and have no surrounding whitespace')
+    if any(not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?', name)
+           for name in expected_reviewers):
+        raise ValueError('Expected reviewers must be nonempty GitHub login names')
+    if review_of_record is not None and not review_of_record.strip():
+        raise ValueError('The review of record must not be blank')
+
+
 def evaluate(snapshot, repo, number, head, expected_reviewers, required_checks=(), review_of_record=None):
+    validate_request(repo, number, head, expected_reviewers, required_checks, review_of_record)
     pr = snapshot['pr']; blockers = []
     if pr['head']['sha'] != head:
         blockers.append('PR head differs from the verified head')
@@ -266,30 +293,28 @@ def add_arguments(parser):
     return parser
 
 
+def blocked(args, expected, blocker, error_type):
+    """Receipt for a request that was not evaluated: what was asked for, and no observed or diagnostic text."""
+    return {'schema': 1, 'document_type': 'pr_review_gate', 'status': 'BLOCKED',
+            'repo': args.repo, 'pr': args.pr, 'head': args.head, 'expected_reviewers': expected,
+            'required_checks': [{'name': name, 'state': 'unknown'} for name in args.require_check],
+            'review_of_record': args.independent_review,
+            'blockers': [blocker], 'error_type': error_type}
+
+
 def command(args):
-    if (not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', args.repo)
-            or args.pr <= 0 or not re.fullmatch(r'[0-9a-f]{40}', args.head)):
-        raise ValueError('Use owner/repository, a positive PR number and an exact 40-character head SHA')
     expected = args.expect_reviewer or []
-    if not expected and not (args.independent_review or '').strip():
-        message = 'Without --expect-reviewer, --independent-review TEXT is required to name the review of record'
-        print('usage: pr_review_gate.py [--expect-reviewer NAME] [--independent-review TEXT]; ' + message, file=sys.stderr)
-        blocked = {'schema': 1, 'document_type': 'pr_review_gate', 'status': 'BLOCKED',
-                   'repo': args.repo, 'pr': args.pr, 'head': args.head,
-                   'blockers': [message], 'error_type': 'ValueError'}
-        print(json.dumps(blocked, indent=2))
+    try:
+        validate_request(args.repo, args.pr, args.head, expected, args.require_check, args.independent_review)
+    except MissingReview as exc:
+        print('usage: pr_review_gate.py [--expect-reviewer NAME] [--independent-review TEXT]; ' + str(exc), file=sys.stderr)
+        print(json.dumps(blocked(args, expected, str(exc), 'ValueError'), indent=2))
         return 2
-    if any(not name.strip() for name in args.require_check):
-        raise ValueError('Required check names must be nonempty')
-    if any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?', name) for name in expected):
-        raise ValueError('Expected reviewers must be nonempty GitHub login names')
     try:
         result = evaluate(collect(args.repo, args.pr, args.head), args.repo, args.pr, args.head, expected,
                           required_checks=args.require_check, review_of_record=args.independent_review)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, subprocess.TimeoutExpired) as exc:
-        result = {'schema': 1, 'document_type': 'pr_review_gate', 'status': 'BLOCKED',
-                  'repo': args.repo, 'pr': args.pr, 'head': args.head,
-                  'blockers': ['Review evidence unavailable or incomplete'], 'error_type': type(exc).__name__}
+        result = blocked(args, expected, 'Review evidence unavailable or incomplete', type(exc).__name__)
     print(json.dumps(result, indent=2))
     return 0 if result['status'] == 'PASS' else 2
 
