@@ -2,7 +2,8 @@
 
 Runs are real sealed records of the suite with a synthetic agent stage; some are damaged afterwards. No
 Docker, model or network. Every refusal compares both trees completely, with inodes and modification
-times, so a file that was written and removed again is seen too."""
+times, so a file that was written and removed again is seen too. Only the tests that give a diff to Git
+need Git, and they skip without it; what `diff` prints and `apply` does is checked without it."""
 import contextlib
 import io
 import json
@@ -29,6 +30,7 @@ from test_results import fixture, mocked_suite
 
 AS_ROOT = hasattr(os, 'geteuid') and os.geteuid() == 0
 SHA = 'a' * 64
+needs_git = unittest.skipUnless(shutil.which('git'), 'Git is required to check that git apply accepts the diff')
 
 
 def tree(root):
@@ -71,6 +73,56 @@ def mutate(workspace):
     (workspace / 'gone.txt').unlink()
     os.chmod(workspace / 'tool.sh', 0o755)
     write(workspace / 'new/added.txt', 'added\n')
+
+
+def seed_types(project):
+    seed(project)
+    write(project / 'folder/a/one.txt', '1')
+    write(project / 'folder/two.txt', '2')
+    write(project / 'plain', 'plain')
+    write(project / 'becomes-link', 'text\n')
+    os.symlink('keep.txt', project / 'becomes-file')
+    os.symlink('keep.txt', project / 'moved-link')
+
+
+def change_types(workspace):
+    shutil.rmtree(workspace / 'folder')
+    write(workspace / 'folder', 'a file now\n')
+    (workspace / 'plain').unlink()
+    write(workspace / 'plain/inside/x', 'x')
+    for name in ('becomes-link', 'becomes-file', 'moved-link'):
+        (workspace / name).unlink()
+    os.symlink('tests/check.py', workspace / 'becomes-link')
+    write(workspace / 'becomes-file', 'file\n')
+    os.symlink('./tests/../tool.sh', workspace / 'moved-link')
+    os.symlink('../keep.txt', workspace / 'tests/up')
+
+
+# Old and new content by file name; None is a file that does not exist.
+SHAPES = {'no-newline': ('a\nb', 'a\nc'), 'newline-added': ('a\nb', 'a\nb\n'), 'newline-removed': ('a\nb\n', 'a\nb'),
+          'emptied': ('a\n', ''), 'filled': ('', 'a\n'), 'empty-new': (None, ''), 'empty-gone': ('', None),
+          'crlf': ('a\r\nb\r\n', 'a\r\nc\r\n'), 'form\x0cfeed': ('a\x0cb\nc\n', 'a\x0cb\nd\n'), 'with space': ('a\n', 'b\n'),
+          'new with space': (None, 'b\n'), 'r\u00e9sum\u00e9 \u65e5\u672c': ('a\n', 'b\n'), 'quote"back\\slash': ('a\n', 'b\n'),
+          'tab\tbell\x07new\nline': ('a\n', 'b\n'), 'latin': (b'\xe9\n', b'\xe8\n'), '-- dashes': ('-- a\n', '++ b\n'),
+          'far': ('\n'.join(map(str, range(60))), '\n'.join(str(n) if n not in (3, 30, 31, 59) else 'x' for n in range(60))),
+          'repeated': ('x\n' * 300, 'x\n' * 150 + 'y\n' + 'x\n' * 148)}
+
+
+def seed_shapes(project):
+    seed(project)
+    for name, (old, _) in SHAPES.items():
+        if old is not None:
+            write(project / name, old)
+    write(project / 'both', 'a\n')
+
+
+def change_shapes(workspace):
+    for name, (_, new) in SHAPES.items():
+        (workspace / name).unlink(missing_ok=True)
+        if new is not None:
+            write(workspace / name, new)
+    write(workspace / 'both', 'b\n', 0o755)
+    os.chmod(workspace / 'tool.sh', 0o755)
 
 
 class Base(unittest.TestCase):
@@ -136,26 +188,39 @@ class Base(unittest.TestCase):
     def applied(self):
         return json.loads((self.run_dir / 'apply.json').read_text())
 
+    def copy_project(self, name='copy'):
+        copy = self.top / name
+        shutil.copytree(self.project, copy, symlinks=True)
+        return copy
+
+    def git(self, patch, target, *options):
+        """`git apply` in a directory that is no repository, whatever surrounds this test."""
+        env = {name: value for name, value in os.environ.items() if not name.startswith('GIT_')}
+        env.update(GIT_CEILING_DIRECTORIES=str(self.top), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+        return subprocess.run(['git', 'apply', *options, str(patch)], cwd=target, env=env, capture_output=True)
+
     def git_apply(self, patch, target):
-        env = {**os.environ, 'GIT_CEILING_DIRECTORIES': str(self.top), 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'}
-        for mode in (['--check'], []):
-            done = subprocess.run(['git', 'apply', *mode, str(patch)], cwd=target, env=env, capture_output=True, text=True)
-            self.assertEqual(done.returncode, 0, done.stderr + Path(patch).read_text(errors='replace'))
+        for options in (('--check',), ()):
+            done = self.git(patch, target, *options)
+            self.assertEqual(done.returncode, 0, done.stderr + patch.read_bytes())
 
 
 class NormalPathTests(Base):
-    def test_patch_applies_with_git_and_apply_makes_the_project_equal_to_the_copy(self):
+    @needs_git
+    def test_git_accepts_the_patch_and_makes_the_same_change_as_apply(self):
         self.make()
-        copy = self.top / 'copy'
-        shutil.copytree(self.project, copy, symlinks=True)
-        patch = self.top / 'change.patch'
+        copy, patch = self.copy_project(), self.top / 'change.patch'
         self.assertEqual(self.cli('diff', '--patch', str(patch))[0], 0)
         self.git_apply(patch, copy)
+        self.assertEqual(self.cli('apply', '--yes')[0], 0)
+        self.assertEqual(files(self.project), files(copy))
+
+    def test_apply_makes_the_project_equal_to_the_copy_for_exactly_the_recorded_paths(self):
+        self.make()
         original = files(self.project)
         code, out, err = self.cli('apply', '--yes')
         self.assertEqual((code, err), (0, ''))
         self.assertIn('added=1 modified=2 deleted=1', out)
-        self.assertEqual(files(self.project), files(copy))
         # Equal to the copy of the run for exactly the recorded paths; the rest is as it was.
         changed = set(json.loads((self.run_dir / 'changes.json').read_text()))
         self.assertEqual(changed, {'edit.txt', 'gone.txt', 'tool.sh', 'new/added.txt'})
@@ -198,38 +263,27 @@ class NormalPathTests(Base):
         self.assertEqual((document['document_type'], document['status'], document['exit_code']), ('run_apply', 'APPLIED', 0))
         self.assertEqual((self.project / 'edit.txt').read_text(), 'one\n2\nthree\n')
 
-    def test_type_changes_and_links(self):
-        def start(project):
-            seed(project)
-            write(project / 'folder/a/one.txt', '1')
-            write(project / 'folder/two.txt', '2')
-            write(project / 'plain', 'plain')
-            write(project / 'becomes-link', 'text\n')
-            os.symlink('keep.txt', project / 'becomes-file')
-            os.symlink('keep.txt', project / 'moved-link')
-
-        def change(workspace):
-            shutil.rmtree(workspace / 'folder')
-            write(workspace / 'folder', 'a file now\n')
-            (workspace / 'plain').unlink()
-            write(workspace / 'plain/inside/x', 'x')
-            for name in ('becomes-link', 'becomes-file', 'moved-link'):
-                (workspace / name).unlink()
-            os.symlink('tests/check.py', workspace / 'becomes-link')
-            write(workspace / 'becomes-file', 'file\n')
-            os.symlink('./tests/../tool.sh', workspace / 'moved-link')
-            os.symlink('../keep.txt', workspace / 'tests/up')
-        self.make(start, change)
-        copy, patch = self.top / 'copy', self.top / 'p'
-        shutil.copytree(self.project, copy, symlinks=True)
+    @needs_git
+    def test_git_accepts_type_changes_and_links(self):
+        self.make(seed_types, change_types)
+        copy, patch = self.copy_project(), self.top / 'p'
         self.assertEqual(self.cli('diff', '--patch', str(patch))[0], 0)
         self.git_apply(patch, copy)
+        (copy / '.env').unlink()
+        self.assertEqual(files(copy), files(self.workspace))
+
+    def test_type_changes_and_links(self):
+        self.make(seed_types, change_types)
+        code, out, err = self.cli('diff')
+        self.assertEqual((code, err), (0, ''))
+        # A file that becomes a link is two parts of the diff, and a link is shown by its text.
+        self.assertEqual(out.count('diff --git a/becomes-link b/becomes-link\n'), 2)
+        self.assertIn('new file mode 120000', out)
+        self.assertIn('+tests/check.py\n\\ No newline at end of file\n', out)
         code, out, err = self.cli('apply', '--yes')
         self.assertEqual(code, 0, out + err)
         (self.project / '.env').unlink()
-        (copy / '.env').unlink()
         self.assertEqual(files(self.project), files(self.workspace))
-        self.assertEqual(files(copy), files(self.workspace))
         # A type change is a deletion and then an addition.
         rows = [(row['action'], row['path']) for row in self.applied()['applied']]
         for name in ('becomes-link', 'becomes-file'):
@@ -821,58 +875,58 @@ class ConfirmationTests(Base):
 
 
 class DiffTests(Base):
-    def test_patch_accepts_every_text_shape(self):
-        shapes = {'no-newline': ('a\nb', 'a\nc'), 'newline-added': ('a\nb', 'a\nb\n'), 'newline-removed': ('a\nb\n', 'a\nb'),
-                  'emptied': ('a\n', ''), 'filled': ('', 'a\n'), 'empty-new': (None, ''), 'empty-gone': ('', None),
-                  'crlf': ('a\r\nb\r\n', 'a\r\nc\r\n'), 'form\x0cfeed': ('a\x0cb\nc\n', 'a\x0cb\nd\n'), 'with space': ('a\n', 'b\n'),
-                  'new with space': (None, 'b\n'), 'r\u00e9sum\u00e9 \u65e5\u672c': ('a\n', 'b\n'), 'quote"back\\slash': ('a\n', 'b\n'),
-                  'tab\tbell\x07new\nline': ('a\n', 'b\n'), 'latin': (b'\xe9\n', b'\xe8\n'), '-- dashes': ('-- a\n', '++ b\n'),
-                  'far': ('\n'.join(map(str, range(60))), '\n'.join(str(n) if n not in (3, 30, 31, 59) else 'x' for n in range(60))),
-                  'repeated': ('x\n' * 300, 'x\n' * 150 + 'y\n' + 'x\n' * 148)}
+    # By line, and with the one replacement that stands in for a comparison that is too large.
+    LIMITS = (('compared', change_diff.PAIR_LIMIT), ('replaced', 0))
 
-        def start(project):
-            seed(project)
-            for name, (old, _) in shapes.items():
-                if old is not None:
-                    write(project / name, old)
-            write(project / 'both', 'a\n')
-
-        def change(workspace):
-            for name, (_, new) in shapes.items():
-                (workspace / name).unlink(missing_ok=True)
-                if new is not None:
-                    write(workspace / name, new)
-            write(workspace / 'both', 'b\n', 0o755)
-            os.chmod(workspace / 'tool.sh', 0o755)
-        self.make(start, change)
-        patch = self.top / 'p'
-        for limit in (change_diff.PAIR_LIMIT, 0):
-            with self.subTest(limit=limit), mock.patch.object(change_diff, 'PAIR_LIMIT', limit):
-                copy = self.top / f'copy{limit}'
-                shutil.copytree(self.project, copy, symlinks=True)
-                code, _, err = self.cli('diff', '--patch', str(patch))
-                self.assertEqual((code, err), (0, ''))
+    @needs_git
+    def test_git_accepts_every_text_shape(self):
+        self.make(seed_shapes, change_shapes)
+        for name, limit in self.LIMITS:
+            with self.subTest(limit=name), mock.patch.object(change_diff, 'PAIR_LIMIT', limit):
+                copy, patch = self.copy_project('copy-' + name), self.top / (name + '.patch')
+                self.assertEqual(self.cli('diff', '--patch', str(patch))[0], 0)
                 self.git_apply(patch, copy)
                 (copy / '.env').unlink()
                 self.assertEqual(files(copy), files(self.workspace))
+
+    def test_every_text_shape_is_in_the_diff_and_its_names_are_quoted(self):
+        self.make(seed_shapes, change_shapes)
+        for name, limit in self.LIMITS:
+            with self.subTest(limit=name), mock.patch.object(change_diff, 'PAIR_LIMIT', limit):
+                patch = self.top / (name + '.patch')
+                code, _, err = self.cli('diff', '--patch', str(patch))
+                self.assertEqual((code, err), (0, ''))
                 self.assertEqual(self.cli('diff')[0], 0)
                 self.assertEqual(self.raw, patch.read_bytes())
+                lines = self.raw.split(b'\n')
+                self.assertEqual(sum(line.startswith(b'diff --git ') for line in lines), len(SHAPES) + 2)  # both, tool.sh
                 # No control character of a name is in the headers.
-                headers = [line for line in self.raw.split(b'\n') if line.startswith((b'diff --git', b'--- ', b'+++ '))]
+                headers = [line for line in lines if line.startswith((b'diff --git', b'--- ', b'+++ '))]
                 self.assertFalse(any(byte < 32 and byte != 9 for line in headers for byte in line))
-                patch.unlink()
+                self.assertIn(b'+++ "b/tab\\tbell\\anew\\nline"', lines)
+                self.assertIn(b'+++ b/with space\t', lines)
+                # The executable bit is in the diff, with and without a change of the content.
+                for path in (b'both', b'tool.sh'):
+                    header = b'diff --git a/%s b/%s\nold mode 100644\nnew mode 100755\n' % (path, path)
+                    self.assertIn(header, self.raw)
 
-    def test_binary_file_is_listed_and_the_patch_is_refused_by_git_not_silently_short(self):
+    def test_binary_file_is_listed_without_its_content(self):
         self.make(mutate=lambda workspace: (mutate(workspace), write(workspace / 'image', b'\0\1')))
         code, out, err = self.cli('diff')
         self.assertEqual(code, 0)
         self.assertIn('Binary files /dev/null and b/image differ', out)
+        self.assertNotIn('\0', out)
         self.assertIn('1 binary', err)
-        write(self.top / 'p', self.raw)
-        done = subprocess.run(['git', 'apply', '--check', str(self.top / 'p')], cwd=self.project, capture_output=True, text=True)
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn('image', done.stderr)
         self.assertIn('image | binary', self.cli('diff', '--stat')[1])
+
+    @needs_git
+    def test_git_refuses_a_diff_with_a_binary_file_instead_of_leaving_it_out(self):
+        self.make(mutate=lambda workspace: (mutate(workspace), write(workspace / 'image', b'\0\1')))
+        patch = self.top / 'p'
+        self.assertEqual(self.cli('diff', '--patch', str(patch))[0], 0)
+        done = self.git(patch, self.project, '--check')
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(b'image', done.stderr)
 
     def test_changed_project_prints_the_paths_only(self):
         self.make()
