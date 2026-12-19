@@ -2240,6 +2240,8 @@ def cmd_doctor(args) -> int:
     checks = []
 
     def add(check_name, status, detail, reason='', **fields):
+        if status in ('fail', 'warn'):
+            detail = lab_env.redacted(detail)
         item = {'check': check_name, 'status': status, 'detail': detail}
         if reason:
             item['reason'] = reason

@@ -109,5 +109,70 @@ class CommandFailureRedactionTests(unittest.TestCase):
                     self.assertEqual('Traceback (most recent call last):' in output, debug == '1')
 
 
+class ReportedFailureRedactionTests(unittest.TestCase):
+    """Commands that print their failure as a JSON report rather than through the failure printer."""
+    BASE_URL = 'https://leak.invalid/v1'
+
+    def run_command(self, root, argv, source, listing_error=None, docker_error=None):
+        endpoint = {'base_url': self.BASE_URL, 'model': 'fixture-model', 'context_window': 8192,
+                    'max_tokens': 1024, 'api_key_env': 'FIXTURE_INFERENCE_KEY'}
+        path = root / 'endpoint.json'
+        path.write_text(json.dumps(endpoint))
+        environment = {'PI_LAB_SECRETS_DIR': str(root / 'secrets'), 'PI_LAB_DEBUG': '0'}
+        if source == 'env':
+            environment['FIXTURE_INFERENCE_KEY'] = INFERENCE_KEY
+        else:
+            lab.secret_store.write_secret('FIXTURE_INFERENCE_KEY', INFERENCE_KEY, root / 'secrets')
+        out, err = io.StringIO(), io.StringIO()
+        echo = f'echo {INFERENCE_KEY} from {self.BASE_URL}'
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, environment))
+            stack.enter_context(mock.patch.object(lab.lab_env, 'load_saved', return_value=(endpoint, {})))
+            stack.enter_context(mock.patch.object(lab.lab_env, 'read_session', return_value={
+                'confirmed_fingerprint': lab.lab_env.fingerprint_of(endpoint)}))
+            stack.enter_context(mock.patch.object(lab.lab_env, 'http_json', side_effect=ValueError(echo)))
+            stack.enter_context(mock.patch('urllib.request.build_opener', side_effect=OSError(echo)))
+            stack.enter_context(mock.patch.object(lab, 'docker_info', side_effect=lab.LabError(echo)))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            code = lab.cli([*argv.replace('ENDPOINT', str(path)).split()])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_environment_reports_hide_the_resolved_key_and_endpoint_url(self):
+        cases = (('check', 'env check --no-chat', 12, ('state', 'reason', 'detail')),
+                 ('status', 'env status --session fixture', 12, None),
+                 ('discover', f'env discover --base-url {self.BASE_URL} --api-key-env FIXTURE_INFERENCE_KEY', 12,
+                  ('state', 'reason', 'detail')))
+        for source in ('env', 'store'):
+            for name, argv, expected, keys in cases:
+                with self.subTest(command=name, source=source), tempfile.TemporaryDirectory() as directory:
+                    code, out, err = self.run_command(Path(directory), argv, source)
+                    self.assertEqual(code, expected, err)
+                    report = json.loads(out)
+                    # The status report also lists the saved environment, whose URL is not an error message.
+                    shown = report['detail'] if name == 'status' else out
+                    for value in (INFERENCE_KEY, 'leak.invalid'):
+                        self.assertNotIn(value, shown)
+                        self.assertNotIn(value, err)
+                    self.assertEqual(report['state'], 'broken')
+                    self.assertIn('<REDACTED>', report['detail'])
+                    if keys:
+                        self.assertEqual(tuple(report), keys)
+
+    def test_doctor_failure_details_hide_the_resolved_key_and_endpoint_url(self):
+        for source in ('env', 'store'):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as directory:
+                code, out, err = self.run_command(Path(directory), 'doctor --endpoint ENDPOINT', source)
+                self.assertEqual(code, 2, err)
+                checks = {item['check']: item for item in json.loads(out)['checks']}
+                # The Docker check runs before the key is resolved, so only its URL is known to hide.
+                for name in ('docker', 'endpoint-host-reachability'):
+                    self.assertEqual(checks[name]['status'], 'fail')
+                    self.assertIn('<REDACTED>', checks[name]['detail'])
+                    self.assertNotIn('leak.invalid', checks[name]['detail'])
+                self.assertNotIn(INFERENCE_KEY, checks['endpoint-host-reachability']['detail'])
+                self.assertNotIn(INFERENCE_KEY, err)
+
+
 if __name__ == '__main__':
     unittest.main()
