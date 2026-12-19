@@ -72,8 +72,8 @@ class AsciiCaseTests(unittest.TestCase):
         # U+212A KELVIN SIGN lower-cases to "k"; U+0130 and U+0131 are the
         # dotted capital I and the dotless small i.
         for host in (
-            "host.doc\u212ber.internal",
-            "gateway.doc\u212ber.internal",
+            "host.doc\u212aer.internal",
+            "gateway.doc\u212aer.internal",
             "HOST.DOC\u212aER.INTERNAL",
             "host.docker.\u0130nternal",
             "host.docker.\u0131nternal",
