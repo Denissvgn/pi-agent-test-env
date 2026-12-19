@@ -103,6 +103,17 @@ def norm_arch(value: str) -> str:
     return {'aarch64': 'arm64', 'arm64': 'arm64', 'x86_64': 'amd64', 'amd64': 'amd64'}.get(value, value)
 
 
+def docker_failure(prefix: str, text: str, reason: str) -> LabError:
+    """A Docker blocker whose message keeps the first line to 300 characters, cut after known keys are hidden.
+
+    The uncut line travels in `uncut` so that `doctor`, which learns its keys later, can hide them before it cuts."""
+    line = first_line(text, None)
+    shown = application_credentials.Redactor(secret_store.diagnostic_secrets()).value(line)[:300]
+    error = LabError(f'{prefix}: {shown}', reason, remedy(reason))
+    error.uncut = (prefix, line)
+    return error
+
+
 def docker_info() -> dict:
     """`docker info`, with permission/daemon/CLI failures turned into actionable blockers."""
     if not shutil.which('docker'):
@@ -110,20 +121,18 @@ def docker_info() -> dict:
     try:
         result = command(['docker', 'info', '--format', '{{json .}}'], timeout=30, required=False)
     except LabError as exc:
-        reason = classify_docker_error(str(exc))
-        raise LabError(f'Docker check failed: {first_line(str(exc))}', reason, remedy(reason)) from None
+        raise docker_failure('Docker check failed', str(exc), classify_docker_error(str(exc))) from None
     if getattr(result, 'returncode', 0):
         text = (getattr(result, 'stderr', '') or '') + '\n' + (getattr(result, 'stdout', '') or '')
-        reason = classify_docker_error(text)
-        raise LabError(f'Docker daemon is not usable: {first_line(getattr(result, "stderr", "") or text)}', reason, remedy(reason))
+        raise docker_failure('Docker daemon is not usable', getattr(result, 'stderr', '') or text,
+                             classify_docker_error(text))
     try:
         info = json.loads(result.stdout)
     except ValueError:
         raise LabError('docker info returned non-JSON output', 'docker-error', remedy('docker-error')) from None
     if info.get('ServerErrors'):
         text = ' '.join(map(str, info['ServerErrors']))
-        reason = classify_docker_error(text)
-        raise LabError(f'Docker daemon is not usable: {first_line(text)}', reason, remedy(reason))
+        raise docker_failure('Docker daemon is not usable', text, classify_docker_error(text))
     return info
 
 
@@ -2239,7 +2248,11 @@ def cmd_doctor(args) -> int:
     """Check every prerequisite and report all blockers at once, each with a remedy."""
     checks = []
 
-    def add(check_name, status, detail, reason='', **fields):
+    cuts = {}
+
+    def add(check_name, status, detail, reason='', cut=None, **fields):
+        if cut:
+            cuts[check_name] = cut
         item = {'check': check_name, 'status': status, 'detail': detail}
         if reason:
             item['reason'] = reason
@@ -2254,7 +2267,10 @@ def cmd_doctor(args) -> int:
         docker_ok = True
         add('docker', 'ok', f'Docker {info.get("ServerVersion")} ({info.get("OSType")}/{norm_arch(info.get("Architecture", ""))})')
     except LabError as exc:
-        add('docker', 'fail', str(exc), exc.reason or 'docker-error')
+        prefix, line = getattr(exc, 'uncut', (None, None))
+        # Docker's line is cut only after the final pass hides the keys, which are resolved further down.
+        add('docker', 'fail', f'{prefix}: {line}' if prefix else str(exc), exc.reason or 'docker-error',
+            cut=len(prefix) + 2 + 300 if prefix else None)
     if docker_ok:
         try:
             context = command(['docker', 'context', 'show']).stdout.strip()
@@ -2352,12 +2368,17 @@ def cmd_doctor(args) -> int:
                 add('pi-release-contract', 'ok', selected['id'])
                 checks.append(_tmp_check(args, probed_image))
             except LabError as exc:
-                add('image-probe', 'fail', str(exc)[:1000], exc.reason or 'image-missing', image=args.image)
+                add('image-probe', 'fail', lab_env.redacted(str(exc))[:1000], exc.reason or 'image-missing', image=args.image)
 
     if getattr(args, 'egress_proof', False):
         checks.append(egress.doctor(sys.modules[__name__], args) if docker_ok
                       else {'check': 'egress-containment', 'status': 'skip', 'detail': 'Docker unavailable'})
 
+    # Every failing and warning row is redacted once, here, whichever code appended it.
+    checks = [lab_env.redacted_row(c) if c['status'] in ('fail', 'warn') else c for c in checks]
+    for c in checks:
+        if c['check'] in cuts:
+            c['detail'] = c['detail'][:cuts[c['check']]]
     blockers = [c for c in checks if c['status'] == 'fail']
     report = {'status': 'BLOCKED' if blockers else 'READY', 'checks': checks,
               'scope': 'Prerequisite diagnostics; Pi release admission is observed only with --probe-image',

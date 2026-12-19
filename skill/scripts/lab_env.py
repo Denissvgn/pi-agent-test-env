@@ -247,6 +247,26 @@ def normalize_base_url(value: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, path, '', ''))
 
 
+def redacted(text: str) -> str:
+    """Hide resolved keys and endpoint URLs, as the command failure printer does."""
+    from application_credentials import Redactor
+    from diagnostics import failure_text
+    return failure_text(text, Redactor(secret_store.diagnostic_secrets()))
+
+
+def redacted_row(row: dict) -> dict:
+    """A doctor row with every text in it redacted, nested texts included; its check, status, reason and remedy stay."""
+    def walk(value):
+        if isinstance(value, str):
+            return redacted(value)
+        if isinstance(value, dict):
+            return {key: walk(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        return value
+    return {key: item if key in ('check', 'status', 'reason', 'remedy') else walk(item) for key, item in row.items()}
+
+
 def classify_http(exc: Exception) -> tuple[str, str]:
     if isinstance(exc, HTTPError):
         return ('endpoint-auth-failed' if exc.code in (401, 403) else 'endpoint-unreachable'), f'HTTP {exc.code}'
@@ -367,7 +387,7 @@ def evaluate(session: str | None, check: bool = True, store=None, chat: bool = F
     try:
         saved = load_saved()
     except EnvError as exc:
-        return {'state': 'broken', 'reason': exc.reason, 'detail': str(exc), 'session': session,
+        return {'state': 'broken', 'reason': exc.reason, 'detail': redacted(str(exc)), 'session': session,
                 'next': 'Ask the user to set up a new environment (discover, then save) or clear the corrupt one.'}
     if not saved:
         return {'state': 'no-environment', 'session': session,
@@ -386,7 +406,7 @@ def evaluate(session: str | None, check: bool = True, store=None, chat: bool = F
         try:
             report['health'] = health_check(endpoint, store, chat=chat)
         except EnvError as exc:
-            report.update(state='broken', reason=exc.reason, detail=str(exc),
+            report.update(state='broken', reason=exc.reason, detail=redacted(str(exc)),
                           next='Tell the user what failed and ask: fix the variable (key/URL/model) or set up a '
                                'new environment. Do not silently fall back to another server or model.')
             return report
@@ -555,10 +575,10 @@ def run(args, validate_endpoint, store=None) -> int:
             return 0
         return save(args, validate_endpoint, store, out)
     except EnvError as exc:
-        out({'state': exc.state, 'reason': exc.reason, 'detail': str(exc)})
+        out({'state': exc.state, 'reason': exc.reason, 'detail': redacted(str(exc))})
         return EXIT_CODES.get(exc.state, 2)
     except secret_store.SecretError as exc:
-        out({'state': 'broken', 'reason': 'secret-store-insecure', 'detail': str(exc)})
+        out({'state': 'broken', 'reason': 'secret-store-insecure', 'detail': redacted(str(exc))})
         return EXIT_BROKEN
 
 
