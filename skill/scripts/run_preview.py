@@ -12,6 +12,7 @@ from pathlib import Path
 
 from diagnostics import LabError
 import ownership_registry
+import resources
 
 # Stand-ins for values that exist only when a run starts. They pass the checks of the real functions
 # (a run id is a label value, a platform a name) and are replaced by their <placeholder> in the document.
@@ -103,7 +104,7 @@ def build(lab, args, admitted) -> dict:
     # daemon's clamp would apply and the platform left to the daemon.
     launch = argparse.Namespace(**vars(args))
     launch.platform = args.platform or PLATFORM
-    launch.memory, launch.cpus = runtime['memory'], runtime['cpus']
+    launch.memory, launch.cpus = resources.mebibytes(resources.memory_bytes(runtime['memory'])), runtime['cpus']
     launch.pids_limit, launch.jobs = runtime['pids_limit'], runtime['jobs']
     launch._attempt_identity = {'run_id': RUN}
     launch.native_platform = NATIVE

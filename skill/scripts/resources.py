@@ -340,6 +340,11 @@ def requested_policy(args):
     return validate_policy(result)
 
 
+def mebibytes(size: int) -> str:
+    """A memory size as the runner passes it to Docker: whole MiB with an `m`."""
+    return str(size // (1024 ** 2)) + 'm'
+
+
 def configure(args, docker_info):
     """Clamp against total resources allocated to the daemon, not host os.cpu_count()."""
     requested = copy.deepcopy(getattr(args, '_resource_request', None) or requested_policy(args))
@@ -358,7 +363,7 @@ def configure(args, docker_info):
         raise DockerResourcesError('Docker allocation is too small for the configured host-budget fractions')
     for section in ('runtime', 'build'):
         effective[section]['cpus'] = min(float(requested[section]['cpus']), cap_cpu)
-        effective[section]['memory'] = str(min(memory_bytes(requested[section]['memory']), cap_mem) // (1024 ** 2)) + 'm'
+        effective[section]['memory'] = mebibytes(min(memory_bytes(requested[section]['memory']), cap_mem))
     jobs = max(1, math.floor(effective['runtime']['cpus']))
     effective['runtime']['jobs'] = min(requested['runtime']['jobs'], jobs)
     effective['build']['max_parallelism'] = min(requested['build']['max_parallelism'], max(1, math.floor(effective['build']['cpus'])))

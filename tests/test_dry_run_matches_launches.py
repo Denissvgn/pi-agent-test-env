@@ -19,8 +19,6 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fake_docker
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skill' / 'scripts'))
-import resources
 
 ROOT = Path(__file__).resolve().parents[1] / 'skill'
 PLAN = {'schema': 1, 'required_paths': ['SPEC.md'],
@@ -100,18 +98,10 @@ class Case(unittest.TestCase):
             out.append(item)
         if not platform_given and '--platform' in out:
             out[out.index('--platform') + 1] = '<platform>'
-        return self.memory_in_bytes(out)
-
-    @staticmethod
-    def memory_in_bytes(argv):
-        """The run spells the memory limit in MiB ('4096m'), the document as requested ('4g'): the same value."""
-        out = list(argv)
-        for option in ('--memory', '--memory-swap'):
-            out[out.index(option) + 1] = str(resources.memory_bytes(out[out.index(option) + 1]))
         return out
 
     def normalized_dry(self, argv):
-        return self.memory_in_bytes([re.sub(r'\.pi-lab/<segment-id>', '.pi-lab/<stage-id>', item) for item in argv])
+        return [re.sub(r'\.pi-lab/<segment-id>', '.pi-lab/<stage-id>', item) for item in argv]
 
     def assertMatches(self, document, launches, timeouts, run_dir, *, platform_given=False):
         stages = document['stages']

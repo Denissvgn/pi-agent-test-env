@@ -656,7 +656,7 @@ class DryRunTests(Fixture):
         self.assertEqual(document['plan']['agents'][0]['max_turns'], 7)
         self.assertEqual(document['limits']['resources_requested']['memory'], '2g')
         probe = document['stages'][0]['docker_arguments']
-        self.assertEqual(probe[probe.index('--memory') + 1], '2g')
+        self.assertEqual(probe[probe.index('--memory') + 1], '2048m')  # as the run spells it
         self.assertEqual(probe[probe.index('--platform') + 1], 'linux/arm64')
         self.assertIn('never above', document['limits']['resources_effective'])
 
