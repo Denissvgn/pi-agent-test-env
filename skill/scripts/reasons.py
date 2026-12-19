@@ -116,6 +116,21 @@ TABLE = (
            'The Docker daemon is remote, but bind sources must exist on the daemon host.',
            ('This runner needs a local daemon because bind sources must exist on the daemon host. '
             'Run the orchestrator on that host.')),
+    Reason('docker-too-old', INFRASTRUCTURE,
+           'The Docker engine is older than 25.0, the minimum of this runner.',
+           ('Upgrade Docker Engine or Docker Desktop to 25.0 or later, then re-run `doctor`. (25.0 is the '
+            'version of the engine, which `docker version` shows under Server; Docker Desktop has its own '
+            'version number.)')),
+    Reason('unsupported-engine', INFRASTRUCTURE,
+           'The container engine behind the docker command is Podman, not Docker.',
+           ('Install Docker Engine or Docker Desktop and make the `docker` command use it: remove the '
+            'podman-docker shim, or select a Docker context or DOCKER_HOST that does not lead to Podman. '
+            'Then re-run `doctor`.')),
+    Reason('feature-requires-arm64', CONFIGURATION,
+           'The plan or the options use a feature that only a native ARM64 Docker daemon offers.',
+           ('Run on a host whose Docker daemon is native linux/arm64 (emulation with --platform does not '
+            'qualify), or leave the feature named in the message out: the native tool budget fields of the '
+            'plan, the compiled plan, or --browser-sandbox-policy chromium-userns.')),
     Reason('docker-unavailable', INFRASTRUCTURE,
            'Docker has no usable Linux container engine for this runner.',
            ('Switch Docker to Linux containers (Docker Desktop: use the Linux engine), then re-run '
@@ -149,8 +164,9 @@ TABLE = (
            'The Python interpreter is older than the supported floor.',
            'Install Python 3.12 or later, then re-run `doctor`.'),
     Reason('platform-unsupported', CONFIGURATION,
-           'The selected platform is neither linux/arm64 nor linux/amd64.',
-           'Pass --platform linux/arm64 or linux/amd64, matching the Docker daemon and the image.'),
+           'The selected platform is neither linux/arm64 nor linux/amd64, or the host is native Windows.',
+           ('Pass --platform linux/arm64 or linux/amd64, matching the Docker daemon and the image. On '
+            'Windows, run the command inside WSL 2.')),
     Reason('root-user-refused', CONFIGURATION,
            'The runner was started as root without an explicit non-zero --uid.',
            ('Run as a non-root host user, or pass a non-zero --uid and prepare the ownership of the '

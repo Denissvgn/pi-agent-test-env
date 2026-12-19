@@ -711,6 +711,7 @@ def cleanup_owned(root,intent,metadata,lab):
             if item['already_clean']:observations.append({'container':name,'cleanup':'previously_confirmed'});continue
             result=lab.command(['docker','container','inspect',name,'--format','{{json .Mounts}}\n{{.Image}}'],timeout=10,required=False)
             if result.returncode:
+                # A stage descriptor names no launch id, so no label query can prove this; other text stays unknown.
                 if 'No such container' not in result.stderr:raise ExperimentStateError('Cannot independently inspect abandoned writer; pending cells retained')
                 observations.append({'container':name,'cleanup':'confirmed_absent'});continue
             lines=result.stdout.splitlines();mounts=json.loads(lines[0])

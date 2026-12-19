@@ -54,9 +54,11 @@ Set `SKILL_DIR` to the complete installed skill directory before commands below.
 No Docker builds or model calls occur during export. Archives must be staged in
 an empty directory and verified before any authorized installation/update.
 
-Prerequisites on the parent host: Python 3.12+, local Docker Engine or Docker
-Desktop running Linux containers, and Buildx when building. Linux/macOS/WSL are
-supported; native PowerShell/Windows Python is not supported by the POSIX lock.
+Prerequisites on the parent host: Python 3.12+, local Docker Engine 25.0 or later
+(or a Docker Desktop that contains one) running Linux containers, and Buildx when
+building. Podman is not supported, also not behind a `docker` shim. Linux/macOS/WSL
+are supported; native PowerShell/Windows Python is not supported by the POSIX lock,
+and every command says so in one line and exits with 2.
 No host Python packages are needed by the runner. Children need a compatible Pi
 release; the image probe verifies flags before work starts.
 
@@ -276,7 +278,7 @@ budget as the test; large browser runs may require a reviewed bounded increase.
 
 ## Prerequisites Diagnostics & Secret Store
 
-- **Diagnostic Doctor:** Validate host Python, Docker engine & context, host-side endpoint reachability, model endpoint configuration, and secret store in a single diagnostic pass:
+- **Diagnostic Doctor:** Validate host Python, Docker engine, its version & context, the features its platform offers, host-side endpoint reachability, model endpoint configuration, and secret store in a single diagnostic pass:
   ```bash
   python3 "$SKILL_DIR/scripts/pi_lab.py" doctor --image "$IMAGE" --session "$SESSION"
   ```

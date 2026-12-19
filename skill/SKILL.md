@@ -26,9 +26,9 @@ version; 0.87.1 and 1.2.0 were deferred from its qualification. See
 Resolve `SKILL_DIR` to this complete installed folder; scripts, runtime, assets,
 examples, docker and references must remain beside SKILL.md. See
 [HARNESSES.md](references/HARNESSES.md) for parent discovery paths and evidence limits.
-The parent needs Python 3.12+, a local Linux Docker daemon and shell access on
-macOS/Linux/WSL. Builds need Buildx. Native Windows Python is unsupported by the
-POSIX host lock. Use the host/daemon's native Linux architecture; on Apple Silicon
+The parent needs Python 3.12+, a local Linux Docker daemon (Docker Engine 25.0 or
+later; Podman is refused) and shell access on macOS/Linux/WSL. Builds need Buildx.
+Native Windows Python is unsupported by the POSIX host lock; use WSL 2. Use the host/daemon's native Linux architecture; on Apple Silicon
 select `linux/arm64` explicitly and verify image architecture before launch.
 Cross-architecture emulation requires explicit user authorization.
 

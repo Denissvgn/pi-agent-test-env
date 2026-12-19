@@ -21,13 +21,16 @@ class RegistryTests(unittest.TestCase):
                    'sha256:'+'a'*64,'/opt/pi-lab/worker.py','check']
     def intent(self):return self.registry.intent(self.argv,'pi-lab-fixture',{'trial':'fixture'},self.root/'run')
     def reply(self,code=0,body='',error=''):return type('Reply',(),{'returncode':code,'stdout':body,'stderr':error})()
+    def missing(self,error='No such container',listed=''):
+        """Docker without the container: every inspect fails with `error`, the label query lists `listed`."""
+        return lambda argv:self.reply(body=listed) if argv[:2]==['docker','ps'] else self.reply(1,error=error)
     def observed(self,record):
         return [{'Image':record['image'],'Config':{'Labels':{registry.LABEL:record['launch_id'],registry.REGISTRY_LABEL:self.registry.registry_id}},
                  'Mounts':[{'Source':record['mounts'][0]['source'],'Destination':'/opt/pi-control','RW':False}]}]
 
     def test_durable_intent_before_launch_and_recovery_without_launch(self):
         record,argv=self.intent();self.assertEqual(self.registry.load(),[record]);self.assertIn(registry.LABEL+'='+record['launch_id'],argv)
-        self.command.return_value=self.reply(1,error='No such container')
+        self.command.side_effect=self.missing()
         changed=registry.Registry(self.registry.root,self.command,self.clean)
         self.assertNotEqual(changed.generation,record['generation']);changed.reconcile()
         self.clean.assert_called_once_with(self.root/'run');self.assertEqual(changed.load()[0]['status'],'released')
@@ -160,7 +163,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_owner_pid_reuse_cannot_establish_or_prevent_cleanup(self):
         record,_=self.intent();record['owner_pid']=os.getpid();self.registry.write(record)
-        self.command.side_effect=[self.reply(body=json.dumps(self.observed(record))),self.reply(),self.reply(1,error='No such container')]
+        self.command.side_effect=[self.reply(body=json.dumps(self.observed(record))),self.reply(),self.reply(1,error='No such container'),self.reply()]
         self.registry.reconcile();self.assertEqual(self.command.call_args_list[1].args[0],['docker','rm','--force','pi-lab-fixture'])
         self.clean.assert_called_once();self.assertEqual(self.registry.load()[0]['status'],'released')
 
@@ -174,7 +177,7 @@ class RegistryTests(unittest.TestCase):
         record,_=self.intent();self.command.return_value=self.reply(1,error='daemon unavailable')
         with self.assertRaises(registry.RegistryError):self.registry.reconcile()
         self.assertEqual(self.registry.load()[0]['status'],'intent')
-        self.command.return_value=self.reply(1,error='No such container');self.clean.side_effect=ValueError('fixture purge uncertainty')
+        self.command.side_effect=self.missing();self.clean.side_effect=ValueError('fixture purge uncertainty')
         with self.assertRaises(ValueError):self.registry.reconcile()
         self.assertEqual(self.registry.load()[0]['status'],'absent')
 
@@ -703,14 +706,16 @@ class ApplicationHelperImmutableAbsenceTests(unittest.TestCase):
                 self.record['container_id']=identifier;self.registry.write(self.record)
                 self.assertFalse(self.registry.confirm_absent(self.record));self.fixture.command.assert_not_called()
                 self.assertEqual(self.record['status'],'quarantined')
-    def test_exact_bound_id_absence_only_and_foreign_error_cannot_release(self):
+    def test_the_bound_id_and_the_launch_label_decide_and_the_error_text_does_not(self):
         self.record['container_id']='b'*64;self.registry.write(self.record)
-        for stderr,expected in [('No such container',False),('No such container: '+'c'*64,False),('daemon unavailable',False),('Error: No such object: '+'b'*64,True)]:
-            with self.subTest(stderr=stderr):
-                self.fixture.command.return_value=self.fixture.reply(1,error=stderr)
-                self.assertIs(self.registry.confirm_absent(self.record),expected)
-                self.assertEqual(self.fixture.command.call_args.args[0],['docker','container','inspect','b'*64])
+        for stderr in ('No such container','No such container: '+'c'*64,'daemon unavailable','Error: No such object: '+'b'*64):
+            for listed,expected in (('',True),('b'*64+'\n',False)):
+                with self.subTest(stderr=stderr,listed=listed):
+                    self.fixture.command.reset_mock();self.fixture.command.side_effect=self.fixture.missing(stderr,listed)
+                    self.assertIs(self.registry.confirm_absent(self.record),expected)
+                    self.assertEqual([call.args[0] for call in self.fixture.command.call_args_list],
+                        [['docker','container','inspect','b'*64],['docker','ps','--all','--quiet','--no-trunc','--filter','label='+registry.LABEL+'='+self.record['launch_id']]])
     def test_legacy_non_application_record_still_observes_name(self):
-        self.record.pop('application_helper');self.fixture.command.return_value=self.fixture.reply(1,error='No such container')
+        self.record.pop('application_helper');self.fixture.command.side_effect=self.fixture.missing()
         self.assertTrue(self.registry.confirm_absent(self.record))
-        self.assertEqual(self.fixture.command.call_args.args[0],['docker','container','inspect',self.record['container']])
+        self.assertEqual(self.fixture.command.call_args_list[0].args[0],['docker','container','inspect',self.record['container']])

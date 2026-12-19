@@ -3,8 +3,10 @@
 No Docker, helper, Pi, model, network or scorer process is executed. Report
 absence is diagnosed by the real independent completion evaluator on real files.
 """
+import contextlib
 import copy
 import hashlib
+import io
 import json
 from pathlib import Path
 import shutil
@@ -63,6 +65,18 @@ class DispatchTests(unittest.TestCase):
             '--lock-file',str(self.root/'lease'),'--secrets-dir',str(self.store),'--session','fixture'])
         args.compiled_plan=str(Path(self.compiled['root'])/'plan.json');args._explicit_options=()
         return args,outcomes.Attempt(args)
+
+    def test_a_compiled_plan_is_refused_on_an_amd64_daemon_before_the_image_probe(self):
+        self.build();native=self.require_host
+        def amd64(args):
+            value=native(args);args.native_platform='linux/amd64';return value
+        self.host.side_effect=amd64
+        args,_=self.attempt()
+        with contextlib.redirect_stdout(io.StringIO()) as output,contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(lab.run_suite(args),2)
+        result=json.loads(output.getvalue())
+        self.assertEqual((result['infrastructure']['phase'],result['infrastructure']['reason']),('host','feature-requires-arm64'))
+        self.probe.assert_not_called();self.assertEqual(self.calls,[])
 
     def require_host(self,args):
         args.native_platform='linux/arm64'

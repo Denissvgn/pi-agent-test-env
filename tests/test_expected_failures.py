@@ -93,7 +93,9 @@ class RunCases(unittest.TestCase):
                              ('invalid-agent-profile', 'configuration'))
 
     def test_a_browser_policy_that_the_profile_cannot_use_is_a_policy_error(self):
-        self.blocked('browser-policy-invalid', 'configuration', extra=['--browser-sandbox-policy', 'chromium-userns'])
+        def native(stack, args, top):  # the daemon could offer the policy, so the profile is the cause
+            args.native_platform = 'linux/arm64'
+        self.blocked('browser-policy-invalid', 'configuration', native, extra=['--browser-sandbox-policy', 'chromium-userns'])
 
     def test_a_missing_image_is_image_missing_and_a_docker_fault_is_classified(self):
         for stderr, code, attribution in (

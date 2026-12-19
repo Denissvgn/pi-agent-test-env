@@ -48,7 +48,10 @@ The `.pi-lab` directory is reserved for runtime state.
 
 `validate-plan` validates structure only; `run` additionally checks required paths
 and starting directories in the project, offline, before the host lease is taken (and
-again in the staged copy). Schema validity is not proof that
+again in the staged copy). Native tool budgets and compiled application plans need a
+Docker daemon that is native `linux/arm64`: `validate-plan` does not ask Docker and
+warns about them on stderr, and `run` refuses them on another daemon with
+`feature-requires-arm64` before any container starts. Schema validity is not proof that
 a test exists, discovers cases, asserts behavior, or uses the correct language
 runtime. The parent must inspect those conditions.
 

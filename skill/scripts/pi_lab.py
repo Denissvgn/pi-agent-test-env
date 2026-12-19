@@ -32,6 +32,12 @@ from typing import Any
 from urllib.parse import urlsplit
 import uuid
 
+import host_support
+# Before the first import that fails on native Windows (resources needs fcntl), so that every command says why.
+if (_refusal := host_support.refuse_native_windows(sys.platform, sys.argv[1:])) is not None:
+    print(_refusal, file=sys.stderr)
+    sys.exit(2)
+
 from evidence import analyze
 from resources import configure, requested_policy, thread_environment, admission_lock, admission_diagnostic, AdmissionError, TMP_MOUNT
 import resources
@@ -160,6 +166,8 @@ def docker_info() -> dict:
         raise docker_failure('Docker check failed', str(exc), classify_docker_error(str(exc))) from None
     if getattr(result, 'returncode', 0):
         text = (getattr(result, 'stderr', '') or '') + '\n' + (getattr(result, 'stdout', '') or '')
+        if host_support.podman_message(text):
+            raise LabError(PODMAN_MESSAGE, 'unsupported-engine', remedy('unsupported-engine'))
         raise docker_failure('Docker daemon is not usable', getattr(result, 'stderr', '') or text,
                              classify_docker_error(text))
     try:
@@ -170,6 +178,67 @@ def docker_info() -> dict:
         text = ' '.join(map(str, info['ServerErrors']))
         raise docker_failure('Docker daemon is not usable', text, classify_docker_error(text))
     return info
+
+
+PODMAN_MESSAGE = 'The docker command is answered by Podman, which this runner does not support'
+# The reasons of an engine that cannot run any container of this runner. No image and no build changes them.
+ENGINE_REASONS = frozenset({'docker-cli-missing', 'docker-context-invalid', 'docker-daemon-unavailable',
+                            'docker-permission-denied', 'docker-remote', 'docker-resources-unusable', 'docker-too-old',
+                            'docker-unavailable', 'unsupported-engine'})
+
+
+def require_engine(info: dict) -> str:
+    """Refuse an engine that is Podman or older than the minimum; returns what could not be established, or ''.
+
+    Only a version that can be read refuses: one that is missing or has another form is no proof of an old
+    engine, so it is admitted and named, and the image probe, the first container, shows what the engine does."""
+    version = info.get('ServerVersion')
+    if host_support.podman_info(info):
+        raise LabError(PODMAN_MESSAGE, 'unsupported-engine', remedy('unsupported-engine'))
+    if host_support.engine_version(version) is not None and not host_support.engine_too_old(version):
+        return ''
+    # Podman numbers its own releases, so behind a Docker client it looks like an old engine. Ask only here.
+    try:
+        server = command(['docker', 'version', '--format', '{{json .Server}}'], required=False)
+        podman = server.returncode == 0 and host_support.podman_components(server.stdout)
+    except LabError:
+        podman = False
+    if podman:
+        raise LabError(PODMAN_MESSAGE, 'unsupported-engine', remedy('unsupported-engine'))
+    shown = repr(version[:64]) if isinstance(version, str) else 'no version'
+    if host_support.engine_too_old(version):
+        raise LabError(f'Docker Engine {shown} is older than {host_support.MINIMUM_ENGINE_TEXT}, the minimum of this runner',
+                       'docker-too-old', remedy('docker-too-old'))
+    return (f'The Docker engine reports {shown}, which cannot be compared with the minimum, '
+            f'{host_support.MINIMUM_ENGINE_TEXT}')
+
+
+def daemon_platform(info: dict) -> str:
+    """The native platform of the daemon; the host's machine stands in only when the daemon names none."""
+    return 'linux/' + (norm_arch(info.get('Architecture', '')) or norm_arch(platform.machine()))
+
+
+def required_features(args, plan: dict | None = None) -> set[str]:
+    """The platform-bound features (host_support.ARM64_FEATURES) that these options and this plan use."""
+    features = set()
+    if any(egress.NATIVE_BUDGET_FIELDS & set(task) for task in (plan or {}).get('agents', [])):
+        features.add(host_support.NATIVE_BUDGETS)
+        if any(getattr(args, name, None) for name in ('inference_env', '_indexed_plan_selection', '_indexed_session')):
+            features.add(host_support.INDEXED_BUDGETS)
+    if getattr(args, 'compiled_plan', None):
+        features.add(host_support.COMPILED_PLAN)
+    if getattr(args, 'browser_sandbox_policy', 'docker-default') == 'chromium-userns':
+        features.add(host_support.CHROMIUM_USERNS)
+    return features
+
+
+def require_platform_features(args, features) -> None:
+    """Refuse, right after the host check and before any container, a feature the daemon's platform does not offer."""
+    native = getattr(args, 'native_platform', None) or 'unknown'
+    missing = host_support.missing_features(native, features)
+    if missing:
+        raise LabError(f'A native linux/arm64 Docker daemon is needed for {host_support.describe(missing)}; '
+                       f'this daemon is {native}', 'feature-requires-arm64', remedy('feature-requires-arm64'))
 
 
 def require_run_user(args) -> None:
@@ -186,8 +255,11 @@ def require_supported_platform(platform: str) -> None:
 
 def require_host(args) -> dict:
     info = docker_info()
+    unknown = require_engine(info)
     if info.get('OSType') != 'linux':
         raise LabError('A Linux container engine is required', 'docker-unavailable')
+    if unknown:
+        note(unknown + '. Continuing; the image probe shows whether the engine accepts the mounts.')
     context = command(['docker', 'context', 'show']).stdout.strip()
     ctx = json.loads(command(['docker', 'context', 'inspect', context]).stdout)[0]
     endpoint = os.environ.get('DOCKER_HOST') or ctx.get('Endpoints', {}).get('docker', {}).get('Host', '')
@@ -198,11 +270,12 @@ def require_host(args) -> dict:
     host_machine = norm_arch(platform.machine())
     daemon_arch = norm_arch(info.get('Architecture', ''))
     if getattr(args, 'browser_sandbox_policy', 'docker-default') == 'chromium-userns' and daemon_arch != 'arm64':
-        raise LabError('chromium-userns requires observed ARM64 daemon architecture; host inference or emulation is insufficient', 'browser-policy-invalid')
+        raise LabError('chromium-userns requires observed ARM64 daemon architecture; host inference or emulation is insufficient',
+                       'feature-requires-arm64', remedy('feature-requires-arm64'))
     if args.platform is None:
         args.platform = 'linux/' + (daemon_arch or host_machine)
     require_supported_platform(args.platform)
-    args.native_platform = 'linux/' + (daemon_arch or host_machine)
+    args.native_platform = daemon_platform(info)
     registry=ownership_registry.CURRENT.get()
     if registry is not None:registry.bind_daemon(info.get('ID'))
     try:
@@ -494,12 +567,20 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
                 else:
                     result['inspection_warning'] = inspect.stderr.strip()
             cleanup = docker_command(['docker', 'rm', '-f', name]) if argv[:2]==['docker','run'] else argparse.Namespace(returncode=0,stderr='')
+            # `docker run` that is still at work can create the container after a removal that found nothing.
+            # Until it has ended, or its container was removed, no answer of Docker proves that nothing is left.
+            while (launch is not None and cleanup.returncode and p is not None and p.poll() is None
+                   and time.monotonic() < cleanup_deadline):
+                time.sleep(.1)
+                cleanup = docker_command(['docker', 'rm', '-f', name])
+            launching = launch is not None and bool(cleanup.returncode) and p is not None and p.poll() is None
             # Timeout cleanup may already have removed it. A Docker connection failure is not "not found".
             if cleanup.returncode and 'No such container' not in cleanup.stderr:
                 result['cleanup_warning'] = cleanup.stderr.strip()
             result['cleanup_confirmed'] = cleanup.returncode == 0 or 'No such container' in cleanup.stderr
             if launch is not None:
-                result['cleanup_confirmed']=registry.confirm_absent(launch)
+                # An unconfirmed launch stays pending in the registry, and the next admission asks again.
+                result['cleanup_confirmed']=not launching and registry.confirm_absent(launch)
                 result['ownership_launch_id']=launch['launch_id']
             if p is not None:
                 if argv[:2] != ['docker','run']:
@@ -551,6 +632,18 @@ def image_info(image: str, selected_platform: str) -> dict:
             'repo_digests': data.get('RepoDigests', []), 'created': data.get('Created')}
 
 
+def require_started_container(result: dict, detail: str) -> None:
+    """Name the engine when Docker itself could not start the probe (exit code 125); else the image is at fault."""
+    if result.get('exit_code') != 125:
+        return
+    if 'bind-recursive' in detail:
+        raise LabError('Docker does not accept the mount option bind-recursive=disabled: its command or its engine is '
+                       f'older than {host_support.MINIMUM_ENGINE_TEXT}', 'docker-too-old', remedy('docker-too-old'))
+    reason = classify_docker_error(detail)
+    if reason in ENGINE_REASONS:
+        raise docker_failure('Docker could not start the image probe', detail, reason)
+
+
 def probe_image(args, image: str) -> dict:
     info = image_info(image, args.platform)
     scratch = checked_path(args._attempt_root/'image-probe-work') if getattr(args,'_parallel_session',None) else checked_path(Path.home() / '.cache' / 'pi-agent-test-env')
@@ -584,6 +677,7 @@ def probe_image(args, image: str) -> dict:
                 controls.atomic(receipt_path,probe_receipt)
         if result['exit_code']:
             detail = (top / 'logs/stderr.log').read_text(errors='replace')[-6000:]
+            require_started_container(result, detail)
             raise LabError(f'Image capability probe failed: {detail}', 'image-probe-failed')
         try:
             info['capabilities'] = json.loads((top / 'logs/stdout.jsonl').read_text())
@@ -634,6 +728,8 @@ def ensure_image(args) -> dict:
                     save(checked_path(Path(args.receipt)), receipt)
                 return receipt
             except LabError as exc:
+                if exc.reason in ENGINE_REASONS or exc.reason == 'command-failed':
+                    raise  # Docker failed or did not answer, whatever the candidate: a build would fail in the same way
                 attempted.append({'candidate': candidate, 'reason': str(exc)})
     if args.policy == 'reuse':
         raise LabError('No acceptable existing image: ' + json.dumps(attempted), 'image-missing')
@@ -2004,6 +2100,7 @@ def _execute_suite(args,attempt,smoke=False):
     secret_store.remember_secrets(redaction_secrets)
     summary['infrastructure']['phase']='host'
     summary['host'] = require_host(args)
+    require_platform_features(args, required_features(args, admitted_plan))
     summary['network']=egress.admit(sys.modules[__name__],args,endpoint,admitted_plan)
     args.frozen_browser_security = browser_security.freeze(args, runroot / 'browser-security')
     summary['browser_security'] = args.frozen_browser_security
@@ -2762,6 +2859,18 @@ def _tmp_check(args, image) -> dict:
     return item
 
 
+def _platform_check(native: str) -> dict:
+    """What the daemon's native platform offers; a feature it lacks blocks only the run that uses it."""
+    missing = host_support.missing_features(native, host_support.ARM64_FEATURES)
+    item = {'check': 'platform-capabilities', 'status': 'warn' if missing else 'ok', 'platform': native,
+            'available': sorted(host_support.platform_capabilities(native)), 'unavailable': sorted(missing),
+            'detail': (f'{native} does not offer {host_support.describe(missing)}; a run that uses one of these is refused'
+                       if missing else f'{native} offers {host_support.describe(host_support.ARM64_FEATURES)}')}
+    if missing:
+        item.update(reason='feature-requires-arm64', remedy=remedy('feature-requires-arm64'))
+    return item
+
+
 def cmd_doctor(args) -> int:
     """Check every prerequisite and report all blockers at once, each with a remedy."""
     checks = []
@@ -2780,8 +2889,15 @@ def cmd_doctor(args) -> int:
     python_status, python_detail = python_floor_check()
     add('python', python_status, python_detail, 'python-version' if python_status == 'fail' else '')
     docker_ok = False
+    old_engine = unknown_engine = ''
     try:
         info = docker_info()
+        try:
+            unknown_engine = require_engine(info)
+        except LabError as exc:
+            if exc.reason != 'docker-too-old':
+                raise
+            old_engine = str(exc)
         docker_ok = True
         add('docker', 'ok', f'Docker {info.get("ServerVersion")} ({info.get("OSType")}/{norm_arch(info.get("Architecture", ""))})')
     except LabError as exc:
@@ -2789,6 +2905,17 @@ def cmd_doctor(args) -> int:
         # Docker's line is cut only after the final pass hides the keys, which are resolved further down.
         add('docker', 'fail', f'{prefix}: {line}' if prefix else str(exc), exc.reason or 'docker-error',
             cut=len(prefix) + 2 + 300 if prefix else None)
+    if not docker_ok:
+        add('docker-version', 'skip', 'Docker unavailable')
+        add('platform-capabilities', 'skip', 'Docker unavailable')
+    else:
+        if old_engine:
+            add('docker-version', 'fail', old_engine, 'docker-too-old')
+        elif unknown_engine:
+            add('docker-version', 'warn', unknown_engine + '; run `doctor --probe-image` to see whether it accepts the mounts')
+        else:
+            add('docker-version', 'ok', f'{info["ServerVersion"]} is at least {host_support.MINIMUM_ENGINE_TEXT}')
+        checks.append(_platform_check(daemon_platform(info)))
     if docker_ok:
         try:
             context = command(['docker', 'context', 'show']).stdout.strip()
@@ -3350,6 +3477,13 @@ def register_command_modules(sub):
         register(sub)
 
 
+def warn_platform_features(features) -> None:
+    """Say offline that a valid plan needs an ARM64 daemon; which daemon runs it is not known here."""
+    if features:
+        note(f'Warning: a native linux/arm64 Docker daemon is needed for {host_support.describe(features)}. `run` refuses '
+             'this plan on any other daemon with feature-requires-arm64; Docker was not asked which daemon this is.')
+
+
 def validate_run_args(args):
     """Refuse a `run` command line that no run could carry out, before any side effect (see run_validation)."""
     import run_validation
@@ -3394,12 +3528,14 @@ def main(argv=None):
             if args.agent_profile or args.external_inference_bindings:raise LabError('Application inputs bind profiles and inference explicitly', 'invalid-arguments')
             final=raw['document_type']=='application_execution_plan'
             plan=(application_contracts.validate_ir(raw) if final else application_contracts.validate_source(raw))
+            warn_platform_features({host_support.COMPILED_PLAN})
             print(json.dumps({'valid':True,'document_type':plan['document_type'],'stages':len(plan['stages']),
                 'scope':'final_representation' if final else 'source_only_unbound_runtime_inputs',
                 'plan_sha256':plan.get('plan_sha256'),'runtime_qualified':False},indent=2))
             return 0
         profile=load_agent_profile(args.agent_profile) if args.agent_profile else agent_profiles.builtin()
         plan = validate_plan(raw, path.parent,profile,external_bindings=args.external_inference_bindings)
+        warn_platform_features(required_features(args, plan))
         print(json.dumps({'valid': True, 'name': plan['name'], 'agents': len(plan['agents']),
                           'checks': len(plan['checks']), 'setup': len(plan['setup'])}, indent=2))
         return 0

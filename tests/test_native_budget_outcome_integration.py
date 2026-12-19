@@ -117,6 +117,7 @@ class SuiteProjectionTests(unittest.TestCase):
     def suite(self, native, process):
         temporary = tempfile.TemporaryDirectory(); self.addCleanup(temporary.cleanup)
         root = Path(temporary.name).resolve(); args = result_fixture.fixture(root)
+        args.native_platform = 'linux/arm64'  # what the host check, which is mocked here, observes
         if native:
             source = controls.read(args.plan)
             source['agents'][0].update(max_tool_calls=8, reporting_reserve_calls=2, reporting_reserve_seconds=10)

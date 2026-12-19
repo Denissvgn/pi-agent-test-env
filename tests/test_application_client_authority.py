@@ -354,6 +354,7 @@ class DockerBoundary:
         self.networks = {}; self.records = None; self.absence = True
         self.image = 'sha256:' + 'a' * 64
         self.env = None; self.foreign = None;self.removed=False;self.name_missing=False;self.name_foreign=False
+        self.missing='No such container: '
 
     def image_info(self, image, platform):
         self.events.append('image_info')
@@ -380,10 +381,12 @@ class DockerBoundary:
             self.removed=True
             if self.process is not None and self.process.poll() is None:
                 self.process.terminate(); self.process.wait(timeout=5)
+        elif argv[1:2] == ['ps'] and not self.absence:
+            reply.returncode = 1; reply.stderr = 'daemon unavailable'
         elif argv[1:3] == ['container', 'inspect']:
             by_name=argv[-1]!='f'*64
             if self.process is None or self.removed or by_name and self.name_missing:
-                reply.returncode = 1; reply.stderr = 'No such container: '+argv[-1]
+                reply.returncode = 1; reply.stderr = self.missing+argv[-1]
                 if not self.absence: reply.stderr = 'daemon unavailable'
             else:
                 record = next(row for row in self.records() if row.get('application_helper'))
@@ -657,6 +660,25 @@ class OwnedLifecycleTests(BaseFixture):
         with self.assertRaises(client.ClientError): self.launch(authority=authority, boundary=boundary)
         self.assertNotIn('Popen', boundary.events)
         self.assertFalse(any(isinstance(event, list) and event[1:3] == ['network', 'create'] for event in boundary.events))
+
+    def test_another_wording_of_absence_neither_stops_the_launch_nor_the_cleanup(self):
+        boundary=DockerBoundary();boundary.missing='Le conteneur est introuvable : ';boundary.name_missing=True
+        asked=[];original=boundary.command
+        def command(argv,**kwargs):
+            if argv[1:3]==['container','inspect'] and argv[-1]!='f'*64:
+                asked.append(argv[-1]);boundary.name_missing=len(asked)<3  # the container appears at the third question
+            return original(argv,**kwargs)
+        boundary.command=command
+        helper,boundary,registry,pool=self.launch(boundary=boundary)
+        self.assertEqual((len(asked),helper.container_id),(3,'f'*64))
+        self.assertTrue(helper.cleanup(writers_absent=True)['safe_to_continue'])
+        self.assertEqual(helper.record['status'],'released')
+        self.assertIn(['docker','ps','--all','--quiet','--no-trunc','--filter','label='+ownership.LABEL+'='+helper.record['launch_id']],boundary.events)
+        # A helper that ended by itself is gone at the first question of the cleanup.
+        helper,boundary,registry,pool=self.launch()
+        boundary.missing='Le conteneur est introuvable : ';boundary.removed=True
+        self.assertTrue(helper.cleanup(writers_absent=True)['safe_to_continue'])
+        self.assertNotIn(['docker','rm','--force','f'*64],boundary.events)
 
     def test_ac20_unknown_writers_or_absence_quarantine_without_purge(self):
         for fault in ('participant-writer', 'helper-absence'):

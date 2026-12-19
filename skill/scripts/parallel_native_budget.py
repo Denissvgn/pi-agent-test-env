@@ -476,8 +476,9 @@ def stop_owned_worker(peer):
         if daemon.returncode or daemon.stdout.strip() != peer.registry.daemon:
             raise ParallelError('Native cleanup daemon changed')
         reply = peer.registry.command(['docker', 'container', 'inspect', record['container']])
-        if not ownership_registry.absent(reply):
-            if reply.returncode or len(reply.stdout.encode()) > 1048576:
+        # Whatever else a failed inspect says, confirm_absent below decides; it alone may conclude absence.
+        if reply.returncode == 0:
+            if len(reply.stdout.encode()) > 1048576:
                 raise ParallelError('Native worker ownership unavailable')
             rows = json.loads(reply.stdout)
             if (type(rows) is not list or len(rows) != 1 or type(rows[0]) is not dict

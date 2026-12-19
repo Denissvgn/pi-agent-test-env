@@ -220,6 +220,7 @@ def execute(args,attempt,lab):
             shutil.rmtree(workspace)
         raise
     summary['infrastructure']['phase']='host';summary['host']=lab.require_host(args)
+    lab.require_platform_features(args,lab.required_features(args))
     if not application_execution._same_policy(args.resource_report['effective'],plan['runtime']['resources']):
         raise lab.LabError('Host capacity cannot preserve the frozen resource policy','docker-resources-unusable',
             'Give Docker the CPU and memory that the plan was compiled for (Docker Desktop: Settings, Resources), or compile a new plan with limits that this host can hold and with jobs and max_parallelism no higher than the CPU limits.')

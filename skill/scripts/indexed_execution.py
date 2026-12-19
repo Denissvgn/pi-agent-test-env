@@ -14,6 +14,7 @@ from inference_catalog import Catalog
 import inference_broker
 from parallel_allocator import Allocator
 import parallel_contract
+import host_support
 import ownership_registry
 import native_budget_controls
 import application_contracts as application_contract
@@ -68,10 +69,15 @@ def capacity(args,lab,workers=1,contract_value=None,*,native=False,concurrency=N
     aggregate=value['aggregate'];helper=value['gateway']['resources'];budget=policy['host_budget']
     native_weight=parallel_contract.native_helper(value)
     if native and native_weight!=expected_native:raise IndexedError('selection-conflict')
-    if native_weight is not None and args.platform!='linux/arm64':raise IndexedError('selection-conflict')
+    if native_weight is not None and args.platform!='linux/arm64':
+        # A daemon without the feature is the reason, whatever --platform says; on an ARM64 daemon the selection is.
+        lab.require_host(args);lab.require_platform_features(args,{host_support.NATIVE_BUDGETS,host_support.INDEXED_BUDGETS})
+        raise IndexedError('selection-conflict')
     if any(workers*(worker[k]+(native_weight[k] if native_weight else 0))+helper[k]>aggregate[k] for k in aggregate):
         raise IndexedError('selection-conflict')
-    lab.require_host(args);daemon=lab.docker_info()
+    lab.require_host(args)
+    if native_weight is not None:lab.require_platform_features(args,{host_support.NATIVE_BUDGETS,host_support.INDEXED_BUDGETS})
+    daemon=lab.docker_info()
     if args.platform!=args.native_platform:raise IndexedError('selection-conflict')
     if args.resource_report['effective']['runtime']!=args.resource_report['requested']['runtime']:raise IndexedError('selection-conflict')
     if (aggregate['cpu_millis']>math.floor(daemon['NCPU']*budget['cpu_fraction']*1000)
