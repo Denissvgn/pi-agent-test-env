@@ -402,19 +402,21 @@ is an ordinary entry.
 python3 "$SKILL_DIR/scripts/pi_lab.py" report [--run RUN] [--output FILE]
 ```
 
-`report` prints a Markdown account of a sealed run: the outcome and exit code, a table of the stages with
-their access in the sealed plan, model, turns, tokens, wall time, exit code and termination, a table of the
-checks, the changed paths from `changes.json`, the text of every agent stage, the limits, and the Pi release,
-image, model and platform. It reads `result.json`, `changes.json` and the text each agent stage wrote, and
-`plan.json` only for each stage's access, when its digest matches the sealed result. The sealed record marks no
-reviewer stage, so the report names none; the text of every agent stage sits under What the agents wrote,
-with the access of each stage. It refuses a run that is not sealed or whose record is damaged, and
-writes nothing then. An older run without a change summary shows its files with unknown counts. `--output` writes
-a new file and never replaces one. Every value is a Markdown code span, so names and agent text cannot make
-links, images, tables or mentions. Web addresses, credential values, `sk-` tokens, the home directory, paths
-under `/workspace` (shown relative to the project), other absolute paths, the endpoint's host names and private
-or link-local addresses are removed from what is shown; loopback addresses stay. The report never shows the
-check commands or the project path, and lists its own limits in a section at its end.
+`report` prints a Markdown account of a sealed run: the outcome and exit code (with assistance), a table of the stages with
+their access in the sealed plan, model, turns, tokens, wall time, exit code and termination, a table of the checks, the
+changed paths from `changes.json`, the text of every agent stage, the limits, and the Pi release, image, model and
+platform. It reads `result.json`, `changes.json` and the text each agent stage wrote, and `plan.json` only for each
+stage's access, when its digest matches the sealed result. The sealed record marks no reviewer stage, so the report
+names none. It refuses a run that is not sealed or whose record is damaged, and writes nothing then. An older run without
+a change summary shows its files with unknown counts. `--output` writes a new file and never replaces one. Every value is
+a Markdown code span, so names and agent text cannot make links, images, tables or mentions. The agent text is filtered
+by patterns and is not a guarantee: the report recognises a credential under a name with a credential word of the
+runner's list (NAME=value, NAME: value when compound or upper case, quoted names, flags), an Authorization line, Basic
+and Bearer tokens, the endpoint's host names and their subdomains, private and link-local addresses in any spelling, and
+absolute paths after a non-word character. It does not recognise a credential under a name without a credential word, a
+single lower-case name followed by a colon, a numeric secret, a value on the next line, or an address in another form.
+Read the report before posting it. The report never shows the check commands or the project path, and lists its own
+limits in a section at its end.
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" diff [--run RUN] [--project DIR] [--stat | --patch FILE]

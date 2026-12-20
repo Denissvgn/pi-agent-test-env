@@ -6,23 +6,22 @@ sealed result. It shows the fields that render() names and nothing else; nothing
 
 Every value and every name is written as a Markdown code span, so text from an agent, a file name or a check name is
 shown as text: it cannot be a link, an image, a mention or a table break. The agent's text is quoted in a fence, which
-is literal too. Before anything is shown, the runner's own rule removes web addresses and the values of the secrets it
-knows; this module adds the forms listed in NOTES.
+is literal too. The text is then filtered by the patterns below; they are described in NOTES, which the report prints.
 """
 from pathlib import Path
 import ipaddress
 import os
 import re
 import sys
+from urllib.parse import urlsplit
 
-import application_credentials
-from diagnostics import LabError, failure_text
+from diagnostics import LabError
+from input_rules import CREDENTIAL_WORDS, EXPANDED_SUFFIXES
 import provenance
 import run_changes
-import secret_store
 
 QUOTE_LINES = 200  # Lines of an agent's text that the report quotes; the rest is named by its path.
-TEXT_LIMIT = 16 * 1024 * 1024  # An agent's text longer than this is not read.
+TEXT_LIMIT = 16 * 1024 * 1024  # An agent's text is read up to this many bytes; the rest is counted and left out.
 CELL_LIMIT = 300  # Characters of one value in a table.
 LINE_LIMIT = 2000  # Characters of one quoted line.
 CREDENTIAL = '<credential removed>'
@@ -31,44 +30,70 @@ ADDRESS = '<address removed>'
 NOT_APPLICABLE = 'not applicable'
 # Hosts that may stay in a report: the loopback names and the one the containers use for the host.
 KEPT_HOSTS = frozenset(('localhost', 'host.docker.internal'))
-NAMED = re.compile(r'(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|authorization|password|passwd|secret|token|'
-                   r'cookie)\b(\s*[:=]\s*)\S+')
-BEARER = re.compile(r'(?i)\bbearer\s+\S+')
+# The runner's own rule for web addresses (diagnostics.failure_text).
+URL = re.compile(r'https?://[^\s]+', re.IGNORECASE)
+PEM = re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)', re.DOTALL)
+# Everything after the name Authorization to the end of the line, whatever the scheme.
+AUTHORIZATION = re.compile(r'(?im)(\bauthorization\b[ \t]*[:=])[^\n]*')
+# The value after the schemes Basic and Bearer, when it is one token of at least 8 characters.
+SCHEME = re.compile(r'(?i)\b(bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]{8,}')
+VALUE = r'"[^"\n]*"?|\'[^\'\n]*\'?|[^\s"\'\n]+'
+# NAME=value, NAME: value, "name": "value", export NAME="value"; the name may be quoted.
+ASSIGN = re.compile(r'(?<![\w.-])(?P<name>[A-Za-z][A-Za-z0-9_.-]{0,127})(?P<quote>["\']?)[ \t]*(?P<sep>[:=])[ \t]*'
+                    r'(?P<value>' + VALUE + ')')
+# --name value and --name=value.
+FLAG = re.compile(r'(?<![\w-])--(?P<name>[A-Za-z][A-Za-z0-9_.-]{0,127})(?P<sep>=|[ \t]+)(?P<value>' + VALUE + ')')
 KEY_SHAPE = re.compile(r'\bsk-[A-Za-z0-9_-]{8,}')
-USER_INFO = re.compile(r'(?<![\w.+-])[^\s/:@<>]+:[^\s/@<>]+@(?=[\w.\[-])')
+# Bounded: an unbounded name runs from every word of a long run of `a=`, which is quadratic.
+USER_INFO = re.compile(r'(?<![\w.+-])[^\s/:@<>]{1,64}:[^\s/@<>]{1,128}@(?=[\w.\[-])')
 # The project inside a container is /workspace; a path there is shown relative to the project.
 WORKSPACE = re.compile(r'(?<![\w~.<>/-])/workspace((?:/[^\s\'"`<>|()\[\]{},;]*)?)(?![\w.-])')
+# Addresses: a dotted quad (leading zeros allowed) and a colon-separated IPv6 literal (with a dotted tail allowed).
 IPV4 = re.compile(r'(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])')
-IPV6 = re.compile(r'(?<![\w:.])(?:[0-9A-Fa-f]{0,4}:){2,}[0-9A-Fa-f]{0,4}(?![\w:.])')
-# An absolute path: a slash that does not follow a word, so `and/or` and `a/b` are left alone.
-ABSOLUTE = re.compile(r'(?<![\w~.<>])/[^\s\'"`<>|()\[\]{},;]+')
+IPV6 = re.compile(r'(?<![\w:.])(?:[0-9A-Fa-f]{0,4}:){2,7}(?:[0-9A-Fa-f]{0,4}|(?:\d{1,3}\.){3}\d{1,3})(?![\w:.])')
+# Paths: a slash that does not follow a word, so `and/or`, `a/b` and `1/2` stay. A path with up to three spaced words
+# is taken whole when a second slash comes after the spaces. The bounds keep the search linear.
+PATH_CHARS = r"[^\s'\"`<>|()\[\]{},;]"
+PATH_RE = re.compile(r'(?<![\w~./])(?:/' + PATH_CHARS + r'{1,200}(?: +' + PATH_CHARS + r'{1,200}){0,3}/' + PATH_CHARS
+                     + r'{0,200}|/' + PATH_CHARS + r'+|~[A-Za-z_][\w.-]{0,63}/' + PATH_CHARS + '*)')
+# A closing tag such as </div>: its slash after `<` is not a path.
+TAG = re.compile(r'/[A-Za-z][\w:.-]*[ \t]*>')
 TICKS = re.compile(r'`+')
 SENTENCE_TEXT = "Reviewer findings are the reviewer agent's text; they are not parsed into approval."
+FILTER_SENTENCE = 'The text below is filtered by patterns; read it before you post it.'
 
 NOTES = (
     'Read: result.json of the run (sealed), changes.json, the text each agent stage wrote, and plan.json for each '
     'agent\'s access, but only when plan.json matches plan_sha256 of the sealed result. No trace, log or endpoint file '
     'is read.',
-    'Never shown: the address of the model server, any other host name or address that the endpoint of the run names, '
-    'environment values, check commands, the project path, the run directory path and any key.',
-    'Removed from text that is shown: web addresses (shown as `<REDACTED>`); user information in an address; the value '
-    'after a name such as key, token, secret, password or cookie, and after the word Bearer; a token that starts with '
-    'sk-; the home directory (shown as `~`); the run directory (shown as `.`); a path under `/workspace`, which is the '
-    'project in a container, is shown relative to the project; every other absolute path, such as a container path '
-    'under `/opt` or `/tmp`, is shown as `<path removed>`; a private or link-local address, and an endpoint host name, '
-    'are shown as `<address removed>`. Loopback addresses and `host.docker.internal` stay.',
-    'Control and invisible characters are shown as escapes such as `\\x1b`, so a line break in a name shows as '
-    '`\\x0a`.',
-    'Not removed: the rest of the agent text, file names and check names. They are code spans or fenced text, so '
-    'markup in them is shown as text, links do not work and nobody is mentioned.',
-    'Not detected: a credential that appears without one of the names above, without the word Bearer and without the '
-    'sk- form, and an address written in a form other than a dotted IPv4 or colon-separated IPv6 literal or an endpoint '
-    'host name. The report cannot know a value it was not given.',
-    'The sealed record does not mark a reviewer, so the report does not identify one by name; the access of each stage is shown.',
+    'Not shown at all: the check commands, environment values, the project path and the run directory path. The model '
+    'server is shown by its model id only.',
+    'Filtered, in this order: web addresses (shown as `<REDACTED>`); a PRIVATE KEY block, whole; the whole line after '
+    'the name Authorization; the value after Basic or Bearer, when it is one token of 8 or more characters; the value of '
+    'a name that has a credential word of `input_rules.CREDENTIAL_WORDS` as one of its parts (split at `_`, `-`, `.` and '
+    'at a change from lower to upper case), when the value is not only digits and the name is written as NAME=value, '
+    'as a flag, as a quoted name, or with a colon when it is compound or upper case; user information in an address; a '
+    'token that starts with sk-; the endpoint\'s host names, with any subdomain or longer name, and every private or '
+    'link-local address in any spelling (leading zeros, IPv4-mapped IPv6), shown as `<address removed>`; loopback stays.',
+    'Paths: `/workspace` is shown relative to the project; a path after a character that is not a word, such as `<`, '
+    '`>`, `=`, `(`, `[`, quote, backtick, colon or space, is shown as `<path removed>`, and so is a path with spaces, '
+    'taken to its second slash; `~name/...` is shown as `<path removed>`; a closing tag such as `</div>` and `<br/>` '
+    'stay; `and/or`, `a/b` and `1/2` stay. The home directory is shown as `~`, the run directory as `.`.',
+    'Not recognised: a credential under a name without a credential word; a name with a colon that is a single lower-case '
+    'word (`password: x`); a value that is only digits; a value on the line after its name; an address in another form '
+    '(a decimal integer, a host name that the endpoint does not name); a path with more than three spaced words. Control '
+    'and invisible characters are shown as escapes such as `\\x1b`.',
+    'The run removes the key values it knows from the output it captures, before its final text is written: the agent '
+    'text here comes from that cleaned stream. A key shorter than 8 characters is not removed there (key_rules), and this '
+    'report cannot know a key value that the run did not write into its record.',
+    'Not removed: the rest of the agent text, file names and check names. They are code spans or fenced text, so markup '
+    'in them is shown as text, links do not work and nobody is mentioned.',
+    'The sealed record does not mark a reviewer, so the report does not identify one by name; the access of each stage '
+    'is shown.',
     'A value the record does not hold is shown as `unknown`. Older runs have no change summary, so their counts and '
     'omitted-path counts are unknown; they are not counted as zero.',
-    'Cut: a table value after 300 characters, a quoted line after 2000 characters and the agent text after 200 lines. '
-    'Each cut says how much was left out.',
+    'Cut: a table value after 300 characters, a quoted line after 2000 characters and the agent text after 200 lines, and '
+    'the text after 16 MiB. Each cut says how much was left out.',
 )
 
 
@@ -119,6 +144,12 @@ def load(lab, args):
     result = run_changes.read_record(root, 'result.json')
     if not isinstance(result, dict) or result.get('sealed') is not True:
         raise LabError(f'The result of the run is not sealed: {lab.printable(str(root))}', 'run-not-sealed')
+    for key in ('agents', 'checks'):
+        rows = result.get(key, [])
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise LabError(f'The {key} of the run in result.json are not a list of stage records: '
+                           f'{lab.printable(str(root))}', 'change-record-invalid',
+                           'The sealed result of this run is damaged; report the run and do not use this report.')
     return root, result
 
 
@@ -206,10 +237,50 @@ def table(headers: list[str], rows: list[list[str]]) -> list[str]:
     return lines + ['| ' + ' | '.join(row) + ' |' for row in rows]
 
 
-def endpoint_hosts(result: dict) -> list[str]:
-    """The host names and addresses of the endpoint routes in the sealed result, without the ones that may stay."""
-    from urllib.parse import urlsplit
-    hosts = set()
+def name_parts(name: str) -> set:
+    """The parts of a name, upper case, split at _ - . and at a change from lower to upper case."""
+    spaced = re.sub(r'([a-z0-9])([A-Z])', r'\1 \2', name)
+    return {part.upper() for part in re.split(r'[_.\- ]+', spaced) if part}
+
+
+# A part that ends with one of these is a credential too, as APIKEY ends with KEY: the words of the list above, not
+# the short ones (PAT would match FLAT).
+CREDENTIAL_SUFFIXES = tuple(sorted(word for word in CREDENTIAL_WORDS if len(word) >= 4 or word == 'KEY'))
+
+
+def credential_parts(parts) -> bool:
+    return any(part in CREDENTIAL_WORDS or part.endswith(CREDENTIAL_SUFFIXES) for part in parts)
+
+
+def numeric(value: str) -> bool:
+    return re.fullmatch(r'["\']?\d+(?:\.\d+)?["\']?', value) is not None
+
+
+def credential_assignment(name: str, quoted: bool, sep: str, value: str) -> bool:
+    """Whether NAME=value or NAME: value gives a credential: a credential word, and a form that is not prose."""
+    parts = name_parts(name)
+    if not credential_parts(parts) or name.upper().endswith(EXPANDED_SUFFIXES) or numeric(value):
+        return False
+    return sep == '=' or quoted or len(parts) > 1 or name.isupper()
+
+
+def canonical_address(token: str):
+    """The IP address that a spelling names (leading zeros, IPv4-mapped IPv6 included); None when it is no address."""
+    try:
+        if ':' in token:
+            address = ipaddress.IPv6Address(token)
+            return address.ipv4_mapped or address
+        numbers = [int(part) for part in token.split('.')]
+        if any(number > 255 for number in numbers):
+            return None
+        return ipaddress.IPv4Address('.'.join(str(number) for number in numbers))
+    except ValueError:
+        return None
+
+
+def endpoint_names(result: dict):
+    """The host names and the addresses of the endpoint routes in the sealed result, without the ones that may stay."""
+    names, addresses = set(), set()
     for route in (get(result, 'endpoint', 'routes', default={}) or {}).values():
         url = route.get('url') if isinstance(route, dict) else None
         try:
@@ -218,29 +289,47 @@ def endpoint_hosts(result: dict) -> list[str]:
             host = None
         if not host or host.lower() in KEPT_HOSTS:
             continue
-        try:
-            if ipaddress.ip_address(host).is_loopback:
-                continue
-        except ValueError:
-            pass
-        hosts.add(host.lower())
-    return sorted(hosts, key=len, reverse=True)
+        address = canonical_address(host)
+        if address is None:
+            names.add(host.lower())
+        elif not address.is_loopback:
+            addresses.add(str(address))
+    return sorted(names, key=len, reverse=True), addresses
+
+
+def endpoint_name_patterns(names) -> list:
+    # Up to three labels before the name: a subdomain of it, and the name as part of a longer one.
+    return [re.compile(r'(?:[\w-]{1,63}\.){0,3}' + re.escape(name), re.IGNORECASE) for name in names]
 
 
 def agent_text(lab, root: Path, label):
-    """The text an agent stage wrote, read without following a link; None when its log directory holds none."""
+    """(text, bytes left out) of the text an agent stage wrote, read without following a link; None when there is none."""
     if not isinstance(label, str) or label in ('', '.', '..') or '/' in label or '\x00' in label:
         return None
     try:
         with run_changes.Tree(root) as tree, tree.directory((label,)) as fd, \
                 run_changes.opened(fd, 'final.txt') as file:
-            body = file.read(TEXT_LIMIT + 1)
+            size = os.fstat(file.fileno()).st_size
+            body = file.read(TEXT_LIMIT)
     except FileNotFoundError:
         return None
     except OSError as exc:
         raise LabError(f'The text of stage {lab.printable(label)} cannot be read: {run_changes.cause(exc)}',
                        'change-record-invalid') from exc
-    return body[:TEXT_LIMIT].decode('utf-8', 'backslashreplace')
+    return body.decode('utf-8', 'backslashreplace'), max(0, size - TEXT_LIMIT)
+
+
+def _assign(match) -> str:
+    if not credential_assignment(match.group('name'), bool(match.group('quote')), match.group('sep'),
+                                 match.group('value')):
+        return match.group(0)
+    return match.string[match.start():match.start('value')] + CREDENTIAL
+
+
+def _flag(match) -> str:
+    if not credential_parts(name_parts(match.group('name'))) or numeric(match.group('value')):
+        return match.group(0)
+    return match.string[match.start():match.start('value')] + CREDENTIAL
 
 
 def _workspace(match) -> str:
@@ -250,14 +339,11 @@ def _workspace(match) -> str:
     return '/'.join(parts) or '.'
 
 
-def _address(match) -> str:
-    """A private or link-local address is removed; loopback and public addresses are not."""
-    token = match.group(0)
-    try:
-        address = ipaddress.ip_address(token)
-    except ValueError:
-        return token
-    return ADDRESS if not address.is_loopback and (address.is_private or address.is_link_local) else token
+def _path(match) -> str:
+    text, start = match.string, match.start()
+    if text[start:start + 1] == '/' and start > 0 and text[start - 1] == '<' and TAG.match(text, start):
+        return match.group(0)  # a closing tag, such as </div>
+    return PATH
 
 
 class Report:
@@ -266,25 +352,37 @@ class Report:
         self.entries, self.omitted = entries, omitted
         self.summary = result.get('changes') if isinstance(result.get('changes'), dict) else None
         self.access = plan_access(lab, root, result)
-        self.hosts = endpoint_hosts(result)
-        self.redactor = application_credentials.Redactor(secret_store.diagnostic_secrets())
+        self.names, self.addresses = endpoint_names(result)
+        self.name_patterns = endpoint_name_patterns(self.names)
         self.homes = sorted({str(Path.home()), os.path.expanduser('~')} - {'', '/'}, key=len, reverse=True)
 
+    def address(self, match) -> str:
+        """A private or link-local address, or an address of the endpoint, in any spelling, is removed."""
+        address = canonical_address(match.group(0))
+        if address is None or address.is_loopback:
+            return match.group(0)
+        if str(address) in self.addresses or address.is_private or address.is_link_local:
+            return ADDRESS
+        return match.group(0)
+
     def scrub(self, text: str) -> str:
-        text = failure_text(text, self.redactor)
+        text = URL.sub('<REDACTED>', text)
+        text = PEM.sub(CREDENTIAL, text)
+        text = AUTHORIZATION.sub(lambda match: match.group(1) + ' ' + CREDENTIAL, text)
+        text = SCHEME.sub(lambda match: match.group(1) + ' ' + CREDENTIAL, text)
+        text = ASSIGN.sub(_assign, text)
+        text = FLAG.sub(_flag, text)
         text = WORKSPACE.sub(_workspace, text)
         text = text.replace(str(self.root) + '/', '').replace(str(self.root), '.')
         for home in self.homes:
             text = text.replace(home + '/', '~/').replace(home, '~')
-        for host in self.hosts:
-            text = re.sub(r'(?<![\w.])' + re.escape(host) + r'(?!\w|\.\w)', ADDRESS, text, flags=re.IGNORECASE)
-        text = IPV4.sub(_address, text)
-        text = IPV6.sub(_address, text)
-        text = BEARER.sub('Bearer ' + CREDENTIAL, text)
-        text = NAMED.sub(lambda match: match.group(1) + match.group(2) + CREDENTIAL, text)
-        text = KEY_SHAPE.sub(CREDENTIAL, text)
+        for pattern in self.name_patterns:
+            text = pattern.sub(ADDRESS, text)
+        text = IPV6.sub(self.address, text)
+        text = IPV4.sub(self.address, text)
         text = USER_INFO.sub(CREDENTIAL + '@', text)
-        return ABSOLUTE.sub(PATH, text)
+        text = KEY_SHAPE.sub(CREDENTIAL, text)
+        return PATH_RE.sub(_path, text)
 
     def clean(self, value) -> str:
         return self.lab.printable(self.scrub(str(value)))
@@ -318,9 +416,12 @@ class Report:
     def outcome(self) -> list[str]:
         result, code = self.result, self.code
         verdict = result.get('verdict') if isinstance(result.get('verdict'), dict) else {}
+        interventions = get(result, 'assistance', 'intervention_ids')
         rows = [
             ['Run', code(result.get('run_id'))],
             ['Status', code(result.get('status'))],
+            ['Assistance', code(get(result, 'assistance', 'status'))],
+            ['Interventions', code(len(interventions) if isinstance(interventions, list) else None)],
             ['Verdict', code(verdict.get('outcome'))],
             ['Reason', code(verdict.get('reason'))],
             ['Infrastructure', code(get(result, 'infrastructure', 'status'))],
@@ -420,7 +521,7 @@ class Report:
     def agents_wrote(self) -> list[str]:
         code = self.code
         out = ['## What the agents wrote', '', SENTENCE_TEXT + ' The sealed record does not mark a reviewer; '
-               'the access of each stage is shown.', '']
+               'the access of each stage is shown. ' + FILTER_SENTENCE, '']
         agents = rows_of(self.result.get('agents'))
         if not agents:
             return out + ['No agent stage is recorded.', '']
@@ -428,16 +529,19 @@ class Report:
             label = agent.get('logs')
             access = self.access.get(agent.get('name')) if self.access is not None else None
             out += [f'### {code(agent.get("name"))}', '', f'Access in the sealed plan: {code(access)}.', '']
-            text = agent_text(self.lab, self.root, label)
-            if text is None:
+            read = agent_text(self.lab, self.root, label)
+            if read is None:
                 out += ['The log directory of this stage holds no `final.txt`.', '']
                 continue
+            text, left = read
+            if left:
+                out += [f'The text was cut at 16 MiB: {left} bytes of it were not read.', '']
             lines = [self.clean(line) for line in text.splitlines()]
             shown = [line[:LINE_LIMIT] + (f' [line cut: {len(line) - LINE_LIMIT} more characters]'
                                           if len(line) > LINE_LIMIT else '') for line in lines[:QUOTE_LINES]]
             out += quote(shown) + ['']
             if len(lines) > QUOTE_LINES:
-                out += [f'Only the first {QUOTE_LINES} of {len(lines)} lines are quoted; the rest is in '
+                out += [f'Only the first {QUOTE_LINES} of the {len(lines)} lines read are quoted; the rest is in '
                         f'{code(f"{label}/final.txt")}.', '']
         return out
 
@@ -469,4 +573,3 @@ class Report:
             ['Network mode', code(get(result, 'network', 'mode'))],
         ]
         return ['## Environment', '', *table(['Field', 'Value'], rows), '']
-

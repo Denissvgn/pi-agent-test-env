@@ -363,6 +363,50 @@ class ReportTests(Base):
         self.assertIn('résumé 日本.txt'.encode('utf-8'), done.stdout)
         self.assertEqual(done.stderr, b'')
 
+    def test_a_fence_longer_than_any_backtick_run_in_the_text_keeps_the_text_inside(self):
+        self.make()
+        agent = self.run_dir / 'agent-1-dev' / 'final.txt'
+        agent.write_text('before\n```python\ncode\n````\n`````\nafter')
+        code, markdown = self.render()
+        self.assertEqual(code, 0, self.err)
+        self.assertIn('\n``````\nbefore\n```python\ncode\n````\n`````\nafter\n``````\n', markdown)
+        self.assertIn('## What this report leaves out', markdown)
+
+    def test_the_home_directory_is_shown_as_tilde_and_its_files_stay_readable(self):
+        self.make()
+        agent = self.run_dir / 'agent-1-dev' / 'final.txt'
+        agent.write_text(f'notes in {self.home}/notes/x.txt and {self.home}')
+        code, markdown = self.render()
+        self.assertEqual(code, 0, self.err)
+        self.assertIn('~/notes/x.txt', markdown)
+        self.assertNotIn(str(self.home), markdown)
+
+    def test_an_assisted_run_shows_its_assistance_in_the_outcome(self):
+        self.make()
+        result_path = self.run_dir / 'result.json'
+        result = json.loads(result_path.read_text())
+        result['status'] = 'RECOVERED'
+        result['assistance'] = {'status': 'assisted', 'intervention_ids': ['intervention-1']}
+        result_path.write_text(json.dumps(result))
+        code, markdown = self.render()
+        self.assertEqual(code, 0, self.err)
+        outcome = next(rows for rows in tables(markdown) if rows[0][0] == 'Field')
+        self.assertEqual([row[1] for row in outcome if row[0] == 'Assistance'], [span('assisted')])
+        self.assertEqual([row[1] for row in outcome if row[0] == 'Interventions'], [span('1')])
+
+    def test_stage_lists_that_are_not_lists_are_refused_with_nothing_written(self):
+        self.make()
+        result_path = self.run_dir / 'result.json'
+        original = result_path.read_text()
+        for key, value in (('agents', 5), ('checks', {'name': 'x'}), ('agents', ['not a record'])):
+            with self.subTest(key=key, value=value):
+                result = json.loads(original)
+                result[key] = value
+                result_path.write_text(json.dumps(result))
+                code, out = self.render()
+                self.assertEqual((code, out), (2, ''))
+                self.assertTrue(self.err.startswith('BLOCKED [change-record-invalid]'), self.err)
+
     def test_escaping_keeps_markup_and_pipes_inside_the_cell(self):
         for text in ('plain', 'a|b', 'tick`s', '`', '<img src=x>', '[link](x)', '@someone', 'trail\\', ''):
             cell = run_report.span(text)
