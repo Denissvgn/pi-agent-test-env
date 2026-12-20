@@ -226,9 +226,12 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" env save --session "$SESSION" \
   --context-window 32768 --max-tokens 4096
 ```
 
-These numbers are examples, not detected capacity. Save validates exact model
-listing and a tiny chat request. Keyless servers use `--no-auth`. Optional
-`--host-base-url` provides a distinct host route; the child route remains base-url.
+These numbers are examples. Left out, the context is the one the server reports for the
+model and the reply cap the smaller of 4096 and an eighth of it; show the user the
+printed values. Save validates exact model listing and a tiny chat request. Keyless
+servers use `--no-auth`. `--base-url` is the child route and refuses loopback: for a
+server on this host pass `http://host.docker.internal:PORT/v1`, on Linux with
+`--host-gateway`. Optional `--host-base-url` is a distinct host route ([PROJECTS.md](references/PROJECTS.md)).
 Reasoning level is off/minimal/low/medium/high only when supported. Numeric
 reasoning token budgets are unsupported on every reviewed Pi release; omit them.
 Sampling is supplied as reviewed JSON via `--sampling`, not invented Pi flags.

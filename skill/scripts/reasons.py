@@ -381,7 +381,9 @@ TABLE = (
     Reason('endpoint-unreachable', ENDPOINT,
            'The model server could not be reached.',
            ('Check the model server is running and listens on the LAN interface, the firewall allows the '
-            'port, and the base_url host/port are right. ' + _NETWORK_SANDBOX_HINT)),
+            'port, and the base_url host/port are right. Inside Docker, localhost and 127.0.0.1 are the '
+            'container itself: reach a server on this host as host.docker.internal, on Linux with --host-gateway. '
+            + _NETWORK_SANDBOX_HINT)),
     Reason('endpoint-redirected', ENDPOINT,
            'The model server answered with a redirect, which is never followed because the key would go with it.',
            ('Put the final address of the server into base_url, and into host_base_url when it is set. A '
@@ -412,6 +414,14 @@ TABLE = (
            ('The base URL is not an http(s) URL that ends in /v1 without credentials, query or '
             'fragment.'),
            'Pass a base URL of the form scheme, host, optional port and /v1, without credentials, query or fragment.'),
+    Reason('base-url-loopback', CONFIGURATION,
+           'The base URL of the saved model environment is a loopback address, which inside Docker is the container.',
+           ('Pass host.docker.internal with the same port as the host of --base-url, on Linux together with '
+            '--host-gateway, and keep the loopback address as --host-base-url.')),
+    Reason('context-unknown', CONFIGURATION,
+           'The context window of the model is not given and the server does not report it.',
+           ('Pass --context-window with the context that the server loaded, and --max-tokens with the reply '
+            'cap, to `env save`.')),
     Reason('context-too-small', CONFIGURATION,
            'The context window of the model is smaller than the endpoint requires.',
            ('Load the model with a larger context window or lower context_window and max_tokens in '

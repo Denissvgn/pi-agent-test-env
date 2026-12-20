@@ -216,8 +216,14 @@ the run. `api_key_env` names `PI_API_KEY` or a variable that ends with `_API_KEY
 A name says that it holds a credential when it ends with `API_KEY`, `_TOKEN`, `PASSWORD`
 or `SECRET`, or when one of its parts between underscores is `KEY`, `KEYS`, `TOKEN`,
 `TOKENS`, `SECRET`, `SECRETS`, `PASSWORD`, `PASSWD`, `PASS`, `PAT`, `CREDENTIAL`,
-`CREDENTIALS` or `AUTH`. The parts do not count in a name that ends with `_BASE_URL`,
-`_HOST`, `_PORT` or `_MODEL`, so `PI_AUTH_HOST` is expanded.
+`CREDENTIALS`, `AUTH`, `PWD`, `PASSPHRASE`, `APIKEY`, `SECRETKEY`, `PRIVATEKEY`,
+`PRIVATE`, `BEARER`, `JWT`, `COOKIE` or `SESSION`. The parts do not count in a name that
+ends with `_BASE_URL`, `_HOST`, `_PORT` or `_MODEL`, so `PI_AUTH_HOST` is expanded. Give a
+variable for an address or a model id one of these four endings: a name that only starts
+with `PI_` says nothing about its value.
+
+`secrets status` without a name also answers for an environment that an earlier version
+saved with another key name. It exits with 3, and its `refused` field says what to change.
 
 One choice stays with the file: an endpoint file from somebody else decides which of your
 variables that end with `_API_KEY` or `_TOKEN`, for example `GITHUB_TOKEN`, is sent to
@@ -228,6 +234,13 @@ one that does would carry the key to the address in the answer. The reason is
 `endpoint-redirected`, and the message names only the host of the target. Pi has its own
 HTTP client, which this rule does not cover; the preflight stops a run whose endpoint
 redirects `/models` before Pi starts.
+
+Approval of a saved environment covers its endpoint: both routes, the model, the key's
+name and the settings. `env save --host-gateway` is stored beside it, so changing only
+that flag asks for no new approval; `env status` and the dry run show it. This is safe
+within the trust the files already have: they belong to you alone (mode `0600`), and the
+flag can only make the name `host.docker.internal` mean this host, which is what the
+name says. It changes no address, and a container gets no route that it did not have.
 
 The resolved inference key is redacted from captured stdout/stderr.
 A key of fewer than eight characters is not: it occurs inside ordinary words, and

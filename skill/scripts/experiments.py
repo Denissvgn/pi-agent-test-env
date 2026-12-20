@@ -500,6 +500,7 @@ def trial_args(root,metadata,cell,lab,session):
         args.endpoint=None;args.catalog_dir=metadata['catalog_root'];args.secrets_dir=metadata['credential_store']
         args._indexed_bindings=read_json(root/cell['inference_bindings']);args.inference_env=next(iter(args._indexed_bindings.values()))['id']
         args._indexed_contract=metadata['indexed_execution']
+    elif cell.get('endpoint_origin')=='saved_environment':lab_env.use_saved_host_gateway(args)
     # Core run_suite still acquires the same global admission lease for every trial.
     return args
 

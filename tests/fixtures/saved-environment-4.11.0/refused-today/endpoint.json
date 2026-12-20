@@ -1,0 +1,19 @@
+{
+  "base_url": "http://127.0.0.1:8000/v1",
+  "api_key_env": "PI_API_KEY",
+  "model": "org/model",
+  "context_window": 32768,
+  "max_tokens": 4096,
+  "input": [
+    "text"
+  ],
+  "compat": {
+    "maxTokensField": "max_tokens"
+  },
+  "reasoning": {
+    "enabled": true,
+    "level": "low",
+    "budget_tokens": 2048
+  },
+  "host_base_url": "http://127.0.0.1:8000/v1"
+}

@@ -39,6 +39,7 @@ import release_contracts
 import resources
 import secret_store
 import stage_control as controls
+from campaign_runs import canonical_runs
 
 WORKER={'schema':1,'runtime':{'cpus':1,'memory':'1536m','pids_limit':512,'jobs':1},
         'host_budget':{'cpu_fraction':.5,'memory_fraction':.5}}
@@ -57,15 +58,19 @@ def expected_fault_segments(kind):
     return 6 if kind=='recovery' else 4 if kind in FULL_FAULTS else 2
 
 
+def browser_gates(manifest):
+    """Sandboxed DOM gate label and browser image of each selected release."""
+    return [('dom-'+release,manifest['images']['browser-'+release]['id']) for release in pi_release.frozen_releases(manifest)]
+
+
 def primary_core_image(manifest):
-    """Core image of the first selected release; unselected campaigns keep 0.87.1."""
-    releases=manifest.get('releases') or list(release_contracts.RELEASES)
-    return manifest['images']['core-'+releases[0]]['id']
+    """Core image of the first selected release; a manifest without a selection keeps 0.87.1."""
+    return manifest['images']['core-'+pi_release.frozen_releases(manifest)[0]]['id']
 
 
-def matrix():
+def matrix(releases=None):
     rows=[]
-    for release in release_contracts.RELEASES:
+    for release in pi_release.selected_releases(releases):
         for kind in POSITIVE:
             cells=12 if kind=='credentials' else 6
             stages=3 if kind=='credentials' else 2 if kind=='coding' else 1
@@ -86,13 +91,14 @@ def token_budget(value):
     return value
 
 
-def freeze(root,images_file,endpoint_file,session=None,coding_max_total_tokens=64000,other_positive_max_total_tokens=64000):
+def freeze(root,images_file,endpoint_file,session=None,coding_max_total_tokens=64000,other_positive_max_total_tokens=64000,releases=None):
+    releases=pi_release.selected_releases(releases)
     coding_max_total_tokens=token_budget(coding_max_total_tokens)
     other_positive_max_total_tokens=token_budget(other_positive_max_total_tokens)
     root=Path(root).resolve()
     if root.exists():raise ValueError('Fresh qualification directory required')
     selected=json.loads(Path(images_file).read_text());images={}
-    for release in release_contracts.RELEASES:
+    for release in releases:
         for profile in ('core','browser'):
             name=profile+'-'+release;image=selected[name]['id']
             images[name]={'id':pi_release.native(image),'platform':'linux/arm64'}
@@ -101,8 +107,8 @@ def freeze(root,images_file,endpoint_file,session=None,coding_max_total_tokens=6
     root.mkdir(mode=0o700,parents=True)
     controls.atomic(root/'endpoint.json',endpoint)
     controls.atomic(root/'worker.json',WORKER)
-    rows=matrix();manifest={'schema':1,'qualification_id':str(uuid.uuid4()),'source':pi_release.source_identity(),
-       'images':images,'endpoint_sha256':provenance.digest({k:v for k,v in endpoint.items() if k!='api_key_env'}),
+    rows=matrix(releases);manifest={'schema':1,'qualification_id':str(uuid.uuid4()),'source':pi_release.source_identity(),
+       'releases':list(releases),'images':images,'endpoint_sha256':provenance.digest({k:v for k,v in endpoint.items() if k!='api_key_env'}),
        'model_deployment_limits':'unknown; existing deployment retained','host':host,'session':session,
        'worker_resources':WORKER,'concurrency':CONCURRENCY,
        'inference_preflight':parallel_contract.preflight_limits(CONCURRENCY),
@@ -134,7 +140,7 @@ def verify(root):
         raise ValueError('Frozen inference preflight limits changed before admission')
     token_budget(manifest.get('coding_max_total_tokens'))
     token_budget(manifest.get('other_positive_max_total_tokens'))
-    if manifest['batches']!=matrix():raise ValueError('Fixed batch matrix changed')
+    if manifest['batches']!=matrix(pi_release.frozen_releases(manifest)):raise ValueError('Fixed batch matrix changed')
     if manifest['endpoint_sha256']!=provenance.digest({k:v for k,v in lab.load_endpoint(root/'endpoint.json').items() if k!='api_key_env'}):
         raise ValueError('Frozen endpoint changed')
     return root,manifest,experiments.read_json(root/'state.json')
@@ -209,8 +215,8 @@ def infrastructure(root):
         infrastructure_overlap(root,manifest)
         infrastructure_cancel(root,manifest)
         infrastructure_owner_loss(root,manifest)
-        for release in release_contracts.RELEASES:
-            result=invoke(root,'dom-'+release,['browser-check','--image',manifest['images']['browser-'+release]['id'],
+        for label,image in browser_gates(manifest):
+            result=invoke(root,label,['browser-check','--image',image,
                 '--profile','browser','--platform','linux/arm64','--browser-sandbox-policy','chromium-userns',
                 '--resources',str(root/'worker.json'),'--results-dir',str(root/'dom')],240)
             if result['exit_code']:raise RuntimeError('Sandboxed DOM gate failed')
@@ -404,9 +410,41 @@ def definition(root,batch,manifest,authority,transform=None,prepare_callback=Non
     return folder,Path(prepared['experiment'])
 
 
+def stage_descriptors(exp):
+    return [path for run in canonical_runs(exp/'runs') for path in sorted((run/'stages').glob('*/descriptor.json'))]
+
+
+def live_agents_observed(exp,observed):
+    """Live agents for the process monitor. An inventory refused by the shared enumeration is recorded in the observation and
+    not raised here, so it cannot replace the outcome of the process being watched; the batch's own count of its runs
+    (count_segments) reads the same tree afterwards and raises there."""
+    try:return live_agents(exp)
+    except RuntimeError as exc:
+        observed['inventory_refused']=str(exc);return []
+
+
+def inventory_after_run(exp,observation):
+    """Decide on the monitor's refusal of the run inventory with a fresh look at the same directory.
+
+    A refusal that the fresh look does not repeat was momentary: the runner
+    replaces its latest alias while a campaign runs, and the monitor may have
+    looked in between. A refusal that is repeated fails the batch. Returns the
+    momentary refusals, for the batch result.
+    """
+    text=observation.get('inventory_refused')
+    if not text:return []
+    try:canonical_runs(exp/'runs')
+    except RuntimeError as exc:raise RuntimeError('Run inventory refused during the batch: '+str(exc)) from None
+    return [text]
+
+
+def sealed_results(exp):
+    return [run/'result.json' for run in canonical_runs(exp/'runs') if (run/'result.json').is_file()]
+
+
 def live_agents(exp):
     found=[]
-    for path in (exp/'runs').glob('*/stages/*/descriptor.json'):
+    for path in stage_descriptors(exp):
         desc=experiments.read_json(path)
         if desc.get('kind')!='agent':continue
         reply=command(['docker','container','inspect',desc['container']],required=False)
@@ -414,22 +452,6 @@ def live_agents(exp):
         data=json.loads(reply.stdout)[0]
         if data.get('State',{}).get('Running'):found.append((path.parents[2],desc,data))
     return found
-
-
-def canonical_runs(directory):
-    """Retained attempts only; a validated latest alias is not another attempt."""
-    directory=Path(directory)
-    if directory.is_symlink() or directory.parent.is_symlink():raise RuntimeError('Linked run inventory')
-    if not directory.exists():return []
-    runs=[]
-    for path in directory.iterdir():
-        if path.name=='latest' and path.is_symlink():
-            target=path.resolve(strict=True)
-            if target.parent!=directory.resolve() or not controls.valid_id(target.name) or not target.is_dir():raise RuntimeError('Invalid latest run alias')
-            continue
-        if path.is_symlink() or not path.is_dir() or not controls.valid_id(path.name):raise RuntimeError('Invalid canonical run directory')
-        runs.append(path)
-    return sorted(runs)
 
 
 def count_segments(exp):
@@ -554,7 +576,7 @@ def run_batch(root,batch,manifest,authority,collection_deadline=None,definition_
     def control(process,observed):
         nonlocal crashed
         enforce_launch_ceiling(root,manifest)
-        active=live_agents(exp)
+        active=live_agents_observed(exp,observed)
         if len(active)>=2:
             identities=[d['stage_id'] for run,d,data in active]
             for run,desc,data in active:
@@ -591,6 +613,7 @@ def run_batch(root,batch,manifest,authority,collection_deadline=None,definition_
                 steers[desc['stage_id']]=json.loads(reply.stdout)
             observed['steers']=steers
     result=invoke(root,batch['id'],['experiment-run','--experiment',str(exp),*(['--session',session] if session else [])],remaining(3600),env,control)
+    momentary=inventory_after_run(exp,result.get('observation',{}))
     if kind=='crash':
         # Child controllers retain custody while stopping; never bypass their lease.
         deadline=time.monotonic()+60
@@ -600,7 +623,7 @@ def run_batch(root,batch,manifest,authority,collection_deadline=None,definition_
             except resources.AdmissionError as exc:
                 if exc.reason!='host-admission-busy' or time.monotonic()>=deadline:raise
                 time.sleep(.1)
-        originals={p:p.read_bytes() for p in (exp/'runs').glob('*/result.json')}
+        originals={p:p.read_bytes() for p in sealed_results(exp)}
         result['resume']=invoke(root,batch['id']+'-resume',['experiment-resume','--experiment',str(exp),*(['--session',session] if session else [])],remaining(240),env)
         if any(p.read_bytes()!=body for p,body in originals.items()):raise RuntimeError('Resume rewrote a sealed primary')
     metadata,matrix=experiments.verify(exp,lab);rows=experiments.ledger_rows(exp,lab)
@@ -626,7 +649,8 @@ def run_batch(root,batch,manifest,authority,collection_deadline=None,definition_
     controls.atomic(folder/'overlap.json',{'observations':overlaps,'source_frozen_before_dispatch':True})
     return {'id':batch['id'],'passed':True,'real_model':batch['real_model'],'planned':batch['cells'],
             'attempted':len(records),'segments':count,'statuses':[r['status'] for r in records],
-            'two_pi_containers_observed':True,'elapsed_seconds':round(time.monotonic()-started,3)}
+            'two_pi_containers_observed':True,'elapsed_seconds':round(time.monotonic()-started,3),
+            'momentary_inventory_refusals':momentary}
 
 
 def collect(root):
@@ -677,10 +701,14 @@ def main():
     freeze_parser=sub.add_parser('freeze');freeze_parser.add_argument('--root',required=True);freeze_parser.add_argument('--images',required=True);freeze_parser.add_argument('--endpoint',required=True);freeze_parser.add_argument('--session',required=True)
     freeze_parser.add_argument('--coding-max-total-tokens',type=int,choices=(64000,128000),default=64000)
     freeze_parser.add_argument('--other-positive-max-total-tokens',type=int,choices=(64000,128000),default=64000)
+    freeze_parser.add_argument('--release',action='append',help="Reviewed Pi release to qualify (repeatable); default: the newest reviewed release; 'all' selects every reviewed release")
     for name in ('infrastructure','collect'):
         item=sub.add_parser(name);item.add_argument('--root',required=True)
     args=parser.parse_args()
-    if args.operation=='freeze':print(json.dumps(freeze(args.root,args.images,args.endpoint,args.session,args.coding_max_total_tokens,args.other_positive_max_total_tokens),indent=2))
+    if args.operation=='freeze':
+        try:pi_release.selected_releases(args.release)
+        except ValueError as exc:freeze_parser.error(str(exc))
+        print(json.dumps(freeze(args.root,args.images,args.endpoint,args.session,args.coding_max_total_tokens,args.other_positive_max_total_tokens,args.release),indent=2))
     elif args.operation=='infrastructure':infrastructure(args.root)
     else:collect(args.root)
 

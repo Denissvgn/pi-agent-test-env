@@ -36,11 +36,47 @@ import application_credentials
 import resources
 
 import builder
+import campaign_runs
 
 # The campaign qualifies exactly the bundled recipe's pinned inputs.
 _PINS = builder.load_pins()
 BASE, BUILDKIT = _PINS['base_image'], _PINS['buildkit_image']
 REAL = ('N04', 'N05', 'N06', 'N07', 'N08')
+
+
+def selected_releases(value=None):
+    """Reviewed Pi releases a campaign qualifies, in contract order.
+
+    None selects the newest reviewed release. 'all' selects every reviewed release
+    and stands alone; any other selection is one or more distinct reviewed names.
+    """
+    if value is None: return (release_contracts.RELEASES[-1],)
+    chosen = list(value)
+    if chosen == ['all']: return tuple(release_contracts.RELEASES)
+    if not chosen or 'all' in chosen or len(set(chosen)) != len(chosen) or any(r not in release_contracts.RELEASES for r in chosen):
+        raise ValueError('Select the newest reviewed Pi release (the default), one or more distinct reviewed releases, or all')
+    return tuple(r for r in release_contracts.RELEASES if r in chosen)
+
+
+def core_image(manifest, state):
+    """Core image of the first selected release, the one the collection's services run on."""
+    return state['images']['core-'+frozen_releases(manifest)[0]]['id']
+
+
+def frozen_releases(manifest):
+    """Releases a frozen manifest qualifies, read exactly as recorded.
+
+    A missing field or null means every reviewed release, as manifests frozen
+    before the selection existed. Anything else must be a non-empty list of
+    distinct reviewed names in contract order, without the keyword 'all'.
+    """
+    value = manifest.get('releases')
+    if value is None: return tuple(release_contracts.RELEASES)
+    if (type(value) is not list or not value or 'all' in value or len(set(value)) != len(value)
+            or any(type(r) is not str or r not in release_contracts.RELEASES for r in value)
+            or value != [r for r in release_contracts.RELEASES if r in value]):
+        raise ValueError('Recorded release selection must be a non-empty list of distinct reviewed Pi releases in order')
+    return tuple(value)
 
 
 def atomic(path, value, mode=0o600):
@@ -79,21 +115,27 @@ def native(image=None):
     return {k: info.get(k) for k in ('OSType', 'Architecture', 'ServerVersion', 'KernelVersion', 'NCPU', 'MemTotal')}
 
 
-def cells():
+def persisted_sessions(folder):
+    """Pi session files of every retained run of a crash cell; a latest alias is not a second run."""
+    return [path for run in campaign_runs.canonical_runs(folder/'experiment/runs') for path in sorted(run.glob('children/**/sessions/*.jsonl'))]
+
+
+def cells(releases=None):
+    releases = selected_releases(releases)
     values = []
-    for release in release_contracts.RELEASES:
+    for release in releases:
         for mode in ('settings', 'length', 'error', 'abort'):
             values.append({'id': f'N03-{release}-{mode}', 'gate': 'N03', 'release': release,
                            'kind': mode, 'real_model': False, 'segments_max': 5 if mode == 'settings' else 1})
     for gate, kind, maximum in (('N04', 'smoke', 1), ('N05', 'coding', 2), ('N06', 'fixture', 1),
                                 ('N07', 'credentials', 3), ('N08', 'browser', 1)):
-        for release in release_contracts.RELEASES:
+        for release in releases:
             for repetition in range(1, 4):
                 for variant in (('builtin', 'fixture') if gate == 'N06' else ('primary',)):
                     values.append({'id': f'{gate}-{release}-{repetition}-{variant}', 'gate': gate,
                         'release': release, 'kind': kind, 'variant': variant,
                         'repetition': repetition, 'real_model': True, 'segments_max': maximum})
-    for release in release_contracts.RELEASES:
+    for release in releases:
         for index, kind in enumerate(('abort', 'timeout', 'recovery', 'crash', 'discovery',
                                      'boundary', 'contamination', 'provider-fatal'), 1):
             values.append({'id': f'F{index:02}-{release}', 'gate': 'N09', 'release': release,
@@ -117,7 +159,7 @@ def source_identity():
             'input_files': inputs, 'input_sha256': provenance.digest(inputs)}
 
 
-def reuse_admitted_images(prior, source):
+def reuse_admitted_images(prior, source, releases):
     if prior is None: return {}
     prior = Path(prior).resolve(); manifest = read(prior/'manifest.json'); state = read(prior/'state.json')
     if read(prior/'integrity.json').get('manifest_sha256') != hashlib.sha256((prior/'manifest.json').read_bytes()).hexdigest():
@@ -126,11 +168,11 @@ def reuse_admitted_images(prior, source):
             or any(manifest['source'].get(k) != source[k] for k in ('runner','contracts','input_sha256'))
             or any(manifest.get(k) != value for k,value in (('base',BASE),('buildkit',BUILDKIT),('platform','linux/arm64')))):
         raise ValueError('Prior images have a different or incomplete runtime/input admission scope')
-    expected = {profile+'-'+release for release in release_contracts.RELEASES for profile in ('core','browser')}
-    if not isinstance(state.get('images'),dict) or set(state['images']) != expected:
+    expected = {profile+'-'+release for release in releases for profile in ('core','browser')}
+    if not isinstance(state.get('images'),dict) or not expected <= set(state['images']):
         raise ValueError('Prior image admissions are incomplete')
     selected = {}
-    for release in release_contracts.RELEASES:
+    for release in releases:
         for profile in ('core','browser'):
             key = profile+'-'+release; image = state['images'][key]
             if not isinstance(image,dict) or not isinstance(image.get('id'),str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', image['id']):
@@ -140,17 +182,18 @@ def reuse_admitted_images(prior, source):
     return selected
 
 
-def freeze(root, session, reuse_images_from=None):
+def freeze(root, session, reuse_images_from=None, releases=None):
+    releases = selected_releases(releases)
     root = Path(root).resolve()
     if root.exists(): raise ValueError('Qualification output must be new')
     endpoint = lab.load_endpoint(lab.resolve_endpoint_path(argparse.Namespace(endpoint=None, session=session)))
     model_fields = {k: v for k, v in endpoint.items() if k != 'api_key_env'}
-    values = cells()
+    values = cells(releases)
     source = source_identity()
-    reusable_images = reuse_admitted_images(reuse_images_from, source)
-    # Every reviewed release adds the same 30 cells and 45 segment slots.
-    releases = len(release_contracts.RELEASES)
-    assert len(values) == 30 * releases and sum(c['segments_max'] for c in values) == 45 * releases
+    reusable_images = reuse_admitted_images(reuse_images_from, source, releases)
+    # Every selected release adds the same 30 cells and 45 segment slots.
+    count = len(releases)
+    assert len(values) == 30 * count and sum(c['segments_max'] for c in values) == 45 * count
     root.mkdir(parents=True, mode=0o700)
     atomic(root / 'manifest.json', {'schema': 1, 'kind': 'native_arm64_qualification',
         'qualification_id': str(uuid.uuid4()), 'created_at': lab.now(), 'source': source,
@@ -160,7 +203,7 @@ def freeze(root, session, reuse_images_from=None):
         'model_server_budget': {'origin': 'user_selected_existing_deployment', 'limits': 'unknown',
                                 'deployment_changed': False},
         'base': BASE, 'buildkit': BUILDKIT, 'platform': 'linux/arm64',
-        'cells': values, 'participant_segments_ceiling': 96,
+        'releases': list(releases), 'cells': values, 'participant_segments_ceiling': 96,
         'build_seconds_ceiling': 10800, 'execution_seconds_ceiling': 14400,
         'automatic_retries': 0, 'scope': 'Scripted protocol/faults and real-model gates remain distinct'})
     atomic(root/'integrity.json', {'manifest_sha256': hashlib.sha256((root/'manifest.json').read_bytes()).hexdigest()})
@@ -173,7 +216,7 @@ def verify(root):
     manifest = read(root / 'manifest.json')
     if read(root/'integrity.json').get('manifest_sha256') != hashlib.sha256((root/'manifest.json').read_bytes()).hexdigest():
         raise ValueError('Frozen qualification manifest changed')
-    if (manifest.get('cells') != cells() or manifest.get('participant_segments_ceiling') != 96
+    if (manifest.get('cells') != cells(frozen_releases(manifest)) or manifest.get('participant_segments_ceiling') != 96
             or manifest.get('build_seconds_ceiling') != 10800
             or manifest.get('execution_seconds_ceiling') != 14400
             or manifest.get('automatic_retries') != 0 or manifest.get('platform') != 'linux/arm64'
@@ -182,7 +225,7 @@ def verify(root):
     if manifest['source'] != source_identity():
         raise ValueError('Runner/contracts/harness changed; freeze a new qualification, never relabel old cells')
     reusable = manifest.get('reusable_images', {})
-    expected_images = {profile+'-'+release for release in release_contracts.RELEASES for profile in ('core','browser')}
+    expected_images = {profile+'-'+release for release in frozen_releases(manifest) for profile in ('core','browser')}
     if (not isinstance(reusable,dict) or reusable and set(reusable) != expected_images
             or any(not isinstance(value,str) or not re.fullmatch(r'sha256:[a-f0-9]{64}',value) for value in reusable.values())):
         raise ValueError('Frozen image reuse identities are incomplete or mutable')
@@ -222,7 +265,7 @@ def images(root, session):
     if state['phase'] != 'frozen': raise ValueError('Image gate cannot repeat existing collection')
     state['host'] = native(); start = time.monotonic()
     for source in (BASE, BUILDKIT): native(source)
-    for release in release_contracts.RELEASES:
+    for release in frozen_releases(manifest):
         for profile in ('core', 'browser'):
             if time.monotonic() - start >= manifest['build_seconds_ceiling']: raise TimeoutError('Image-preparation ceiling reached')
             tag = f'pi-migration:{profile}-{release}-arm64-'+manifest['qualification_id'][:8]
@@ -241,7 +284,7 @@ def images(root, session):
             lab.admit_image(observed, release)
             state['images'][profile+'-'+release] = observed
             atomic(root/'state.json', state)
-    for release in release_contracts.RELEASES:
+    for release in frozen_releases(manifest):
         result = invoke(root, 'N02-'+release, ['browser-check', '--image', state['images']['browser-'+release]['id'],
             '--platform', 'linux/arm64', '--browser-sandbox-policy', 'chromium-userns',
             '--resources', str(SKILL/'assets/resources/browser.json'), '--cpus', '2', '--memory', '2g',
@@ -653,7 +696,7 @@ def crash_cell(root, cell, folder, project, planpath, endpoint, services, state,
     prepared = experiments.prepare(folder/'definition.json', folder/'experiment', lab, folder/'endpoint.json')
     def kill_owner(process):
         if not services.snapshot().get('held'): return None
-        candidates = list((folder/'experiment/runs').glob('*/children/**/sessions/*.jsonl'))
+        candidates = persisted_sessions(folder)
         if not candidates: raise RuntimeError('Crash oracle requires a persisted session on both releases')
         process.kill(); return 'owner_controller_killed_after_persisted_tool_round'
     # The CLI runner receives the store override, without any secret value in argv.
@@ -686,7 +729,7 @@ def collect(root, session):
     endpoint = lab.load_endpoint(lab.resolve_endpoint_path(argparse.Namespace(endpoint=None, session=session)))
     if provenance.digest({k:v for k,v in endpoint.items() if k!='api_key_env'}) != manifest['endpoint_sha256']:
         raise ValueError('Confirmed endpoint changed after freeze')
-    service = Services(root, state['images']['core-0.87.1']['id'], endpoint)
+    service = Services(root, core_image(manifest, state), endpoint)
     start = time.monotonic(); state['phase'] = 'collecting'; state['started_at'] = lab.now()
     atomic(root/'state.json', state)
     try:
@@ -736,10 +779,15 @@ def main():
     parser.add_argument('--evidence', type=Path, required=True)
     parser.add_argument('--session', help='Existing confirmed environment session; no built-in endpoint/session')
     parser.add_argument('--reuse-images-from', type=Path, help='Freeze unchanged admitted image IDs for fresh probes and DOM gates; freeze only')
+    parser.add_argument('--release', action='append', help="Reviewed Pi release to qualify (repeatable); default: the newest reviewed release; 'all' selects every reviewed release; freeze only")
     args = parser.parse_args(); root = args.evidence.resolve()
     if args.gate != 'status' and not args.session: parser.error('Supply the existing confirmed --session')
     if args.reuse_images_from is not None and args.gate != 'freeze': parser.error('--reuse-images-from is a freeze input')
-    if args.gate == 'freeze': print(json.dumps({'frozen': str(freeze(root, args.session, args.reuse_images_from))}))
+    if args.release is not None and args.gate != 'freeze': parser.error('--release is a freeze input')
+    if args.gate == 'freeze':
+        try: selected_releases(args.release)
+        except ValueError as exc: parser.error(str(exc))
+    if args.gate == 'freeze': print(json.dumps({'frozen': str(freeze(root, args.session, args.reuse_images_from, args.release))}))
     elif args.gate == 'images': images(root, args.session)
     elif args.gate == 'collect': collect(root, args.session)
     else: print(json.dumps(read(root/'state.json'), indent=2))

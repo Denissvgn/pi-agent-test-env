@@ -1,0 +1,17 @@
+[
+ "env",
+ "save",
+ "--base-url",
+ "http://127.0.0.1:8000/v1",
+ "--model",
+ "org/model",
+ "--context-window",
+ "32768",
+ "--max-tokens",
+ "4096",
+ "--reasoning-budget",
+ "2048",
+ "--no-verify",
+ "--session",
+ "s1"
+]

@@ -19,7 +19,8 @@ CREDENTIAL_NAME = re.compile(r'(API_KEY|ACCESS_TOKEN|AUTH_TOKEN|PASSWORD|SECRET)
 # Words that say the same in any place of a name, as in AWS_SECRET_ACCESS_KEY, unless the name ends as an address or a
 # model id does: PI_KEYCLOAK_HOST and SECRET_HOST name a host.
 CREDENTIAL_WORDS = frozenset(('KEY', 'KEYS', 'TOKEN', 'TOKENS', 'SECRET', 'SECRETS', 'PASSWORD', 'PASSWD', 'PASS', 'PAT',
-                              'CREDENTIAL', 'CREDENTIALS', 'AUTH'))
+                              'CREDENTIAL', 'CREDENTIALS', 'AUTH', 'PWD', 'PASSPHRASE', 'APIKEY', 'SECRETKEY', 'PRIVATEKEY',
+                              'PRIVATE', 'BEARER', 'JWT', 'COOKIE', 'SESSION'))
 EXPANDED_SUFFIXES = ('_BASE_URL', '_HOST', '_PORT', '_MODEL')
 KEY_SUFFIXES = ('_API_KEY', '_TOKEN')
 EXPANSION_RULE = 'only a name that starts with PI_ or ends with _BASE_URL, _HOST, _PORT or _MODEL is expanded'
@@ -65,8 +66,9 @@ def expand(value) -> str:
                            'name ends with _BASE_URL, _HOST, _PORT or _MODEL', 'invalid-endpoint')
         if not name.startswith('PI_') and not name.endswith(EXPANDED_SUFFIXES):
             raise LabError(f'${{{name}}} is not expanded: {EXPANSION_RULE}. The value is sent to the server of the '
-                           'endpoint: only if it is the address or the model id that the field needs, rename the variable to '
-                           f'PI_{name.strip("_")} where you export it and in the endpoint file, or write its value into the file',
+                           'endpoint: only if it is the address or the model id that the field needs, give the variable a '
+                           'name that says so, ending with _BASE_URL, _HOST, _PORT or _MODEL, where you export it and in '
+                           'the endpoint file, or write its value into the file',
                            'invalid-endpoint')
         found = os.environ.get(name, '')
         if not found:

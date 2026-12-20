@@ -107,7 +107,7 @@ class QualificationTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):qualification.canonical_runs(alias/'runs')
 
     def test_fixed_matrix_contains_both_releases_three_positive_repetitions_and_eight_faults(self):
-        rows=qualification.matrix();self.assertEqual({r['release'] for r in rows},set(release_contracts.RELEASES))
+        rows=qualification.matrix(release_contracts.RELEASES);self.assertEqual({r['release'] for r in rows},set(release_contracts.RELEASES))
         for release in release_contracts.RELEASES:
             subset=[r for r in rows if r['release']==release]
             self.assertEqual((len(subset),sum(r['cells'] for r in subset),sum(r['segments_ceiling'] for r in subset)),(12,62,96))
@@ -124,7 +124,7 @@ class QualificationTests(unittest.TestCase):
                 owner=qualification.AuthorityOwner(root,'sha256:'+'a'*64,endpoint)
             self.addCleanup(lambda:__import__('shutil').rmtree(owner.private) if owner.private.exists() else None)
             owner.host='http://127.0.0.1:12345';owner.child='http://host.docker.internal:12345'
-            for batch in qualification.matrix():
+            for batch in qualification.matrix(release_contracts.RELEASES):
                 folder,exp=qualification.definition(root,batch,manifest,owner)
                 metadata,matrix=experiments.verify(exp,lab)
                 self.assertEqual(metadata['schema'],2);self.assertEqual(len(matrix['cells']),batch['cells'])

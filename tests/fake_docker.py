@@ -6,7 +6,7 @@ state directory and the environment to put in front of a child process. The fake
 containers do: it appends the complete argument list of every launch to `launches.jsonl` (the names of the
 variables that carry a value, never the values) and prints what the worker would print:
 
-    probe                          the capabilities of an image that carries Pi 0.87.1
+    probe                          the capabilities of an image that carries Pi 0.87.1, or the release of the option `release`
     boundary, preflight, browser,
     check                          nothing, exit 0
     agent                          a trace that verifies for the tools the task requires
@@ -36,6 +36,7 @@ state = Path(os.environ['FAKE_DOCKER_STATE'])
 args = sys.argv[1:]
 arch = os.environ.get('FAKE_DOCKER_ARCH', 'aarch64')
 image_arch = os.environ.get('FAKE_DOCKER_IMAGE_ARCH', {{'aarch64': 'arm64', 'x86_64': 'amd64'}}.get(arch, arch))
+release = os.environ.get('FAKE_DOCKER_RELEASE', {release!r})
 chromium = os.environ.get('FAKE_DOCKER_CHROMIUM', '/usr/bin/chromium')
 
 def log(name, value):
@@ -60,7 +61,6 @@ def trace(model, tools):
     return json.loads(json.dumps(out).replace('example/model', model))
 
 def probe(operation):
-    release = {release!r}
     selected = release_contracts._selected(release)
     pins = {{field: ([selected[field]['version']] if selected[field] else []) for field in release_contracts.VALIDATOR_PACKAGES}}
     result = {{'pi': release, 'node': 'v24.0.0', 'release_contract': release_contracts.identity(release),
@@ -104,6 +104,8 @@ def agent(argv):
                     fixture(value)
         fixture(events)
     for item in events:
+        if item['type'] == 'agent_settled' and release != {release!r}:
+            item['aborted'] = False  # later releases say it; the examples are of the first one
         print(json.dumps(item), flush=True)
 
 if args[:1] == ['info']:

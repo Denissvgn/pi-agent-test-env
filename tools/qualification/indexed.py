@@ -18,15 +18,25 @@ CONCURRENCY={**copy.deepcopy(predecessor.CONCURRENCY),'scheduler':'parallel-tria
 
 
 def selected_releases(value=None):
-    """Distinct reviewed Pi releases in contract order; None selects all of them."""
-    if value is None:return tuple(release_contracts.RELEASES)
-    chosen=list(value)
-    if not chosen or len(set(chosen))!=len(chosen) or any(r not in release_contracts.RELEASES for r in chosen):
-        raise ValueError('Select one or more distinct reviewed Pi releases')
-    return tuple(r for r in release_contracts.RELEASES if r in chosen)
+    """Reviewed Pi releases to qualify: the newest by default, 'all' for every one."""
+    return pi_release.selected_releases(value)
 
 
-def manifest_releases(manifest):return selected_releases(manifest.get('releases'))
+def manifest_releases(manifest):return pi_release.frozen_releases(manifest)
+
+
+def admission_targets(manifest):
+    """Admission oracle target of each selected release."""
+    return [{'id':'admission-'+release,'release':release} for release in manifest_releases(manifest)]
+
+
+def admit_selected_releases(root,manifest):
+    for target in admission_targets(manifest):admission_oracles(root,target,manifest)
+
+
+def browser_gates(manifest):
+    """Sandboxed DOM gate label and browser image of each selected release."""
+    return [('dom-'+release,manifest['images']['browser-'+release]['id']) for release in manifest_releases(manifest)]
 
 
 def matrix(releases=None):
@@ -43,6 +53,10 @@ def matrix(releases=None):
             rows.append({'id':'b-'+release+'-'+kind,'collection':'B','release':release,'lane':kind,'kind':kind,
                 'cells':4,'segments_ceiling':8 if kind=='recovery' else 4,'real_model':False,'repetitions':1})
     return rows
+
+
+class CeilingRefused(ValueError):
+    """The selected releases would exceed the planning hard launch ceiling; freeze refuses them before writing anything."""
 
 
 def launch_derivation(rows=None):
@@ -79,7 +93,7 @@ def launch_derivation(rows=None):
         details.append({'id':row['id'],'containers':containers,'networks':networks,'broker_mode':'shared-multiroute' if parallel else 'immutable-per-trial' if indexed else 'legacy-direct'})
     for phase in ('infrastructure','A','B'):totals[phase]['segments']=0 if phase=='infrastructure' else sum(r['segments_ceiling'] for r in rows or matrix() if r['collection']==phase)
     totals['whole']={k:sum(v[k] for v in totals.values()) for k in ('containers','networks','segments')}
-    if totals['whole']['containers']>1600 or totals['whole']['networks']>256:raise ValueError('Planning hard launch ceiling exceeded')
+    if totals['whole']['containers']>1600 or totals['whole']['networks']>256:raise CeilingRefused('Planning hard launch ceiling exceeded: the selected releases need more launches than the campaign allows; select one or two reviewed releases with --release (one or two fit)')
     return {**totals,'infrastructure_paths':infrastructure,'batches':details}
 
 
@@ -145,7 +159,7 @@ def freeze(root,profiles_file,images_file,session,lock_file=None,releases=None):
             name=kind+'-'+release;entry=images[name]
             if entry.get('platform')!='linux/arm64' or not isinstance(entry.get('id'),str) or not __import__('re').fullmatch('sha256:[a-f0-9]{64}',entry['id']):raise ValueError('Recorded native ARM64 image identity required')
             selected[name]={'id':entry['id'],'platform':'linux/arm64'}
-    rows=matrix(releases);counts=campaign_counts(rows);identity=str(uuid.uuid4());root.mkdir(mode=0o700,parents=True)
+    rows=matrix(releases);counts=campaign_counts(rows);launch_derivation(rows);identity=str(uuid.uuid4());root.mkdir(mode=0o700,parents=True)
     private=Path(tempfile.mkdtemp(prefix='pi-indexed-qualification-')).resolve();store=private/'store';store.mkdir(mode=0o700)
     catalog=inference_catalog.Catalog(lab.normalize_endpoint,private/'catalog',store)
     original=inference_catalog.Catalog(lab.normalize_endpoint,private/'source-catalog')
@@ -183,7 +197,7 @@ def freeze(root,profiles_file,images_file,session,lock_file=None,releases=None):
 def verify(root):
     root=Path(root).resolve();manifest=experiments.read_json(root/'manifest.json');integrity=experiments.read_json(root/'integrity.json')
     if integrity['manifest_sha256']!=hashlib.sha256((root/'manifest.json').read_bytes()).hexdigest() or integrity['worker_sha256']!=hashlib.sha256((root/'worker.json').read_bytes()).hexdigest():raise ValueError('Frozen intent changed')
-    rows=matrix(manifest.get('releases'))
+    rows=matrix(manifest_releases(manifest))
     if manifest['source']!=pi_release.source_identity() or manifest['batches']!=rows or manifest['launch_derivation']!=launch_derivation(rows):raise ValueError('Frozen source or matrix changed')
     expected_capacity={'committed_records_limit':predecessor.ownership_registry.MAX_RECORDS,
         'transient_records_limit':predecessor.ownership_registry.MAX_TRANSIENT_RECORDS,
@@ -574,8 +588,8 @@ def infrastructure(root):
         infrastructure_routes(root,manifest)
         infrastructure_old_client(root)
         predecessor.infrastructure_overlap(root,manifest);predecessor.infrastructure_cancel(root,manifest);predecessor.infrastructure_owner_loss(root,manifest)
-        for release in manifest_releases(manifest):
-            result=predecessor.invoke(root,'dom-'+release,['browser-check','--image',manifest['images']['browser-'+release]['id'],'--profile','browser',
+        for label,image in browser_gates(manifest):
+            result=predecessor.invoke(root,label,['browser-check','--image',image,'--profile','browser',
                 '--platform','linux/arm64','--browser-sandbox-policy','chromium-userns','--resources',str(root/'worker.json'),'--results-dir',str(root/'dom')],
                 min(240,experiments.read_json(root/'budget.json')['phase_deadline']-time.monotonic()),qualification_environment(root,manifest,'infrastructure'))
             if result['exit_code']:raise RuntimeError('Sandboxed DOM admission failed')
@@ -623,9 +637,7 @@ def collect_phase(root,collection):
             state['batches'].append(result);state['segments']+=result['segments'];state['active_batch']=None
             state['remaining_not_run'].remove(batch['id']);controls.atomic(root/'state.json',state)
             print(json.dumps({'collection':collection,'batch':batch['id'],'passed':True,'segments':state['segments']}),flush=True)
-        if collection=='B':
-            for release in manifest_releases(manifest):
-                admission_oracles(root,{'id':'admission-'+release,'release':release},manifest)
+        if collection=='B':admit_selected_releases(root,manifest)
         state['phase']=collection+'_qualified'
     except BaseException as exc:state.update(phase='blocked',reason=type(exc).__name__);raise
     finally:
@@ -666,7 +678,7 @@ def inspection_targets(root,manifest):
             if not target.is_file() or not final.is_file() or record['protected_inputs']['status']!='unchanged':raise RuntimeError('Coding inspection artifacts missing')
             targets.append({'run_id':record['run_id'],'implementation':str(target),'reviewer':str(final),
                 'implementation_sha256':hashlib.sha256(target.read_bytes()).hexdigest(),'reviewer_sha256':hashlib.sha256(final.read_bytes()).hexdigest()})
-    expected=campaign_counts(matrix(manifest.get('releases')))['coding_pipelines']
+    expected=campaign_counts(matrix(manifest_releases(manifest)))['coding_pipelines']
     if len(targets)!=expected or len({row['run_id'] for row in targets})!=expected:raise RuntimeError('Expected '+str(expected)+' independent coding/reviewer inspections')
     return targets
 
@@ -701,12 +713,16 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);commands=parser.add_subparsers(dest='op',required=True)
     freeze_parser=commands.add_parser('freeze');freeze_parser.add_argument('--root',required=True);freeze_parser.add_argument('--profiles',required=True);freeze_parser.add_argument('--images',required=True);freeze_parser.add_argument('--session',required=True)
     freeze_parser.add_argument('--lock-file',help='Fresh absolute dedicated lease for this campaign; defaults to the shared host lease')
-    freeze_parser.add_argument('--release',action='append',help='Reviewed Pi release to qualify (repeatable); defaults to all reviewed releases')
+    freeze_parser.add_argument('--release',action='append',help="Reviewed Pi release to qualify (repeatable); default: the newest reviewed release; 'all' selects every reviewed release")
     run=commands.add_parser('run');run.add_argument('--root',required=True);run.add_argument('--approval',required=True)
     inspect=commands.add_parser('inspect');inspect.add_argument('--root',required=True)
     final=commands.add_parser('finish');final.add_argument('--root',required=True);final.add_argument('--inspection',required=True)
     args=parser.parse_args()
-    if args.op=='freeze':value=freeze(args.root,args.profiles,args.images,args.session,args.lock_file,args.release)
+    if args.op=='freeze':
+        try:selected_releases(args.release)
+        except ValueError as exc:freeze_parser.error(str(exc))
+        try:value=freeze(args.root,args.profiles,args.images,args.session,args.lock_file,args.release)
+        except CeilingRefused as exc:freeze_parser.error(str(exc))
     elif args.op=='finish':value=finish(args.root,args.inspection)
     elif args.op=='inspect':
         root,manifest,state=verify(args.root);value={'phase':state['phase'],'cells':manifest['planned_cells'],'segments_ceiling':manifest['segments_ceiling'],'launches':manifest['launch_derivation']['whole'],'scope':manifest['scope']}
