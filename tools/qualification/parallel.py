@@ -423,6 +423,21 @@ def live_agents_observed(exp,observed):
         observed['inventory_refused']=str(exc);return []
 
 
+def inventory_after_run(exp,observation):
+    """Decide on the monitor's refusal of the run inventory with a fresh look at the same directory.
+
+    A refusal that the fresh look does not repeat was momentary: the runner
+    replaces its latest alias while a campaign runs, and the monitor may have
+    looked in between. A refusal that is repeated fails the batch. Returns the
+    momentary refusals, for the batch result.
+    """
+    text=observation.get('inventory_refused')
+    if not text:return []
+    try:canonical_runs(exp/'runs')
+    except RuntimeError as exc:raise RuntimeError('Run inventory refused during the batch: '+str(exc)) from None
+    return [text]
+
+
 def sealed_results(exp):
     return [run/'result.json' for run in canonical_runs(exp/'runs') if (run/'result.json').is_file()]
 
@@ -598,8 +613,7 @@ def run_batch(root,batch,manifest,authority,collection_deadline=None,definition_
                 steers[desc['stage_id']]=json.loads(reply.stdout)
             observed['steers']=steers
     result=invoke(root,batch['id'],['experiment-run','--experiment',str(exp),*(['--session',session] if session else [])],remaining(3600),env,control)
-    if result.get('observation',{}).get('inventory_refused'):
-        raise RuntimeError('Run inventory refused during the batch: '+result['observation']['inventory_refused'])
+    momentary=inventory_after_run(exp,result.get('observation',{}))
     if kind=='crash':
         # Child controllers retain custody while stopping; never bypass their lease.
         deadline=time.monotonic()+60
@@ -635,7 +649,8 @@ def run_batch(root,batch,manifest,authority,collection_deadline=None,definition_
     controls.atomic(folder/'overlap.json',{'observations':overlaps,'source_frozen_before_dispatch':True})
     return {'id':batch['id'],'passed':True,'real_model':batch['real_model'],'planned':batch['cells'],
             'attempted':len(records),'segments':count,'statuses':[r['status'] for r in records],
-            'two_pi_containers_observed':True,'elapsed_seconds':round(time.monotonic()-started,3)}
+            'two_pi_containers_observed':True,'elapsed_seconds':round(time.monotonic()-started,3),
+            'momentary_inventory_refusals':momentary}
 
 
 def collect(root):

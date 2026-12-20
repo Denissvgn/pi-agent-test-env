@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'tools/qualification'),str(ROOT/'skill/scripts'),str(ROOT/'skill/runtime')]
-import parallel,pi_release,usage
+import campaign_runs,parallel,pi_release,usage
 
 RUN1=str(uuid.UUID(int=1));RUN2=str(uuid.UUID(int=2))
 SEG1=str(uuid.UUID(int=11));SEG2=str(uuid.UUID(int=12));SEG3=str(uuid.UUID(int=13));SEG4=str(uuid.UUID(int=14))
@@ -324,6 +324,39 @@ class TypedFieldTests(unittest.TestCase):
         self.assertEqual(report['runs_counted'],2)
 
 
+class VanishingEntryTests(unittest.TestCase):
+    """The runner replaces the latest alias while a campaign runs; the enumeration decides on the entries as they are when checked."""
+    def setUp(self):
+        self.tmp=Path(tempfile.mkdtemp());self.addCleanup(shutil.rmtree,self.tmp,ignore_errors=True)
+        self.root=build(self.tmp/'tree',latest=True);self.runs=self.root/'batches/b1/experiment/runs'
+
+    def hooked(self,action):
+        with patch.object(campaign_runs,'_between_listing_and_checks',side_effect=lambda directory:action(directory)):
+            return campaign_runs.canonical_runs(self.runs)
+
+    def test_latest_removed_while_listing_is_gone_not_an_invalid_run(self):
+        def remove(directory):(directory/'latest').unlink()
+        self.assertEqual([p.name for p in self.hooked(remove)],[RUN1,RUN2])
+
+    def test_latest_removed_and_put_back_while_listing_is_a_run_alias_again(self):
+        def replace(directory):
+            (directory/'latest').unlink();os.symlink(directory/RUN2,directory/'latest')
+        self.assertEqual([p.name for p in self.hooked(replace)],[RUN1,RUN2])
+
+    def test_a_run_removed_while_listing_is_gone_not_an_invalid_run(self):
+        def remove(directory):shutil.rmtree(directory/RUN1)
+        self.assertEqual([p.name for p in self.hooked(remove)],[RUN2])
+
+    def test_a_link_pointing_to_the_wrong_place_stays_refused(self):
+        def misdirect(directory):
+            (directory/'latest').unlink();os.symlink(self.tmp,directory/'latest')
+        with self.assertRaisesRegex(RuntimeError,'Invalid latest run alias'):self.hooked(misdirect)
+
+    def test_a_dangling_latest_is_refused(self):
+        (self.runs/'latest').unlink();os.symlink(self.runs/str(uuid.UUID(int=999)),self.runs/'latest')
+        with self.assertRaisesRegex(RuntimeError,'Invalid latest run alias'):campaign_runs.canonical_runs(self.runs)
+
+
 class IdentityAndCampaignTests(unittest.TestCase):
     def setUp(self):
         self.tmp=Path(tempfile.mkdtemp());self.addCleanup(shutil.rmtree,self.tmp,ignore_errors=True)
@@ -388,15 +421,31 @@ class GlobSiteTests(unittest.TestCase):
         self.assertIn('Invalid canonical run directory',observed['inventory_refused'])
         with self.assertRaises(RuntimeError):parallel.count_segments(self.plain)
 
-    def test_a_batch_whose_monitor_refused_the_inventory_raises_at_its_end(self):
+    def batch_after_refused_inventory(self,root):
         class Authority:
             store=self.tmp/'store';config={}
             def snapshot(self):return {'effects':[],'requests':[]}
-        refused={'exit_code':0,'observation':{'inventory_refused':'Invalid canonical run directory'}}
+        refused={'exit_code':0,'observation':{'inventory_refused':'Invalid latest run alias'}}
         batch={'id':'b1','kind':'coding','real_model':True,'release':'1.5.2','cells':1}
-        with patch.object(parallel,'invoke',return_value=refused):
-            with self.assertRaisesRegex(RuntimeError,'Run inventory refused during the batch: Invalid canonical run directory'):
-                parallel.run_batch(self.tmp/'root',batch,{},Authority(),definition_builder=lambda *a:(self.tmp/'folder',self.plain))
+        with patch.object(parallel,'invoke',return_value=refused),\
+             patch.object(parallel.experiments,'verify',side_effect=RuntimeError('reached the batch end')):
+            return parallel.run_batch(self.tmp/'root',batch,{},Authority(),definition_builder=lambda *a:(self.tmp/'folder',root))
+
+    def test_a_momentary_refusal_does_not_fail_the_batch(self):
+        # The fresh look at the same tree finds no refusal: the batch goes on to its end.
+        with self.assertRaisesRegex(RuntimeError,'reached the batch end'):
+            self.batch_after_refused_inventory(self.plain)
+
+    def test_a_lasting_refusal_fails_the_batch_at_its_end(self):
+        (self.plain/'runs'/'not-a-run').mkdir()
+        with self.assertRaisesRegex(RuntimeError,'Run inventory refused during the batch: Invalid canonical run directory'):
+            self.batch_after_refused_inventory(self.plain)
+
+    def test_the_helper_returns_momentary_refusals_and_raises_only_for_a_lasting_one(self):
+        self.assertEqual(parallel.inventory_after_run(self.plain,{}),[])
+        self.assertEqual(parallel.inventory_after_run(self.plain,{'inventory_refused':'seen'}),['seen'])
+        (self.plain/'runs'/'not-a-run').mkdir()
+        with self.assertRaises(RuntimeError):parallel.inventory_after_run(self.plain,{'inventory_refused':'seen'})
 
     def test_sealed_primaries_resume_check_lists_each_run_once(self):
         self.assertEqual(len(parallel.sealed_results(self.plain)),2)
