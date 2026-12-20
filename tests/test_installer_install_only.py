@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / 'skill'
@@ -149,6 +150,32 @@ class InstallOnlyTests(unittest.TestCase):
                 self.assertIn(wanted, done.stderr)
         self.assertEqual(snapshot(SKILL), before)
         self.assertFalse((checkout / '.claude').exists())
+
+    def test_an_archive_unpacked_directly_into_a_home_directory_can_install_into_it(self):
+        # Only the package itself and, for this project's checkout, its parent are guarded: a home directory that
+        # holds an unpacked archive is a valid target for a project below it.
+        temporary = Path(tempfile.mkdtemp(prefix='pi-archive-home-'))
+        self.addCleanup(shutil.rmtree, temporary, True)
+        source = temporary / 'source' / 'pi-agent-test-env'
+        shutil.copytree(SKILL, source, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store'))
+        export_skill.update_manifest(source)
+        archive = export_skill.build_universal_zip(source, temporary / 'pi-agent-test-env.zip')
+        home = temporary / 'home'
+        home.mkdir()
+        with zipfile.ZipFile(archive) as zf:
+            zf.extractall(home)
+        package = home / 'pi-agent-test-env'
+        self.assertTrue((package / 'scripts/export_skill.py').is_file())
+        project = home / 'projects' / 'app'
+        project.mkdir(parents=True)
+        done = run_installer('--install', 'codex', '--install-only', '--target-dir', str(project),
+                             '--output-dir', str(self.output), script=package / 'scripts/export_skill.py')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue((project / '.agents/skills/pi-agent-test-env').is_symlink())
+        refused = run_installer('--install', 'codex', '--install-only', '--target-dir', str(package),
+                                '--output-dir', str(self.output), script=package / 'scripts/export_skill.py')
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn('refuses a target', refused.stderr)
 
     def test_install_only_needs_install(self):
         done = run_installer('--install-only')

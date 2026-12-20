@@ -224,6 +224,71 @@ class PackageIntegrityTests(unittest.TestCase):
         self.assertIs(package_integrity.case_insensitive(self.package, ['SKILL.md', 'skill.json']), expected)
 
 
+class FalseAlarmTests(unittest.TestCase):
+    """Files and conditions that are not damage: none of them is reported as a difference of the package."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='pi-package-noise-')
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name).resolve()
+        self.package = make_package(self.base)
+
+    def test_metadata_residue_and_editor_files_are_not_package_files(self):
+        (self.package / 'scripts/._tool.py').write_bytes(b'appledouble')
+        (self.package / '__MACOSX').mkdir()
+        (self.package / '__MACOSX/x.txt').write_text('archive residue')
+        (self.package / 'Thumbs.db').write_bytes(b'thumbs')
+        (self.package / 'references/desktop.ini').write_text('[.ShellClassInfo]\n')
+        (self.package / 'references/a.md.swp').write_bytes(b'swap')
+        (self.package / 'references/b.md~').write_text('backup\n')
+        (self.package / 'references/.#c.md').write_text('lock\n')
+        self.assertEqual(package_integrity.check(self.package)['problems'], [])
+
+    def test_an_unreadable_subdirectory_is_named_and_the_manifest_is_not_damaged(self):
+        if os.geteuid() == 0:
+            self.skipTest('root reads any directory')
+        locked = self.package / 'references'
+        os.chmod(locked, 0)
+        try:
+            result = package_integrity.check(self.package)
+        finally:
+            os.chmod(locked, 0o755)
+        self.assertEqual(result['state'], 'package')
+        self.assertIn(('unreadable', 'references'), result['problems'])
+        self.assertIn('unreadable: references', package_integrity.describe(result))
+
+    def test_windows_line_endings_are_one_line_and_say_what_they_are(self):
+        manifest = self.package / 'MANIFEST.sha256'
+        manifest.write_bytes(manifest.read_bytes().replace(b'\n', b'\r\n'))
+        result = package_integrity.check(self.package)
+        self.assertEqual(result['state'], 'damaged-manifest')
+        self.assertIn('Windows line endings', result['reason'])
+        self.assertNotIn('\n', result['reason'])
+
+    def test_a_path_listed_twice_is_a_damaged_manifest(self):
+        manifest = self.package / 'MANIFEST.sha256'
+        manifest.write_text(manifest.read_text() + manifest.read_text().splitlines()[0] + '\n')
+        result = package_integrity.check(self.package)
+        self.assertEqual(result['state'], 'damaged-manifest')
+        self.assertIn('twice', result['reason'])
+
+    def test_a_manifest_larger_than_4_mebibytes_is_damaged(self):
+        (self.package / 'MANIFEST.sha256').write_bytes(b'x' * (4 * 1024 * 1024 + 1))
+        result = package_integrity.check(self.package)
+        self.assertEqual((result['state'], result['reason']), ('damaged-manifest', 'it is larger than 4 MiB'))
+
+    def test_an_unlisted_symbolic_link_is_reported_as_a_link(self):
+        # Negative control: silencing the link report for unlisted names makes this test fail.
+        outside = self.base / 'outside.txt'
+        outside.write_text('not part of the package\n')
+        (self.package / 'notes.lnk').symlink_to(outside)
+        (self.package / 'linked-folder').symlink_to(self.base)
+        result = package_integrity.check(self.package)
+        self.assertIn(('link', 'notes.lnk'), result['problems'])
+        self.assertIn(('link', 'linked-folder'), result['problems'])
+        self.assertEqual(sorted(kind for kind, _ in result['problems']), ['link', 'link'])
+
+
 class ArchiveTests(unittest.TestCase):
     def test_an_extracted_release_archive_of_the_real_skill_matches_its_manifest(self):
         # AC2 at the level of the check: an archive built by the exporter, extracted, passes.

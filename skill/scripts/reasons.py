@@ -675,10 +675,12 @@ TABLE = (
             'release may differ from its manifest; files you changed on purpose are reported here and do not stop a run.')),
     Reason('state-directory-earlier-name', CONFIGURATION,
            'A per-user directory is the one with the earlier name, or both names exist, so runs or sessions may be out of sight.',
-           ('Keep using the directory the check names: set PI_LAB_STATE_DIR or PI_LAB_CONFIG_DIR to it, or pass '
-            '--results-dir for runs. Or move the earlier-named directory to the current name while no command is running. '
-            'When both exist, compare them and move entries by hand; delete neither, and do not create the current-name '
-            'directory by hand.')),
+           ('Do not rename, move or delete either directory, and do not create the current-name directory by hand: the '
+            'host registry and the run records hold absolute paths, so a renamed directory blocks every run '
+            '(host-registry-unsafe), and an empty current-name directory takes over. If only the earlier name exists, '
+            'nothing needs doing. If both exist, the current name is in use: reach older runs with --results-dir naming '
+            'the earlier runs directory, and older sessions with PI_LAB_STATE_DIR naming the earlier directory (that '
+            'variable moves neither runs nor the lease).')),
 )
 
 

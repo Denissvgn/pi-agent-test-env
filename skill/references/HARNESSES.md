@@ -61,6 +61,13 @@ named, and a Git checkout is reported as a development checkout and not compared
 Files a run creates, such as `__pycache__`, are not package files and are ignored.
 `doctor` also names the state, configuration and results directories in effect
 (`state-directory`), and warns when the earlier name is the one in effect or both
+names exist. Do not rename, move or delete either directory: the host registry and the
+run records hold absolute paths, so a renamed directory blocks every run with
+`host-registry-unsafe`. If only the earlier name exists, nothing needs doing. If both
+exist, the current name is in use: older runs are reached with `--results-dir` naming
+the earlier `runs` directory, older sessions with `PI_LAB_STATE_DIR` naming the earlier
+directory; `PI_LAB_STATE_DIR` moves neither runs nor the lease. A run without
+`--results-dir` creates the current-name `runs` directory, so after one such run both
 names exist. Neither check changes doctor's exit code, and doctor never writes into
 the package or creates the directories it names.
 

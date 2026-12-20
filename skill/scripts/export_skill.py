@@ -80,6 +80,15 @@ def update_manifest(base: Path) -> Path:
     return manifest_path
 
 
+def is_checkout(root: Path) -> bool:
+    """True for this project's own checkout: a directory named skill, whose parent holds `.git` (a directory,
+    or a file in a worktree) and tools/check_package.py. A user's repository that keeps a skill copy is not one."""
+    root = Path(root)
+    parent = root.parent
+    return (root.name == 'skill' and os.path.lexists(parent / '.git')
+            and os.path.isfile(parent / 'tools' / 'check_package.py'))
+
+
 def package_metadata(base: Path) -> dict:
     metadata = json.loads((base / 'skill.json').read_text(encoding='utf-8'))
     if metadata['name'] != SKILL_NAME or not re.fullmatch(r'\d+\.\d+\.\d+', metadata['version']):
@@ -249,9 +258,11 @@ def main() -> int:
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     if args.install_only:
-        for forbidden in (ROOT.resolve(), PROJECT_ROOT.resolve()):
+        # The package itself is never a target; its parent only when that parent is this project's checkout.
+        guarded = [ROOT.resolve()] + ([PROJECT_ROOT.resolve()] if is_checkout(ROOT) else [])
+        for forbidden in guarded:
             if target_dir == forbidden or forbidden in target_dir.parents:
-                parser.error(f'--install-only refuses a target inside the skill source or the checkout: {target_dir}')
+                parser.error(f'--install-only refuses a target inside the skill package or the checkout: {target_dir}')
 
     if not args.install_only:
         # Step 1: Update SHA-256 Manifest

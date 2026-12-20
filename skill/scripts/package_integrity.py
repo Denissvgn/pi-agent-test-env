@@ -4,21 +4,25 @@
 release package, one `<digest>  <path>` line each; export_skill.py writes it. `check(root)` recomputes
 the digests of `root` and reports what differs:
 
-    changed   the file is there, but its content is not the one the manifest records
-    unreadable the file is there, but it cannot be opened for reading
-    missing   the manifest names a file that is not there (or a directory is a file)
-    extra     a file that the manifest does not name (__pycache__, .pyc and .DS_Store are not package files)
-    link      a symbolic link inside the package; links are never followed
+    changed     the file is there, but its content is not the one the manifest records
+    unreadable  the file or a directory of the package cannot be read; the name is reported
+    missing     the manifest names a file that is not there (or a directory is a file)
+    extra       a file that the manifest does not name
+    link        a symbolic link inside the package, listed or not; links are never followed
+    refused     a manifest path that is absolute, empty, or has a `.` or `..` part, or a backslash
 
-The manifest is data. A path that is absolute, empty, or has a `.` or `..` part, or a backslash, is
-refused and never opened. A manifest that is a link, unreadable, not UTF-8, or whose lines do not have
-the form above, is reported as damaged. Mode bits are not compared, so an archive unpacked with another
-umask is not a difference. Where the file system ignores letter case (asked of it, see case_insensitive),
-a name is compared without case, so a file renamed only in case is not reported twice; where it does not,
-names are compared exactly, so an extra skill.md beside SKILL.md is reported.
+Not package files, so never reported as extra: __pycache__ and .pyc files, .DS_Store, AppleDouble `._*`
+files, __MACOSX folders, Thumbs.db, desktop.ini, and editor swap or backup files (`*.swp`, `*~`, `.#*`).
+
+The manifest is data. It is read only if it is a regular file of at most 4 MiB; it must be UTF-8 with Unix
+line endings, every line a digest and a path, and no path twice; otherwise it is reported as damaged with
+the reason. Mode bits are not compared, so an archive unpacked with another umask is not a difference.
+Where the file system ignores letter case (asked of it, see case_insensitive), a name is compared without
+case, so a file renamed only in case is not reported twice; where it does not, names are compared exactly.
 
 This project's own Git checkout (see is_checkout) is not compared: its manifest is regenerated only for a
-release, so its files are expected to differ. `check` never writes anything and never creates a file or a directory.
+release, so its files are expected to differ. `check` never writes anything and never creates a file or a
+directory.
 """
 from __future__ import annotations
 
@@ -31,24 +35,23 @@ import stat
 import export_skill
 
 MANIFEST = 'MANIFEST.sha256'
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 DIGEST_LINE = re.compile(r'([0-9a-f]{64})  (.+)')
-EXCLUDED_DIRS = export_skill.EXCLUDE_DIRS
-EXCLUDED_NAMES = export_skill.EXCLUDE_NAMES
+EXCLUDED_DIRS = export_skill.EXCLUDE_DIRS | {'__MACOSX'}
+EXCLUDED_NAMES = export_skill.EXCLUDE_NAMES | {'Thumbs.db', 'desktop.ini'}
 EXCLUDED_SUFFIXES = export_skill.EXCLUDE_EXTS
 SHOWN_PER_KIND = 5
+is_checkout = export_skill.is_checkout
 
 
 class Damaged(ValueError):
     """The manifest cannot be used; the message says how."""
 
 
-def is_checkout(root: Path) -> bool:
-    """True for this project's own checkout: a directory named skill, whose parent holds `.git` (a directory,
-    or a file in a worktree) and tools/check_package.py. A user's repository that keeps a skill copy is not one."""
-    root = Path(root)
-    parent = root.parent
-    return (root.name == 'skill' and os.path.lexists(parent / '.git')
-            and os.path.isfile(parent / 'tools' / 'check_package.py'))
+def ignored_name(name: str) -> bool:
+    """A file that is never part of a package: build residue, OS metadata, editor swap and backup files."""
+    return (name in EXCLUDED_NAMES or name.startswith(('._', '.#')) or name.endswith(('.swp', '~'))
+            or Path(name).suffix in EXCLUDED_SUFFIXES)
 
 
 def case_insensitive(root: Path, names) -> bool:
@@ -78,6 +81,8 @@ def safe_relative(path: str) -> bool:
 
 def parse(data: bytes) -> tuple[dict[str, str], list[str]]:
     """Return ({path: digest}, [refused paths]) from the manifest bytes. Refused paths are never opened."""
+    if b'\r' in data:
+        raise Damaged('it has Windows line endings (CR LF); a release manifest has Unix line endings only')
     try:
         text = data.decode('utf-8')
     except UnicodeDecodeError:
@@ -87,11 +92,15 @@ def parse(data: bytes) -> tuple[dict[str, str], list[str]]:
         lines.pop()
     entries: dict[str, str] = {}
     refused: list[str] = []
+    seen: set[str] = set()
     for number, line in enumerate(lines, start=1):
         match = DIGEST_LINE.fullmatch(line)
         if match is None:
             raise Damaged(f'line {number} is not a digest and a path')
         digest, path = match.groups()
+        if path in seen:
+            raise Damaged(f'it lists {path.encode("unicode_escape").decode("ascii")} twice')
+        seen.add(path)
         if safe_relative(path):
             entries[path] = digest
         else:
@@ -102,15 +111,18 @@ def parse(data: bytes) -> tuple[dict[str, str], list[str]]:
 
 
 def _lstat_path(root: Path, relative: str):
-    """(kind, status): kind is 'file', 'missing', 'link' or 'other'; the parents are walked without following links."""
+    """(kind, status): kind is 'file', 'missing', 'link', 'unreadable' or 'other'; the parents are walked without following links."""
     parts = relative.split('/')
     current = root
+    status = None
     for index, part in enumerate(parts):
         current = current / part
         try:
             status = os.lstat(current)
         except FileNotFoundError:
             return 'missing', None
+        except OSError:
+            return 'unreadable', None
         if stat.S_ISLNK(status.st_mode):
             return 'link', None
         if index < len(parts) - 1 and not stat.S_ISDIR(status.st_mode):
@@ -130,16 +142,18 @@ def _digest(path: Path) -> str:
 
 
 def _walk_extras(root: Path, expected: set[str], problems: set[tuple[str, str]], insensitive: bool) -> None:
-    for directory, dirnames, filenames in os.walk(root, followlinks=False):
+    def unreadable(error):
+        if error.filename and Path(error.filename).is_relative_to(root):
+            problems.add(('unreadable', Path(error.filename).relative_to(root).as_posix()))
+
+    for directory, dirnames, filenames in os.walk(root, followlinks=False, onerror=unreadable):
         here = Path(directory)
         kept = []
         for name in dirnames:
             relative = (here / name).relative_to(root).as_posix()
-            if name in EXCLUDED_DIRS:
-                continue
             if os.path.islink(here / name):
                 problems.add(('link', relative))
-            else:
+            elif name not in EXCLUDED_DIRS:
                 kept.append(name)
         dirnames[:] = kept
         for name in filenames:
@@ -147,7 +161,7 @@ def _walk_extras(root: Path, expected: set[str], problems: set[tuple[str, str]],
             if os.path.islink(here / name):
                 problems.add(('link', relative))
                 continue
-            if name in EXCLUDED_NAMES or Path(name).suffix in EXCLUDED_SUFFIXES or relative == MANIFEST:
+            if ignored_name(name) or relative == MANIFEST:
                 continue
             if (relative.casefold() if insensitive else relative) not in expected:
                 problems.add(('extra', relative))
@@ -168,9 +182,11 @@ def check(root: Path) -> dict:
     try:
         if not stat.S_ISREG(status.st_mode):
             raise Damaged('it is a link or not a regular file')
+        if status.st_size > MAX_MANIFEST_BYTES:
+            raise Damaged('it is larger than 4 MiB')
         descriptor = os.open(manifest_path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
         with os.fdopen(descriptor, 'rb') as handle:
-            entries, refused = parse(handle.read())
+            entries, refused = parse(handle.read(MAX_MANIFEST_BYTES + 1))
     except (Damaged, OSError) as exc:
         return {'state': 'damaged-manifest', 'files': 0, 'problems': [], 'reason': str(exc)}
 
@@ -179,7 +195,7 @@ def check(root: Path) -> dict:
     expected = set()
     for path, digest in entries.items():
         expected.add(path.casefold() if insensitive else path)
-        kind, found = _lstat_path(root, path)
+        kind, _found = _lstat_path(root, path)
         if kind == 'file':
             try:
                 if _digest(root / path) != digest:
@@ -190,6 +206,8 @@ def check(root: Path) -> dict:
             problems.add(('link', path))
         elif kind == 'missing':
             problems.add(('missing', path))
+        elif kind == 'unreadable':
+            problems.add(('unreadable', path))
         else:
             problems.add(('changed', path))
     _walk_extras(root, expected, problems, insensitive)

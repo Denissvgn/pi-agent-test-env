@@ -86,7 +86,7 @@ class StateDirectoryDoctorTests(unittest.TestCase):
                       '~/.local/state/pi-agent-test-env does not exist)', row['detail'])
         self.assertIn('configuration: ~/.config/pi-agentic-development/environment (earlier name', row['detail'])
         self.assertIn('results: ~/.local/state/pi-agentic-development/runs (earlier name', row['detail'])
-        self.assertIn('move the earlier-named directory', row['remedy'])
+        self.assertIn('Do not rename, move or delete either directory', row['remedy'])
         self.assertFalse(self.current_state.exists(), 'doctor must not create the current name')
 
     def test_with_both_names_present_doctor_names_the_one_in_effect_and_warns(self):
