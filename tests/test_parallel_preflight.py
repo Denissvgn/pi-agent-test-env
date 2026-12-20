@@ -53,7 +53,7 @@ class DeadlineTests(unittest.TestCase):
             def __enter__(self):return self
             def __exit__(self,*unused):pass
             def read(self,*unused):return json.dumps({'data':[{'id':'fixture-model'}]}).encode()
-        with mock.patch.dict(os.environ,{'PI_LAB_API_KEY':'synthetic-only-key'}),mock.patch.object(worker,'build_opener') as opener,mock.patch.object(worker,'emit'):
+        with mock.patch.dict(os.environ,{'PI_LAB_API_KEY':'synthetic-only-key'}),mock.patch.object(worker.no_redirects,'opener') as opener,mock.patch.object(worker,'emit'):
             opener.return_value.open.return_value=Reply()
             for duration in (300,360,1200):
                 opener.reset_mock();worker.preflight(config,request_timeout=duration)

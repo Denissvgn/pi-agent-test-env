@@ -120,7 +120,7 @@ def _validate_inference(selected):
     c.text(selected['selection']['id'],'/inference/selection/id',128)
     configuration=selected['configuration'];_no_templates(configuration)
     if selected['kind']=='legacy':
-        if selected['catalog_entry'] is not None or pi_lab.normalize_endpoint(configuration)!=configuration:raise PreparationError()
+        if selected['catalog_entry'] is not None or pi_lab.normalize_endpoint(configuration,recorded=True)!=configuration:raise PreparationError()
         endpoint=configuration
     elif selected['kind']=='indexed':
         import indexed_contract
@@ -407,7 +407,8 @@ def compile_artifact(spec_path,output_dir,runtime_receipt_path,*,endpoint_path=N
         _validate(files,verify_runner=False)
         _publish(output,files)
         return {'plan':copy.deepcopy(plan),'manifest':copy.deepcopy(manifest),'root':str(output)}
-    except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError,pi_lab.LabError):
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError,pi_lab.LabError) as exc:
+        if getattr(exc,'key_name',False):raise
         raise PreparationError() from None
 
 

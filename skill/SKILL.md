@@ -26,9 +26,9 @@ version; 0.87.1 and 1.2.0 were deferred from its qualification. See
 Resolve `SKILL_DIR` to this complete installed folder; scripts, runtime, assets,
 examples, docker and references must remain beside SKILL.md. See
 [HARNESSES.md](references/HARNESSES.md) for parent discovery paths and evidence limits.
-The parent needs Python 3.12+, a local Linux Docker daemon and shell access on
-macOS/Linux/WSL. Builds need Buildx. Native Windows Python is unsupported by the
-POSIX host lock. Use the host/daemon's native Linux architecture; on Apple Silicon
+The parent needs Python 3.12+, a local Linux Docker daemon (Docker Engine 25.0 or
+later; Podman is refused) and shell access on macOS/Linux/WSL. Builds need Buildx.
+Native Windows Python is unsupported by the POSIX host lock; use WSL 2. Use the host/daemon's native Linux architecture; on Apple Silicon
 select `linux/arm64` explicitly and verify image architecture before launch.
 Cross-architecture emulation requires explicit user authorization.
 
@@ -237,7 +237,7 @@ Requested/ingested values do not prove server enforcement, deterministic seeds,
 weights identity or inference timing. Text smoke does not qualify image input.
 
 Environment/config/session/secret state lives outside projects, with owner-only
-permissions and the key variable name in endpoint JSON, never its value. Exported
+permissions and the key variable name in endpoint JSON (`PI_API_KEY`, `*_API_KEY` or `*_TOKEN`), never its value. Exported
 credentials take precedence over the secure store. Check nonsecret status with
 `secrets status PI_API_KEY`. Keep keys out of prompts/plans/build contexts/receipts.
 Explicit `--endpoint FILE` bypasses session confirmation because that endpoint is
@@ -334,6 +334,16 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" run --image "$IMAGE" --profile core \
   --plan "$SKILL_DIR/assets/python-feature.plan.json" --session "$SESSION" \
   --resources "$SKILL_DIR/assets/resources/low-impact.json"
 ```
+
+Before it takes the host lease or calls Docker, `run` checks its command line offline and
+refuses a mistake with exit code 2 and no run directory: missing options (all named in one
+message), a plan or endpoint file that is not valid, a missing project, results or lease
+inside the project. Add `--dry-run` to print, as one JSON document in both output formats,
+the plan, limits, network policy and the `docker run` arguments of every stage that a run
+would use, with secrets by name only; it starts nothing and lists what only a real run
+checks. A compiled plan, indexed inference, `--network endpoint-only`, native tool budgets
+and the `chromium-userns` policy cannot be shown offline and are refused with
+`dry-run-unsupported`.
 
 Node substitutes examples/node-project and assets/node-cli.plan.json. Other
 repositories need their own reviewed plans/toolchain probes. Snapshot is default;

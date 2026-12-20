@@ -100,7 +100,8 @@ that browser-profile container, including Bash; review this scope before selecti
 No arbitrary seccomp file, SYS_ADMIN, privileged container or unconfined policy
 is admitted. `chromium-userns` rejects `--allow-browser-no-sandbox`, the core profile and
 daemons whose observed native architecture is not ARM64. Selected ARM64 images
-under emulation cannot qualify native admission. Kernels/LSM policies can still prohibit user namespaces; no global host
+under emulation cannot qualify native admission; another daemon is refused with
+`feature-requires-arm64` right after the host check. Kernels/LSM policies can still prohibit user namespaces; no global host
 sysctl or AppArmor setting is changed automatically.
 
 Use the independent credential-free gate before application deployment/dispatch:

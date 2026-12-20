@@ -45,6 +45,9 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" env confirm --id builder-local --session 
 python3 "$SKILL_DIR/scripts/pi_lab.py" env status --id builder-local --session "$SESSION"
 ```
 
+The name of a credential ends with `_API_KEY` or `_TOKEN`; another name is refused with
+`invalid-endpoint` when the profile is registered and, for an entry of an earlier
+version, before its key is used. Such an entry can still be listed, updated and removed.
 Credentials specify `store`, `env` or `none`. Indexed selection never falls back
 between sources. Use the existing hidden `secrets set NAME` prompt for store keys;
 never enter values in chat, prompts, plans, CLI arguments or images. `none` sends no

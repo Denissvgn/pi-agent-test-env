@@ -73,7 +73,7 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(saved['reconciliation'],'completed')
         self.assertEqual(original.read_bytes(),before)
         self.assertEqual((self.lease.read_bytes(),self.lease.stat().st_ino),(lock,inode))
-        self.assertEqual(len(self.docker.calls),4)
+        self.assertEqual(len(self.docker.calls),7) # the daemon, then an inspect and a label query for each of three
         self.assertFalse(any(a[:2]==['docker','run'] for a in self.docker.calls))
         self.assertEqual((self.root/'recovery').stat().st_mode&0o777,0o700)
         self.assertEqual((self.root/'recovery/recovery.json').stat().st_mode&0o777,0o600)

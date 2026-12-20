@@ -1,0 +1,4 @@
+kind: fixed
+The proof that a container is gone no longer depends on the wording of Docker's error message. A container counts as absent when its inspect fails and a query of all containers for its launch label succeeds and lists nothing. With another wording, a removed container was taken for a live one and blocked every later run; a container that somebody renamed was taken for absent although it was still running. A query that fails or times out leaves the answer unknown, as before. The BuildKit builder carries no launch label, so its absence is still read from the message, and the recovery of application owner records keeps its stricter rule.
+
+An interrupted run no longer takes its container for absent while the `docker run` command is still creating it. The cleanup waits, for at most 60 seconds, and removes the container when it appears; otherwise the record stays pending and the next run reconciles it.

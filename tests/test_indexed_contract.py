@@ -15,7 +15,7 @@ def normalize(raw):
 def config():
     return {'api':contract.API,'adapter_contract':contract.ADAPTER,
         'endpoint':{'base_url':'http://synthetic.invalid/v1','model':'fixture-model','context_window':32768,'max_tokens':8192},
-        'credential':{'source':'store','name':'SYNTHETIC_REFERENCE'},'capacity_group':'shared'}
+        'credential':{'source':'store','name':'SYNTHETIC_REFERENCE_API_KEY'},'capacity_group':'shared'}
 
 
 class ContractTests(unittest.TestCase):

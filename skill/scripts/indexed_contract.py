@@ -5,6 +5,7 @@ import json
 import re
 import uuid
 
+import input_rules
 import reasons
 
 API='openai-completions'
@@ -23,7 +24,7 @@ REASONS={code:reasons.remedy(code) for code in (
     'environment-unconfirmed','environment-configuration-changed','inference-authority-changed',
     'environment-revoked','credential-unavailable','catalog-insecure','catalog-invalid',
     'inference-input-unsafe','inference-configuration-secret','inference-queue-expired',
-    'inference-quarantined','transient-retries-unsupported')}
+    'inference-quarantined','transient-retries-unsupported','invalid-endpoint')}
 
 
 class IndexedError(ValueError):
@@ -76,6 +77,12 @@ def credential(value):
     return copy.deepcopy(value)
 
 
+def require_key_name(config):
+    """The rule of api_key_env for the key of a catalog entry: when it is stored, and before its key is used."""
+    source=config['credential']
+    if source['source']!='none' and not input_rules.key_name_allowed(source['name']):raise IndexedError('invalid-endpoint')
+
+
 def limits(value=None):
     if value is None:value={'queue_wait_seconds':180,'request_timeout_seconds':180}
     fields(value,('queue_wait_seconds','request_timeout_seconds'))
@@ -90,8 +97,11 @@ def configuration(value,normalize):
     result=copy.deepcopy(value);result['credential']=credential(value['credential'])
     raw=copy.deepcopy(value['endpoint'])
     if not isinstance(raw,dict) or 'api_key_env' in raw:raise IndexedError()
-    raw['api_key_env']=result['credential'].get('name','PI_LAB_NOAUTH')
+    # The name is recorded, not judged: one entry of an earlier version may not make the catalog unreadable.
+    # require_key_name applies the rule where an entry is stored and where its key is used.
+    raw['api_key_env']='PI_API_KEY'
     result['endpoint']=normalize(raw)
+    result['endpoint']['api_key_env']=result['credential'].get('name','PI_LAB_NOAUTH')
     if 'transient_retries' in result['endpoint']:raise IndexedError('transient-retries-unsupported')
     for field,maximum in (('base_url',4096),('host_base_url',4096),('model',512)):
         if len(result['endpoint'][field].encode('utf-8'))>maximum:raise IndexedError()

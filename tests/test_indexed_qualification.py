@@ -40,8 +40,8 @@ class IntentTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name).resolve()
         self.store=self.root/'operator-store'
-        secret_store.write_secret('SYNTHETIC_A','synthetic-qualification-a',self.store);secret_store.write_secret('SYNTHETIC_B','synthetic-qualification-b',self.store)
-        a=config();a['credential']['name']='SYNTHETIC_A';b=config();b['credential']['name']='SYNTHETIC_B'
+        secret_store.write_secret('SYNTHETIC_A_API_KEY','synthetic-qualification-a',self.store);secret_store.write_secret('SYNTHETIC_B_API_KEY','synthetic-qualification-b',self.store)
+        a=config();a['credential']['name']='SYNTHETIC_A_API_KEY';b=config();b['credential']['name']='SYNTHETIC_B_API_KEY'
         profiles={'a':a,'b':b,'scope':'Synthetic same-backend authority fixtures; no live qualification','deployment_limits':'unknown'}
         self.write('profiles.json',profiles);self.write('images.json',{kind+'-'+release:{'id':'sha256:'+'a'*64,'platform':'linux/arm64'} for release in CHARACTERIZED for kind in ('core','browser')})
     def write(self,name,value):
@@ -117,7 +117,7 @@ class IntentTests(unittest.TestCase):
                     def stop(*args,**kwargs):raise BeforeTrial()
                     fake=types.SimpleNamespace(ROOT=Path('/synthetic-root'),norm_arch=lambda value:'arm64',require_host=lambda args:None,
                         probe_image=lambda args,image:(probes.append(image) or {'id':image}),admit_image=lambda receipt:contract,
-                        load_endpoint=lambda path:{'base_url':'http://synthetic.invalid/v1','model':'fixture-model'},
+                        load_endpoint=lambda path,**unused:{'base_url':'http://synthetic.invalid/v1','model':'fixture-model'},
                         pi_contract=types.SimpleNamespace(model_configuration=lambda *args:None),run_suite=stop)
                     mocks=[patch.object(experiments,'verify',return_value=(metadata,matrix)),patch.object(experiments,'read_json',return_value=metadata),
                         patch.object(experiments,'controller_lock',side_effect=lambda *args:contextlib.nullcontext()),patch.object(experiments,'attempt_intents',return_value=[]),
@@ -148,9 +148,9 @@ class IntentTests(unittest.TestCase):
         with self.assertRaises(ValueError):indexed.verify(self.root/'intent')
     def test_private_namespace_cannot_merge_distinct_same_name_sources(self):
         value=experiments.read_json(self.root/'profiles.json')
-        value['a']['credential']={'source':'env','name':'SYNTHETIC_B'}
+        value['a']['credential']={'source':'env','name':'SYNTHETIC_B_API_KEY'}
         self.write('profiles.json',value)
-        with patch.dict(os.environ,{'SYNTHETIC_B':'synthetic-different-env-authority'}),patch.object(secret_store,'default_store',return_value=self.store):
+        with patch.dict(os.environ,{'SYNTHETIC_B_API_KEY':'synthetic-different-env-authority'}),patch.object(secret_store,'default_store',return_value=self.store):
             with self.assertRaises(ValueError):indexed.freeze(self.root/'intent',self.root/'profiles.json',self.root/'images.json','fixture',releases=CHARACTERIZED)
         self.assertFalse((self.root/'intent').exists())
     def frozen_with_lease(self,lease):
@@ -253,7 +253,7 @@ class IntentTests(unittest.TestCase):
         with patch.object(indexed,'inspection_targets',return_value=targets):
             finished=indexed.finish(root,inspection)
         self.assertEqual(finished['phase'],'qualified');self.assertFalse(Path(manifest['private_root']).exists())
-        self.assertTrue(self.store.exists());self.assertEqual(secret_store.read_secret('SYNTHETIC_A',self.store),'synthetic-qualification-a')
+        self.assertTrue(self.store.exists());self.assertEqual(secret_store.read_secret('SYNTHETIC_A_API_KEY',self.store),'synthetic-qualification-a')
     def test_required_usage_and_effective_caps_cannot_be_replaced_with_unknown(self):
         record={'measurement':{'usage':{'categories':{'total':{'reported':100}}}},'agents':[{'process':{'stage_reported_tokens':100,'stage_turns':2}}]}
         indexed.positive_usage(record)

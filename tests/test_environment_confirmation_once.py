@@ -49,7 +49,7 @@ class OneShotConfirmationTests(unittest.TestCase):
 
     def test_original_confirmation_gate_accepts_matching_endpoint_and_denies_drift(self):
         endpoint = {'base_url': 'http://172.17.0.1:19081/v1', 'model': 'controlled-fixture',
-                    'context_window': 262144, 'max_tokens': 8192, 'api_key_env': 'PI_FIXTURE_KEY', 'input': ['text']}
+                    'context_window': 262144, 'max_tokens': 8192, 'api_key_env': 'PI_FIXTURE_API_KEY', 'input': ['text']}
         meta = lab_env.save_environment(endpoint)
         with mock.patch.object(lab_env, 'health_check', side_effect=AssertionError('No live health in metadata test')):
             lab_env.confirm_session_once('pl-controlled', meta['fingerprint'])

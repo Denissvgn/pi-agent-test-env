@@ -251,9 +251,11 @@ class LaunchSiteInventory(unittest.TestCase):
                 if any(isinstance(n, ast.Call) and getattr(n.func, 'attr', getattr(n.func, 'id', None)) == 'docker_args'
                        for n in ast.walk(function)):
                     callers.add((path.name, function.name))
+        # run_preview builds the same arguments for `run --dry-run` and starts no container.
         self.assertEqual(callers - {('pi_lab.py', 'docker_args')}, {
             ('pi_lab.py', 'probe_image'), ('pi_lab.py', 'run_stage'), ('pi_lab.py', '_tmp_check'),
-            ('segments.py', 'execute'), ('inference_broker.py', 'owner')})
+            ('segments.py', 'execute'), ('inference_broker.py', 'owner'),
+            ('run_preview.py', 'build'), ('run_preview.py', 'stage_arguments')})
 
 
 if __name__ == '__main__':

@@ -96,7 +96,38 @@ Docker is not a credential-withholding proxy. A short-lived inference-only key i
 preferable. Setup/independent checks receive no forwarded model key, but use a
 clean image because the runner cannot prove that no secret exists in image files.
 
+A plan and an endpoint file may come from somebody else, so both reach only what they
+need. A `prompt_file` stays in the directory of its plan (TEST-CONTRACT.md). In an
+endpoint file `${NAME}` in `base_url`, `host_base_url` and `model` is replaced by that
+environment variable only when the name starts with `PI_` or ends with `_BASE_URL`,
+`_HOST`, `_PORT` or `_MODEL`, never when the name says that it holds a credential, and
+never when the value turns out to be the endpoint's key or an application credential of
+the run. `api_key_env` names `PI_API_KEY` or a variable that ends with `_API_KEY` or
+`_TOKEN`. A refusal has the reason `invalid-endpoint` and names the variable and the rule.
+
+A name says that it holds a credential when it ends with `API_KEY`, `_TOKEN`, `PASSWORD`
+or `SECRET`, or when one of its parts between underscores is `KEY`, `KEYS`, `TOKEN`,
+`TOKENS`, `SECRET`, `SECRETS`, `PASSWORD`, `PASSWD`, `PASS`, `PAT`, `CREDENTIAL`,
+`CREDENTIALS` or `AUTH`. The parts do not count in a name that ends with `_BASE_URL`,
+`_HOST`, `_PORT` or `_MODEL`, so `PI_AUTH_HOST` is expanded.
+
+One choice stays with the file: an endpoint file from somebody else decides which of your
+variables that end with `_API_KEY` or `_TOKEN`, for example `GITHUB_TOKEN`, is sent to
+which server. Read its `base_url`, `host_base_url` and `api_key_env` before you use it.
+
+The runner's own requests to the endpoint follow no redirect, not even to the same host:
+one that does would carry the key to the address in the answer. The reason is
+`endpoint-redirected`, and the message names only the host of the target. Pi has its own
+HTTP client, which this rule does not cover; the preflight stops a run whose endpoint
+redirects `/models` before Pi starts.
+
 The resolved inference key is redacted from captured stdout/stderr.
+A key of fewer than eight characters is not: it occurs inside ordinary words, and
+removing it there damages the trace. It stays readable in the local evidence, `run` and
+`preflight` print one warning, and the record says `"redaction": "skipped_short_key"`.
+The scans for credentials in plans, snapshots and emitted files skip such a key too. All
+other secrets of the run are still removed. `secrets set` and `env save` refuse such a
+key unless `--allow-short-key` is given.
 Encoded/transformed credentials and arbitrary secrets in source files are not
 comprehensively scrubbed. Session files inside the workspace may contain
 sensitive content. Do not publish logs or
@@ -171,7 +202,7 @@ is sent to the endpoint. A model with tools can still send the inference key, pr
 content or anything else it can read to the endpoint, and the endpoint server's own
 features remain its own exposure. The relay connects to whatever the route's name
 resolves to from the relay, so name resolution on the engine host is trusted. A
-redirect to another host cannot be followed. The relay reaches the endpoint from the
+redirect to another host cannot be reached. The relay reaches the endpoint from the
 default bridge, so a model server that is reachable only on another user-defined
 Docker network cannot be used with this mode. The proof shows the observed behaviour
 of the running Docker engine at the start of the run; it is not a guarantee against
@@ -200,8 +231,8 @@ receive no application values. Missing/insecure entries and inference-key reuse
 fail closed before Docker dispatch. Credential-bearing plans require snapshots;
 `--in-place` is unsupported.
 
-Capture redacts all admitted application keys and the inference key, including
-JSON-escaped forms. Sensitive emitted prompt/configuration files are not retained.
+Capture redacts all admitted application keys and the inference key (unless it has fewer
+than eight characters, see above), including JSON-escaped forms. Sensitive emitted prompt/configuration files are not retained.
 Raw sessions, resume copies, temporary runtime data and outbox are removed at
 stage end after confirmed container cleanup. Shared snapshots are scanned before
 later stages/checks; contamination or unknown coverage discards the snapshot and

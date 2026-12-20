@@ -118,7 +118,7 @@ class QualificationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp).resolve();qualification.controls.atomic(root/'worker.json',qualification.WORKER)
             manifest={'images':{p+'-'+r:{'id':'sha256:'+'a'*64} for p in ('core','browser') for r in release_contracts.RELEASES},'coding_max_total_tokens':128000,'other_positive_max_total_tokens':128000}
-            endpoint={'base_url':'http://example.invalid/v1','model':'synthetic-real-lane-label','api_key_env':'MODEL_KEY',
+            endpoint={'base_url':'http://example.invalid/v1','model':'synthetic-real-lane-label','api_key_env':'MODEL_API_KEY',
                       'context_window':32768,'max_tokens':1024}
             with mock.patch.object(qualification.pi_release,'native',side_effect=lambda image:image),mock.patch.object(secret_store,'resolve_secret',return_value=('synthetic-model-key-0123456789','fixture')):
                 owner=qualification.AuthorityOwner(root,'sha256:'+'a'*64,endpoint)
@@ -255,7 +255,7 @@ class FreezeIntegrityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp).resolve()/'frozen';images=Path(temp)/'images.json';endpoint=Path(temp)/'endpoint.json'
             images.write_text(json.dumps({p+'-'+r:{'id':'sha256:'+'a'*64} for p in ('core','browser') for r in release_contracts.RELEASES}))
-            endpoint.write_text(json.dumps({'base_url':'http://example.invalid/v1','model':'fixture','api_key_env':'MODEL_KEY','context_window':32768,'max_tokens':1024}))
+            endpoint.write_text(json.dumps({'base_url':'http://example.invalid/v1','model':'fixture','api_key_env':'MODEL_API_KEY','context_window':32768,'max_tokens':1024}))
             def native(image=None):return image or {'NCPU':18,'MemTotal':8*1024**3,'OSType':'linux','Architecture':'arm64'}
             with mock.patch.object(qualification.pi_release,'native',side_effect=native):qualification.freeze(str(root),str(images),str(endpoint),session='synthetic-confirmed-session')
             qualification.verify(root)

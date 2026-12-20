@@ -535,7 +535,12 @@ class Session:
                 if confirmed:
                     self.registry.release(record, True)
             else:
-                confirmed = ownership_registry.absent(self._run(['docker', 'container', 'inspect', name], 15))
+                # No registry, so no launch label: the session and role labels name this one container.
+                inspected = self.lab.command(['docker', 'container', 'inspect', name], timeout=15, required=False)
+                role = name[len(self.network) + 1:]
+                confirmed = (inspected.returncode != 0 and
+                             self._labelled(['docker', 'ps', '--all', '--quiet', '--no-trunc',
+                                             '--filter', f'label={ROLE_LABEL}={role}']) == [])
         except (OSError, ValueError, RuntimeError):
             # Registry and Docker failures alike leave the record pending for reconciliation.
             confirmed = False

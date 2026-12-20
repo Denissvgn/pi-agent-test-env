@@ -21,12 +21,15 @@ import stat
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import ProxyHandler, Request
 
 import secret_store
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"runtime"))
 from context_contract import interpret_context, check_context
+import input_rules
+import key_rules
+import no_redirects
 
 SESSION_RE = re.compile(r'[A-Za-z0-9_.-]{1,64}')
 SESSION_TTL_SECONDS = 7 * 24 * 3600
@@ -222,13 +225,13 @@ def forget_session(session: str) -> bool:
 # --------------------------------------------------------------------------- HTTP
 
 def _opener():
-    return build_opener(ProxyHandler({}))
+    return no_redirects.opener(ProxyHandler({}))
 
 
 def http_json(url: str, key: str = '', timeout: float = 10.0, body: dict | None = None):
     headers = {'Content-Type': 'application/json'} if body is not None else {}
     if key:
-        headers['Authorization'] = 'Bearer ' + key
+        headers['Authorization'] = key_rules.authorization(key)
     data = json.dumps(body).encode() if body is not None else None
     request = Request(url, data=data, headers=headers, method='POST' if body is not None else 'GET')
     with _opener().open(request, timeout=timeout) as response:
@@ -272,6 +275,8 @@ def redacted_row(row: dict) -> dict:
 
 
 def classify_http(exc: Exception) -> tuple[str, str]:
+    if isinstance(exc, no_redirects.EndpointRedirected):
+        return 'endpoint-redirected', exc.reason
     if isinstance(exc, HTTPError):
         return ('endpoint-auth-failed' if exc.code in (401, 403) else 'endpoint-unreachable'), f'HTTP {exc.code}'
     if isinstance(exc, (URLError, OSError, TimeoutError)):
@@ -305,18 +310,20 @@ def fetch_props(base_url,key,timeout):
 
 def discover(base_url: str, api_key_env: str, timeout: float = 10.0, store=None) -> dict:
     base_url = normalize_base_url(base_url)
-    secret_store.check_name(api_key_env)
+    require_key_name(api_key_env, 'invalid-input')
     key, source = secret_store.resolve_secret(api_key_env, store)
     attempts = [(key, source or 'none')] if not key else [(key, source), ('', 'none')]
     last = None
     for attempt_key, label in attempts:
         try:
             listing = http_json(base_url + '/models', attempt_key, timeout)
+            last = None
             break
         except Exception as exc:  # noqa: BLE001 - classified below
             last = exc
-            continue
-    else:
+            if isinstance(exc, no_redirects.EndpointRedirected):
+                break  # the same address would answer the same without the key
+    if last is not None:
         reason, detail = classify_http(last)
         if reason == 'endpoint-auth-failed' and not key:
             detail += f'; no key found in {api_key_env}. Store it with `secrets set {api_key_env}`'
@@ -341,11 +348,18 @@ def model_entries(listing):
     return listing['data']
 
 
+def require_key_name(name, state) -> None:
+    """The rule of api_key_env, before the value of the variable is read or sent."""
+    secret_store.check_name(name)
+    if not input_rules.key_name_allowed(name):
+        raise EnvError(input_rules.key_name_refusal(name), state, 'invalid-endpoint')
+
+
 def health_check(endpoint: dict, store=None, timeout: float = 15.0, chat: bool = True) -> dict:
     """Host-side check of the saved environment. Raises EnvError(state='broken') with a reason code."""
     base_url, name = endpoint.get('host_base_url',endpoint.get('base_url','')), endpoint.get('api_key_env','')
     try:
-        secret_store.check_name(name)
+        require_key_name(name, 'broken')
         key, source = secret_store.resolve_secret(name, store)
     except secret_store.SecretError as exc:
         raise EnvError(str(exc), 'broken', 'secret-store-insecure') from None
@@ -366,6 +380,8 @@ def health_check(endpoint: dict, store=None, timeout: float = 15.0, chat: bool =
     try:check_context(context,endpoint['context_window'])
     except ValueError as exc:raise EnvError(str(exc),'broken','context-too-small') from None
     detail = {'models_listed': len(ids), 'key_source': source, 'chat': 'skipped','context':context}
+    if not key_rules.redactable(key):
+        detail['redaction'] = key_rules.SKIPPED
     if chat:
         body = {'model': endpoint['model'], 'messages': [{'role': 'user', 'content': 'Reply with OK.'}],
                 endpoint.get('compat', {}).get('maxTokensField', 'max_tokens'): 16, 'stream': False}
@@ -478,6 +494,9 @@ def add_parser(sub) -> None:
     sv.add_argument('--no-auth', action='store_true',
                     help='Allow a server without authentication by storing a dummy value if the key is missing '
                          '(default: require a key)')
+    sv.add_argument('--allow-short-key', action='store_true',
+                    help=f'Accept a key of fewer than {key_rules.MINIMUM_KEY_LENGTH} characters, which is not removed from output and '
+                         'stays readable in local evidence (default: disabled)')
     sv.add_argument('--no-verify', action='store_true',
                     help='Skip the live health check before saving (default: verify before saving)')
     sv.add_argument('--session', help='Record approval for this session after saving (default: PI_LAB_SESSION, if set)')
@@ -611,6 +630,7 @@ def save(args, validate_endpoint, store, out) -> int:
         if getattr(args,field,None):
             try:endpoint[field]=json.loads(getattr(args,field))
             except ValueError:raise EnvError(f'{field} must be valid JSON','invalid-input','invalid-endpoint') from None
+    templates = input_rules.templates(endpoint)
     candidate = config_dir() / '.candidate.json'
     _write_json(candidate, endpoint)
     try:
@@ -621,6 +641,15 @@ def save(args, validate_endpoint, store, out) -> int:
     finally:
         candidate.unlink(missing_ok=True)
     key, _ = secret_store.resolve_secret(name, store)
+    if not getattr(args, 'allow_short_key', False):
+        try:
+            secret_store.require_length(key or DUMMY_KEY)
+        except secret_store.SecretError as exc:
+            raise EnvError(str(exc), 'invalid-input', 'invalid-secret') from None
+    try:
+        input_rules.refuse_expanded_secrets(templates, [key])
+    except input_rules.LabError as exc:
+        raise EnvError(f'Invalid environment: {exc}', 'invalid-input', 'invalid-endpoint') from None
     if not key and args.no_auth:
         secret_store.write_secret(name, DUMMY_KEY, store)
     if not args.no_verify:

@@ -17,7 +17,7 @@ spec=importlib.util.spec_from_file_location('integration_example_configure',EXAM
 class IntegrationExampleTests(unittest.TestCase):
     def test_four_cell_profiles_share_case_data_oracle_source_and_budgets(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);endpoint=root/'endpoint.json';endpoint.write_text(json.dumps({'base_url':'http://example.invalid/v1','model':'synthetic-model','context_window':32768,'max_tokens':4096,'api_key_env':'TEST_KEY'}))
+            root=Path(tmp);endpoint=root/'endpoint.json';endpoint.write_text(json.dumps({'base_url':'http://example.invalid/v1','model':'synthetic-model','context_window':32768,'max_tokens':4096,'api_key_env':'TEST_API_KEY'}))
             path=root/'definition.json';path.write_text(json.dumps(configure.definition('sha256:'+'a'*64)))
             d=experiments.validate(path,lab,endpoint);self.assertEqual([v['agent_profile']['id'] for v in d['variants']],['builtin','fixture-lookup'])
             table=json.loads((ROOT/'assets/profiles/fixture-lookup/fixtures.json').read_text())

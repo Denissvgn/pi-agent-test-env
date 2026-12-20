@@ -8,7 +8,7 @@
     "max_tokens": 4096,
     "input": ["text"]
   },
-  "credential": {"source": "store", "name": "INFERENCE_MODEL_KEY"},
+  "credential": {"source": "store", "name": "INFERENCE_MODEL_API_KEY"},
   "capacity_group": "shared-inference",
   "request_limits": {"queue_wait_seconds": 180, "request_timeout_seconds": 180}
 }

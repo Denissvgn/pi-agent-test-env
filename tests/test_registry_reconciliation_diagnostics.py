@@ -48,6 +48,8 @@ class DockerFixture:
         if argv[:3] == ['docker', 'container', 'inspect']:
             error = 'Cannot contact synthetic daemon' if self.fault == 'inspection' else 'Error response from daemon: No such container: ' + argv[-1]
             return argparse.Namespace(returncode=1, stdout='[]\n', stderr=error+'\n')
+        if argv[:5] == ['docker', 'ps', '--all', '--quiet', '--no-trunc']:
+            return argparse.Namespace(returncode=int(self.fault == 'inspection'), stdout='', stderr='')
         raise AssertionError('Unexpected synthetic Docker command: '+str(argv))
 
 @contextlib.contextmanager
@@ -477,7 +479,7 @@ class HistoricalDiagnosticTests(unittest.TestCase):
                 self.assertEqual(archived[p.stem],json.loads(body))
         helper=self.owner.helper['launch_id']+'.json'
         self.assertEqual((owner.root/helper).read_bytes(),originals[owner.root/helper])
-        self.assertEqual(len(self.docker.calls),4);self.pid.assert_not_called()
+        self.assertEqual(len(self.docker.calls),7);self.pid.assert_not_called()
         # Historical proof replay still finds every record the helper names.
         with resources.admission_lock(self.lease) as again:
             again.validate_history(again.load())

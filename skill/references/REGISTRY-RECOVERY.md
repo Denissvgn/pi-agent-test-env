@@ -43,6 +43,21 @@ mean the registry was unchanged. Diagnostics do not authorize skipping checks on
 a later admission, and `none_observed` is scoped to the reported operation rather
 than a claim about every other host process.
 
+## When a container counts as absent
+
+A container of this runner counts as absent only when two observations agree: the
+inspect of its recorded name or id did not succeed, and the query of all containers
+for the label `org.pi-agent-test-env.launch` with the recorded launch id succeeded and
+listed nothing. The wording of Docker's error does not matter. A container that was
+renamed is found by its label: it is neither absent nor removed, so remove it yourself
+after you have identified it. When the query fails, times out or cannot be read, or
+while the `docker run` command of the launch is still at work, the answer stays
+unknown and the record stays pending.
+
+The BuildKit builder is created by buildx and carries no launch label; its absence is
+still read from Docker's message. The recovery of application owner records keeps its
+own, stricter rule; see [APPLICATION-OWNER-CLEANUP.md](APPLICATION-OWNER-CLEANUP.md).
+
 ## Inspect without recovery
 
 ```bash

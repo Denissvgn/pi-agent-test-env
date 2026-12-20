@@ -215,7 +215,7 @@ def _execute(provider, admitted, payload, rows, store_fd):
         wire.require(len(payload['bytes_base64'])<=4*((p['input']['maximum_bytes']+2)//3),5)
         body=base64.b64decode(payload['bytes_base64'],validate=True)
         wire.require(len(body)<=p['input']['maximum_bytes'],5)
-        api=provider.module('application_credentials'); result=api.Redactor([row['value']for row in rows]).bytes(body)
+        api=provider.module('application_credentials'); result=api.Redactor([row['value']for row in rows],short=True).bytes(body)
         wire.require(type(result)is bytes and not patterns.contains(result),10)
         return {'bytes_base64':base64.b64encode(result).decode('ascii'),'known_patterns_checked':True},None,None
     if op=='credentials_collect_v1':

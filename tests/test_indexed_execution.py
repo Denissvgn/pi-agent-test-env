@@ -14,11 +14,11 @@ import os
 
 class AdmissionTests(unittest.TestCase):
     def test_selected_unconventional_key_name_is_absent_in_a_real_host_child(self):
-        with patch.dict(os.environ,{'SYNTHETIC_REFERENCE':'synthetic-private-value','PI_APP_PERSONA':'synthetic-actor-value'}):
-            env=parallel_dispatch.worker_environment({'secret_variable_names':['SYNTHETIC_REFERENCE']})
-            script="import os,json;print(json.dumps({k:k in os.environ for k in ['SYNTHETIC_REFERENCE','PI_APP_PERSONA']}))"
+        with patch.dict(os.environ,{'SYNTHETIC_REFERENCE_API_KEY':'synthetic-private-value','PI_APP_PERSONA':'synthetic-actor-value'}):
+            env=parallel_dispatch.worker_environment({'secret_variable_names':['SYNTHETIC_REFERENCE_API_KEY']})
+            script="import os,json;print(json.dumps({k:k in os.environ for k in ['SYNTHETIC_REFERENCE_API_KEY','PI_APP_PERSONA']}))"
             reply=subprocess.run([sys.executable,'-c',script],env=env,text=True,capture_output=True,timeout=5)
-            self.assertEqual(json.loads(reply.stdout),{'SYNTHETIC_REFERENCE':False,'PI_APP_PERSONA':False})
+            self.assertEqual(json.loads(reply.stdout),{'SYNTHETIC_REFERENCE_API_KEY':False,'PI_APP_PERSONA':False})
     def test_every_selected_key_is_admitted_and_checked_against_application_keys(self):
         first={'incarnation':'first','configuration':{'endpoint':{'model':'fixture-one'}}}
         second={'incarnation':'second','configuration':{'endpoint':{'model':'fixture-two'}}}

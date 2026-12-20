@@ -106,7 +106,7 @@ Illustrative future shape; this is not accepted by the current CLI:
         "base_url": "http://inference-a.invalid/v1",
         "host_base_url": "http://inference-a.invalid/v1",
         "model": "fixture-coder",
-        "api_key_env": "PI_MODEL_BUILDER_KEY",
+        "api_key_env": "PI_MODEL_BUILDER_API_KEY",
         "context_window": 32768,
         "max_tokens": 4096,
         "input": ["text"]
@@ -122,7 +122,7 @@ Illustrative future shape; this is not accepted by the current CLI:
         "base_url": "https://inference-b.invalid/v1",
         "host_base_url": "https://inference-b.invalid/v1",
         "model": "fixture-reviewer",
-        "api_key_env": "PI_MODEL_REVIEWER_KEY",
+        "api_key_env": "PI_MODEL_REVIEWER_API_KEY",
         "context_window": 32768,
         "max_tokens": 4096,
         "input": ["text"]

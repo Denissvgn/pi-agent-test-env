@@ -8,7 +8,7 @@ and sentence below comes from running the same failure with v4.11.0 and with thi
   `FileNotFoundError`, `PermissionError`, `IsADirectoryError`, `UnicodeDecodeError`,
   `JSONDecodeError`, `KeyError`, `ScorerError`, `ProfileError`, `PreparationError`, `BudgetError` or
   `ApplicationExecutionError`. Replace each of these names in your scripts with the codes below. This
-  release adds 47 codes; every code of v4.11.0 keeps its spelling and its attribution, and records
+  release adds new codes; every code of v4.11.0 keeps its spelling and its attribution, and records
   of earlier releases are read as before.
 - These blocked runs were `infrastructure` and are now `configuration`: the caller has to change
   something.

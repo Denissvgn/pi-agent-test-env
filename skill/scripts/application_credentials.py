@@ -6,7 +6,8 @@ import re
 import shutil
 import stat
 
-import secret_store
+import secret_store  # first: it makes runtime/ importable
+import key_rules
 import stage_control as controls
 import registry_diagnostics
 
@@ -58,12 +59,26 @@ def read(reference, store):
             os.close(parent)
 
 
+def check_declarations(plan, key_variable, in_place=False):
+    """Refuse the credentials that no run can honour, from the plan and the options alone: no secret is read.
+
+    `key_variable` names the variable of the inference key, or is None where the endpoint is not known."""
+    assigned = [task for task in plan['agents'] if task.get('application_secrets')]
+    if not assigned:
+        return
+    if in_place:
+        raise CredentialError('Application credentials require an isolated snapshot; --in-place is unsupported')
+    for task in assigned:
+        for reference in validate(task['application_secrets']).values():
+            if key_variable is not None and reference == key_variable:
+                raise CredentialError('Application credentials cannot reference the inference key')
+
+
 def resolve(plan, endpoint, inference_key, store, project, runroot, in_place=False, forbidden_roots=()):
     assigned = [task for task in plan['agents'] if task.get('application_secrets')]
     if not assigned:
         return {}
-    if in_place:
-        raise CredentialError('Application credentials require an isolated snapshot; --in-place is unsupported')
+    check_declarations(plan, endpoint['api_key_env'], in_place)
     directory = Path(store).expanduser().resolve()
     for root in [Path(path).resolve() for path in (project, runroot, *forbidden_roots) if path is not None]:
         if directory == root or root in directory.parents:
@@ -74,8 +89,6 @@ def resolve(plan, endpoint, inference_key, store, project, runroot, in_place=Fal
         declarations = validate(task['application_secrets'])
         stages[task['name']] = {}
         for name, reference in declarations.items():
-            if reference == endpoint['api_key_env']:
-                raise CredentialError('Application credentials cannot reference the inference key')
             if reference not in values:
                 values[reference] = read(reference, store)
             if inference_key and values[reference] == inference_key:
@@ -89,11 +102,14 @@ def resolve(plan, endpoint, inference_key, store, project, runroot, in_place=Fal
 
 
 class Redactor:
-    """Exact values and up to three JSON-string escape layers, including overlaps."""
-    def __init__(self, values):
+    """Exact values and up to three JSON-string escape layers, including overlaps.
+
+    An inference key that is too short to be told from ordinary text is left out (key_rules.redactable). A caller
+    that promises to remove exactly the values it was given passes `short=True`."""
+    def __init__(self, values, short=False):
         patterns = set()
         for value in values:
-            if value:
+            if value and (short or key_rules.redactable(value)):
                 patterns.add(value.encode())
                 current = {value}
                 # Tool JSON may wrap a client's JSON-encoded value again. Bound

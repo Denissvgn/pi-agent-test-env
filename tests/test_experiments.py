@@ -19,7 +19,7 @@ class ExperimentFixture(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
         (self.root/'project').mkdir();(self.root/'project/app.py').write_text('value=0\n')
         (self.root/'scorer.py').write_text('print("synthetic schema fixture only")\n')
-        self.endpoint={'base_url':'http://example.invalid/v1','model':'fixture-model','api_key_env':'TEST_KEY','context_window':32768,'max_tokens':1024}
+        self.endpoint={'base_url':'http://example.invalid/v1','model':'fixture-model','api_key_env':'TEST_API_KEY','context_window':32768,'max_tokens':1024}
         self.write('endpoint.json',self.endpoint);self.write('resources.json',{'schema':1,'runtime':{'cpus':1,'memory':'128m','pids_limit':64,'jobs':1}})
         self.plan={'schema':1,'agents':[{'name':'dev','prompt':'Read app.py, implement the requested change.','tools':['read','write'],'require_tools':['read']}],
                    'checks':[{'name':'score','argv':['python3','/opt/pi-scorer/scorer.py'],'scorer':{'schema':1,'id':'fixture','version':'1',

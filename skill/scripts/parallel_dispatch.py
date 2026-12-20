@@ -84,7 +84,8 @@ class RemoteAdmission:
         except ParallelError:
             # Still under inherited host lease custody. Independent absence is
             # useful to this partial result; the next owner rechecks the registry.
-            return ownership_registry.absent(self.command(['docker','container','inspect',record['container']]))
+            return ownership_registry.launch_absent(self.command,record,
+                self.command(['docker','container','inspect',record['container']]))
     def check_cancel(self):
         if self.cancelled or self.owner_lost:raise KeyboardInterrupt
         if self.channel.ready():

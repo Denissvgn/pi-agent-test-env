@@ -252,7 +252,7 @@ class Services:
         self.control_dir = self.private/'control'; self.control_dir.mkdir(mode=0o700)
         self.store = self.private/'store'; self.store.mkdir(mode=0o700)
         self.inference = secrets.token_hex(32); self.observer = secrets.token_hex(32)
-        secret_store.write_secret('QUALIFICATION_INFERENCE', self.inference, self.store)
+        secret_store.write_secret('QUALIFICATION_INFERENCE_API_KEY', self.inference, self.store)
         key, _ = secret_store.resolve_secret(real_endpoint['api_key_env'])
         if not key: raise ValueError('Confirmed model key is unavailable')
         secret_store.write_secret(real_endpoint['api_key_env'], key, self.store)
@@ -485,7 +485,7 @@ def cell_run(root, cell, services, real_endpoint, session, state, suffix=''):
     endpoint = real_endpoint if cell['real_model'] else {
         'base_url': services.child+'/v1', 'host_base_url': services.host+'/v1',
         'model': 'qualification-diagnostic', 'context_window': 32768, 'max_tokens': 4096,
-        'api_key_env': 'QUALIFICATION_INFERENCE', 'compat': {'supportsReasoningEffort': True},
+        'api_key_env': 'QUALIFICATION_INFERENCE_API_KEY', 'compat': {'supportsReasoningEffort': True},
         'reasoning': False}
     if suffix:
         level = suffix.lstrip('-'); endpoint = copy.deepcopy(endpoint)

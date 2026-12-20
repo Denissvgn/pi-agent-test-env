@@ -7,6 +7,7 @@ See SKILL.md and references/SECURITY.md before use.
 from __future__ import annotations
 import argparse
 import collections
+import contextlib
 import copy
 import datetime as dt
 import errno
@@ -32,6 +33,12 @@ from typing import Any
 from urllib.parse import urlsplit
 import uuid
 
+import host_support
+# Before the first import that fails on native Windows (resources needs fcntl), so that every command says why.
+if (_refusal := host_support.refuse_native_windows(sys.platform, sys.argv[1:])) is not None:
+    print(_refusal, file=sys.stderr)
+    sys.exit(2)
+
 from evidence import analyze
 from resources import configure, requested_policy, thread_environment, admission_lock, admission_diagnostic, AdmissionError, TMP_MOUNT
 import resources
@@ -43,6 +50,7 @@ import browser_security
 import pr_review_gate
 import lab_env
 import stage_control as controls
+import input_rules
 import workspace_patch
 import outcomes
 import reasons
@@ -54,6 +62,8 @@ import provenance
 import egress
 from usage_contract import combine as combine_usage, summarize as summarize_usage
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'runtime'))
+import key_rules
+import no_redirects
 import pi_contract
 import release_contracts
 from diagnostics import ENVIRONMENT_STATE_CODES, LabError, classify_docker_error, failure_text, first_line, remedy
@@ -160,6 +170,8 @@ def docker_info() -> dict:
         raise docker_failure('Docker check failed', str(exc), classify_docker_error(str(exc))) from None
     if getattr(result, 'returncode', 0):
         text = (getattr(result, 'stderr', '') or '') + '\n' + (getattr(result, 'stdout', '') or '')
+        if host_support.podman_message(text):
+            raise LabError(PODMAN_MESSAGE, 'unsupported-engine', remedy('unsupported-engine'))
         raise docker_failure('Docker daemon is not usable', getattr(result, 'stderr', '') or text,
                              classify_docker_error(text))
     try:
@@ -172,27 +184,102 @@ def docker_info() -> dict:
     return info
 
 
+PODMAN_MESSAGE = 'The docker command is answered by Podman, which this runner does not support'
+# The reasons of an engine that cannot run any container of this runner. No image and no build changes them.
+ENGINE_REASONS = frozenset({'docker-cli-missing', 'docker-context-invalid', 'docker-daemon-unavailable',
+                            'docker-permission-denied', 'docker-remote', 'docker-resources-unusable', 'docker-too-old',
+                            'docker-unavailable', 'unsupported-engine'})
+
+
+def require_engine(info: dict) -> str:
+    """Refuse an engine that is Podman or older than the minimum; returns what could not be established, or ''.
+
+    Only a version that can be read refuses: one that is missing or has another form is no proof of an old
+    engine, so it is admitted and named, and the image probe, the first container, shows what the engine does."""
+    version = info.get('ServerVersion')
+    if host_support.podman_info(info):
+        raise LabError(PODMAN_MESSAGE, 'unsupported-engine', remedy('unsupported-engine'))
+    if host_support.engine_version(version) is not None and not host_support.engine_too_old(version):
+        return ''
+    # Podman numbers its own releases, so behind a Docker client it looks like an old engine. Ask only here.
+    try:
+        server = command(['docker', 'version', '--format', '{{json .Server}}'], required=False)
+        podman = server.returncode == 0 and host_support.podman_components(server.stdout)
+    except LabError:
+        podman = False
+    if podman:
+        raise LabError(PODMAN_MESSAGE, 'unsupported-engine', remedy('unsupported-engine'))
+    shown = repr(version[:64]) if isinstance(version, str) else 'no version'
+    if host_support.engine_too_old(version):
+        raise LabError(f'Docker Engine {shown} is older than {host_support.MINIMUM_ENGINE_TEXT}, the minimum of this runner',
+                       'docker-too-old', remedy('docker-too-old'))
+    return (f'The Docker engine reports {shown}, which cannot be compared with the minimum, '
+            f'{host_support.MINIMUM_ENGINE_TEXT}')
+
+
+def daemon_platform(info: dict) -> str:
+    """The native platform of the daemon; the host's machine stands in only when the daemon names none."""
+    return 'linux/' + (norm_arch(info.get('Architecture', '')) or norm_arch(platform.machine()))
+
+
+def required_features(args, plan: dict | None = None) -> set[str]:
+    """The platform-bound features (host_support.ARM64_FEATURES) that these options and this plan use."""
+    features = set()
+    if any(egress.NATIVE_BUDGET_FIELDS & set(task) for task in (plan or {}).get('agents', [])):
+        features.add(host_support.NATIVE_BUDGETS)
+        if any(getattr(args, name, None) for name in ('inference_env', '_indexed_plan_selection', '_indexed_session')):
+            features.add(host_support.INDEXED_BUDGETS)
+    if getattr(args, 'compiled_plan', None):
+        features.add(host_support.COMPILED_PLAN)
+    if getattr(args, 'browser_sandbox_policy', 'docker-default') == 'chromium-userns':
+        features.add(host_support.CHROMIUM_USERNS)
+    return features
+
+
+def require_platform_features(args, features) -> None:
+    """Refuse, right after the host check and before any container, a feature the daemon's platform does not offer."""
+    native = getattr(args, 'native_platform', None) or 'unknown'
+    missing = host_support.missing_features(native, features)
+    if missing:
+        raise LabError(f'A native linux/arm64 Docker daemon is needed for {host_support.describe(missing)}; '
+                       f'this daemon is {native}', 'feature-requires-arm64', remedy('feature-requires-arm64'))
+
+
+def require_run_user(args) -> None:
+    """Containers never run as root: a user or group id that the options give is refused from the options alone."""
+    if args.uid <= 0 or args.gid < 0:
+        raise LabError('Use a non-root host user (or explicitly choose a nonzero --uid and prepare ownership).', 'root-user-refused')
+
+
+def require_supported_platform(platform: str) -> None:
+    """The container platforms of this skill; a platform that the options name is decided without the daemon."""
+    if platform not in ('linux/arm64', 'linux/amd64'):
+        raise LabError(f'This skill supports linux/arm64 and linux/amd64, found {platform}', 'platform-unsupported')
+
+
 def require_host(args) -> dict:
     info = docker_info()
+    unknown = require_engine(info)
     if info.get('OSType') != 'linux':
         raise LabError('A Linux container engine is required', 'docker-unavailable')
+    if unknown:
+        note(unknown + '. Continuing; the image probe shows whether the engine accepts the mounts.')
     context = command(['docker', 'context', 'show']).stdout.strip()
     ctx = json.loads(command(['docker', 'context', 'inspect', context]).stdout)[0]
     endpoint = os.environ.get('DOCKER_HOST') or ctx.get('Endpoints', {}).get('docker', {}).get('Host', '')
     if endpoint.startswith(('ssh://', 'tcp://', 'http://', 'https://')):
         raise LabError('Remote Docker daemon not supported by this runner: bind sources must exist on the daemon host.',
                        'docker-remote', remedy('docker-remote'))
-    if args.uid <= 0 or args.gid < 0:
-        raise LabError('Use a non-root host user (or explicitly choose a nonzero --uid and prepare ownership).', 'root-user-refused')
+    require_run_user(args)
     host_machine = norm_arch(platform.machine())
     daemon_arch = norm_arch(info.get('Architecture', ''))
     if getattr(args, 'browser_sandbox_policy', 'docker-default') == 'chromium-userns' and daemon_arch != 'arm64':
-        raise LabError('chromium-userns requires observed ARM64 daemon architecture; host inference or emulation is insufficient', 'browser-policy-invalid')
+        raise LabError('chromium-userns requires observed ARM64 daemon architecture; host inference or emulation is insufficient',
+                       'feature-requires-arm64', remedy('feature-requires-arm64'))
     if args.platform is None:
         args.platform = 'linux/' + (daemon_arch or host_machine)
-    if args.platform not in ('linux/arm64', 'linux/amd64'):
-        raise LabError(f'This skill supports linux/arm64 and linux/amd64, found {args.platform}', 'platform-unsupported')
-    args.native_platform = 'linux/' + (daemon_arch or host_machine)
+    require_supported_platform(args.platform)
+    args.native_platform = daemon_platform(info)
     registry=ownership_registry.CURRENT.get()
     if registry is not None:registry.bind_daemon(info.get('ID'))
     try:
@@ -324,7 +411,8 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
         launch,argv=registry.intent(argv,name,binding={'stage_id':stage[1]['stage_id'],'segment_id':controls.read(stage[0]/'stages'/stage[1]['stage_id']/'state.json').get('segment_id')} if stage else None)
     save(logdir / 'command.json', {'argv': argv, 'api_key_inherited': bool(secret), 'started_at': now()})
     application_secrets = application_secrets or {}
-    redactor = application_credentials.Redactor([secret, *application_secrets.values(), *redaction_secrets])
+    held_secrets = [secret, *application_secrets.values(), *redaction_secrets]
+    redactor = application_credentials.Redactor(held_secrets)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PI_APP_')}
     env.update(application_secrets)
     if secret:
@@ -340,6 +428,8 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
     grace = max(0.1, min(30,timeout-stage[1]['original_limits']['timeout_seconds'])) if stage else 10
     p = None
     result = {'exit_code': 2, 'started':False, 'timed_out': False, 'log_limit_exceeded': False}
+    if key_rules.skips_redaction(held_secrets):
+        result['redaction'] = key_rules.SKIPPED
     def drain(pipe, path):
         total = 0
         pending = b''
@@ -484,12 +574,20 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
                 else:
                     result['inspection_warning'] = inspect.stderr.strip()
             cleanup = docker_command(['docker', 'rm', '-f', name]) if argv[:2]==['docker','run'] else argparse.Namespace(returncode=0,stderr='')
+            # `docker run` that is still at work can create the container after a removal that found nothing.
+            # Until it has ended, or its container was removed, no answer of Docker proves that nothing is left.
+            while (launch is not None and cleanup.returncode and p is not None and p.poll() is None
+                   and time.monotonic() < cleanup_deadline):
+                time.sleep(.1)
+                cleanup = docker_command(['docker', 'rm', '-f', name])
+            launching = launch is not None and bool(cleanup.returncode) and p is not None and p.poll() is None
             # Timeout cleanup may already have removed it. A Docker connection failure is not "not found".
             if cleanup.returncode and 'No such container' not in cleanup.stderr:
                 result['cleanup_warning'] = cleanup.stderr.strip()
             result['cleanup_confirmed'] = cleanup.returncode == 0 or 'No such container' in cleanup.stderr
             if launch is not None:
-                result['cleanup_confirmed']=registry.confirm_absent(launch)
+                # An unconfirmed launch stays pending in the registry, and the next admission asks again.
+                result['cleanup_confirmed']=not launching and registry.confirm_absent(launch)
                 result['ownership_launch_id']=launch['launch_id']
             if p is not None:
                 if argv[:2] != ['docker','run']:
@@ -535,10 +633,27 @@ def image_info(image: str, selected_platform: str) -> dict:
         name, _, content = value.partition('=')
         if name.startswith('PI_APP_'):
             raise LabError('Image declares the reserved application-credential namespace; use a clean image', 'image-unsafe')
-        if content and re.search(r'(API_KEY|ACCESS_TOKEN|AUTH_TOKEN|PASSWORD|SECRET)$', name):
+        if content and input_rules.CREDENTIAL_NAME.search(name):
             raise LabError(f'Image contains potential baked credential variable {name}; use a clean image', 'image-unsafe')
     return {'id': data['Id'], 'reference': image, 'platform': actual,
             'repo_digests': data.get('RepoDigests', []), 'created': data.get('Created')}
+
+
+def require_started_container(result: dict, detail: str) -> None:
+    """Name the engine when Docker itself could not start the probe (exit code 125); else the image is at fault."""
+    if result.get('exit_code') != 125:
+        return
+    if 'bind-recursive' in detail:
+        raise LabError('Docker does not accept the mount option bind-recursive=disabled: its command or its engine is '
+                       f'older than {host_support.MINIMUM_ENGINE_TEXT}', 'docker-too-old', remedy('docker-too-old'))
+    reason = classify_docker_error(detail)
+    if reason in ENGINE_REASONS:
+        raise docker_failure('Docker could not start the image probe', detail, reason)
+
+
+def probe_timeout(environment: dict) -> int:
+    """Seconds that the image probe may run: its own 90 and the time limit of every probe of the project environment."""
+    return 90 + sum(p['timeout_seconds'] for p in environment['probes'])
 
 
 def probe_image(args, image: str) -> dict:
@@ -551,7 +666,7 @@ def probe_image(args, image: str) -> dict:
         control = top / 'control'
         workspace.mkdir()
         control.mkdir()
-        environment = read_input(load_environment, 'invalid-environment-file', Path(args.environment)) if getattr(args, 'environment', None) else validate_environment({})
+        environment = environment_for_run(args)
         save(control / 'environment.json', environment)
         (control / 'environment.json').chmod(0o644)
         control_channels(control, args.uid)
@@ -567,13 +682,14 @@ def probe_image(args, image: str) -> dict:
                            'image':info['id'],'control':str(control),'process':None}
             controls.atomic(receipt_path,probe_receipt)
         try:
-            result = stream_run(argv + ['probe', '--profile', args.profile], top / 'logs', 90 + sum(p['timeout_seconds'] for p in environment['probes']), name)
+            result = stream_run(argv + ['probe', '--profile', args.profile], top / 'logs', probe_timeout(environment), name)
         finally:
             if receipt_path and (top/'logs/process.json').exists():
                 probe_receipt['process']=controls.read(top/'logs/process.json')
                 controls.atomic(receipt_path,probe_receipt)
         if result['exit_code']:
             detail = (top / 'logs/stderr.log').read_text(errors='replace')[-6000:]
+            require_started_container(result, detail)
             raise LabError(f'Image capability probe failed: {detail}', 'image-probe-failed')
         try:
             info['capabilities'] = json.loads((top / 'logs/stdout.jsonl').read_text())
@@ -624,6 +740,8 @@ def ensure_image(args) -> dict:
                     save(checked_path(Path(args.receipt)), receipt)
                 return receipt
             except LabError as exc:
+                if exc.reason in ENGINE_REASONS or exc.reason == 'command-failed':
+                    raise  # Docker failed or did not answer, whatever the candidate: a build would fail in the same way
                 attempted.append({'candidate': candidate, 'reason': str(exc)})
     if args.policy == 'reuse':
         raise LabError('No acceptable existing image: ' + json.dumps(attempted), 'image-missing')
@@ -659,18 +777,6 @@ def ensure_image(args) -> dict:
     return receipt
 
 
-def expand_parameter(value: str) -> str:
-    if not isinstance(value, str):
-        raise LabError('Expected a string parameter', 'invalid-endpoint')
-    def replace(match):
-        name = match.group(1)
-        found = os.environ.get(name, '')
-        if not found:
-            raise LabError(f'Export {name} or replace the template value before running', 'invalid-endpoint')
-        return found
-    return re.sub(r'\$\{([A-Z_][A-Z0-9_]*)\}', replace, value)
-
-
 def read_input(loader, code, *arguments, **options):
     """Run a loader of an input file; an unreadable, undecodable or malformed file becomes a blocker with `code`."""
     try:
@@ -679,11 +785,23 @@ def read_input(loader, code, *arguments, **options):
         raise LabError(str(exc), code) from exc
 
 
-def load_endpoint(path: Path) -> dict:
-    return normalize_endpoint(json.loads(path.expanduser().read_text()))
+def load_endpoint_document(path: Path) -> dict:
+    """The endpoint file as written: JSON, before its `${NAME}` templates are expanded."""
+    return json.loads(path.expanduser().read_text())
 
 
-def normalize_endpoint(value: dict) -> dict:
+def load_endpoint(path: Path, recorded=False, templates=None) -> dict:
+    """The validated endpoint of a file. The names of its `${NAME}` templates are added to the list `templates`."""
+    document = load_endpoint_document(path)
+    endpoint = normalize_endpoint(document, recorded)
+    if templates is not None:
+        templates += input_rules.templates(document)
+    return endpoint
+
+
+def normalize_endpoint(value: dict, recorded=False) -> dict:
+    """The validated endpoint. `recorded` admits the key name of a record that an earlier version wrote or that
+    the runner named itself, for reading only: `endpoint_secret` applies the rule before a key is resolved."""
     c = copy.deepcopy(value)
     required = {'base_url', 'model', 'context_window', 'max_tokens', 'api_key_env'}
     allowed = required | {'input', 'compat', 'reasoning','host_base_url','sampling','server_provenance','transient_retries'}
@@ -692,16 +810,18 @@ def normalize_endpoint(value: dict) -> dict:
     for route in ('base_url','host_base_url'):
         value=c.get(route,c['base_url'])
         if not isinstance(value,str):raise LabError(f'{route} must be a URL string', 'invalid-endpoint')
-        c[route]=expand_parameter(value).rstrip('/')
+        c[route]=input_rules.expand(value).rstrip('/')
         u=urlsplit(c[route])
         if u.scheme not in ('http','https') or not u.hostname or u.username or u.password or u.query or u.fragment:
             raise LabError(f'Invalid {route}: use trusted http(s), without URL credentials/query/fragment', 'invalid-endpoint')
         try:u.port
         except ValueError:raise LabError(f'Invalid {route} port', 'invalid-endpoint') from None
         if not u.path.rstrip('/').endswith('/v1'):raise LabError(f'{route} requires a Chat Completions URL ending in /v1', 'invalid-endpoint')
-    c['model'] = expand_parameter(c['model'])
+    c['model'] = input_rules.expand(c['model'])
     if not isinstance(c['api_key_env'], str) or not re.fullmatch(r'[A-Z_][A-Z0-9_]*', c['api_key_env']):
         raise LabError('api_key_env must name an environment variable, not contain a secret', 'invalid-endpoint')
+    if not recorded:
+        input_rules.require_key_name(c['api_key_env'])
     if not c['model'].strip() or c['model'].startswith('REPLACE_'):
         raise LabError('Exact model ID is required; replace the example placeholder', 'invalid-endpoint')
     if not all(type(c[k]) is int for k in ('context_window', 'max_tokens')) or not (0 < c['max_tokens'] < c['context_window']):
@@ -910,14 +1030,8 @@ def validate_plan(value: dict, base: Path, agent_profile=None,external_bindings=
             raise LabError('Each agent needs exactly one of prompt or prompt_file', 'invalid-plan')
         if 'prompt_file' in t:
             selected = t.pop('prompt_file')
-            if not isinstance(selected, str):
-                raise LabError('Prompt file must be a string path', 'invalid-plan')
             if dependency_reader is None:
-                try:  # A path with a NUL is a ValueError of resolve(), text that is not UTF-8 one of read_text().
-                    t['prompt'] = (base / selected).resolve().read_text()
-                except (OSError, ValueError) as exc:
-                    raise LabError(f'The prompt file of agent {t.get("name", "?")} cannot be read as UTF-8 text: '
-                                   f'{type(exc).__name__}', 'invalid-plan') from None
+                t['prompt'] = input_rules.read_prompt(base, selected, t.get('name', '?'))
             else:
                 source = base / safe_relative(selected)
                 body = dependency_reader(source, 128 * 1024)
@@ -1607,6 +1721,16 @@ class StageLifecycle:
         result['exit_code'] = result.get('exit_code') or 2
 
 
+def scorer_mount_arguments(root) -> list[str]:
+    """The read-only mount of a frozen scorer, placed before the image of a check stage."""
+    return ['--mount',f'type=bind,src={root},dst=/opt/pi-scorer,readonly,bind-recursive=disabled']
+
+
+def stage_identity_arguments(run_id, attempt_id) -> list[str]:
+    """The run and attempt identity every non-agent stage container receives."""
+    return ['--env',f'PI_LAB_RUN_ID={run_id}','--env',f'PI_LAB_ATTEMPT_ID={attempt_id}']
+
+
 def run_stage(args, image: str, runroot: Path, workspace: Path, label: str,
               operation: list[str], task=None, endpoint=None, secret='', access='rw', network=None, timeout=120, scorer_assets=None,
               application_secrets=None, redaction_secrets=()):
@@ -1640,7 +1764,7 @@ def run_stage(args, image: str, runroot: Path, workspace: Path, label: str,
     name = 'pi-lab-' + uuid.uuid4().hex[:12]
     argv = docker_args(args, image, workspace, control, state, name, network or args.network, access, bool(secret), helpers=helpers)
     if scorer_assets:
-        argv[-2:-2]=['--mount',f"type=bind,src={scorer_assets['root']},dst=/opt/pi-scorer,readonly,bind-recursive=disabled"]
+        argv[-2:-2]=scorer_mount_arguments(scorer_assets['root'])
     desc = controls.create(runroot, workspace, label, operation[0], task, control, state, stage_id, name, getattr(args,'lock_file',default_lock_file()))
     if operation[0]=='agent' and getattr(args,'_indexed_binding',None):
         desc['inference_binding']=copy.deepcopy(args._indexed_binding)
@@ -1651,7 +1775,7 @@ def run_stage(args, image: str, runroot: Path, workspace: Path, label: str,
     native_sink={} if native_sensitive else None
     if application_secrets or indexed_sensitive or native_sensitive:
         controls.atomic(credential_receipt, {'schema': 1, 'references': task.get('application_secrets',{}), 'status': 'pending'})
-    argv[-2:-2]=['--env',f"PI_LAB_RUN_ID={desc['run_id']}",'--env',f"PI_LAB_ATTEMPT_ID={desc['attempt_id']}"]
+    argv[-2:-2]=stage_identity_arguments(desc['run_id'],desc['attempt_id'])
     with controls.lock(runroot):
         running = controls.transition(runroot, desc, 'running', started_at=now())
     result = {}
@@ -1723,6 +1847,7 @@ def endpoint_secret(endpoint: dict, args) -> str:
     if getattr(args,'_indexed_session',None):return args._indexed_session.token
     if getattr(args,'_parallel_session',None):return args._parallel_inference_key
     name = endpoint['api_key_env']
+    input_rules.require_key_name(name)
     store = getattr(args, 'secrets_dir', None)
     try:
         value, source = secret_store.resolve_secret(name, store)
@@ -1742,7 +1867,29 @@ def endpoint_secret(endpoint: dict, args) -> str:
         raise LabError(f'The endpoint key {name} is not set in the environment or the secret store '
                        f'({secret_store.secret_path(name, store)}).', 'missing-secret', remedy('missing-secret', name=name))
     args.secret_source = source
+    input_rules.refuse_expanded_secrets(getattr(args, '_endpoint_templates', None), [value])
+    if key_rules.skips_redaction([value]):
+        note_short_key()
     return value
+
+
+def refuse_stored_key_in_templates(endpoint: dict, templates, store) -> None:
+    """For a command that shows or stores an endpoint before it needs the key: no template may have brought the key
+    into it. An unusable store is reported where the key is needed."""
+    if templates:
+        try:
+            value, _ = secret_store.resolve_secret(endpoint['api_key_env'], store)
+        except secret_store.SecretError:
+            return
+        input_rules.refuse_expanded_secrets(templates, [value])
+
+
+def note_short_key() -> None:
+    """One line for a command whose inference key is too short to be removed from its output."""
+    if not OUTPUT['short_key']:
+        OUTPUT['short_key'] = True
+        note(f'Warning: the key of the model endpoint has fewer than {key_rules.MINIMUM_KEY_LENGTH} characters. It is not removed '
+             'from output, so it stays readable in the local evidence of this run; use a longer key to have it removed.')
 
 
 def secret_store_outside(project: Path | None, args) -> None:
@@ -1769,11 +1916,99 @@ def resolve_endpoint_path(args) -> Path:
         raise LabError(str(exc), ENVIRONMENT_STATE_CODES.get(exc.state, 'environment-broken'), steps.get(exc.state, '')) from None
 
 
+def profile_for_run(args) -> dict:
+    """The agent profile of the command line: the one its offline check read, else the file it names."""
+    handed = getattr(args, '_checked_profile', None)
+    if handed is not None:
+        return copy.deepcopy(handed)
+    return load_agent_profile(args.agent_profile) if getattr(args, 'agent_profile', None) else agent_profiles.builtin()
+
+
+def plan_for_run(args, raw: dict, base: Path, profile: dict, external_bindings=False) -> dict:
+    """The validated plan: the one the offline check validated, else the validation of `raw`.
+
+    The check hands over what it read once (prompt files included), so the run uses what was checked;
+    the caller may change the copy it gets. The scorer files it read once as well come from scorer_contents."""
+    handed = getattr(args, '_checked_plan', None)
+    if handed is not None and not external_bindings:
+        return copy.deepcopy(handed)
+    return validate_plan(raw, base, profile, external_bindings=external_bindings)
+
+
+def scorer_contents(args, index: int, contract: dict):
+    """The content of the scorer files of check `index` that the offline check read, else None: read them now."""
+    handed = (getattr(args, '_checked_scorers', None) or {}).get(index)
+    return handed[1] if handed is not None and handed[0] == contract else None
+
+
+def endpoint_for_run(args) -> dict:
+    """The endpoint of the command line: the file its offline check read, else the file or saved environment."""
+    handed = getattr(args, '_checked_endpoint', None)
+    if handed is not None:
+        return copy.deepcopy(handed)
+    args._endpoint_templates = []
+    return read_input(load_endpoint, 'invalid-endpoint', resolve_endpoint_path(args), templates=args._endpoint_templates)
+
+
+def environment_for_run(args) -> dict:
+    """The project environment of the image probe: the file the offline check read, else the file or the default."""
+    handed = getattr(args, '_checked_environment', None)
+    if handed is not None:
+        return copy.deepcopy(handed)
+    if getattr(args, 'environment', None):
+        return read_input(load_environment, 'invalid-environment-file', Path(args.environment))
+    return validate_environment({})
+
+
+def require_project_directory(project: Path) -> None:
+    """Refuse a project that is not a directory, or that is / or the complete home."""
+    if not project.is_dir() or project == Path('/') or project == Path.home():
+        raise LabError('Choose a project directory, not / or your complete home','invalid-project')
+
+
+def require_lease_outside_project(args) -> None:
+    """The host admission lease must not live in the project, which agents can see."""
+    if getattr(args,'project',None):
+        project=checked_path(Path(args.project));lease=Path(args.lock_file).expanduser().absolute()
+        if lease==project or project in lease.parents or project in lease.resolve().parents:
+            raise LabError('The host admission lock must remain outside the project', 'path-inside-project')
+
+
+def require_stage_networking(plan: dict, args) -> None:
+    """A setup or check stage that asks for networking runs only when its phase is explicitly allowed."""
+    for phase in ('setup', 'checks'):
+        for t in plan[phase]:
+            allowed = args.allow_setup_network if phase == 'setup' else args.allow_check_network
+            if t['network'] == 'inherit' and not allowed:
+                raise LabError(f'{phase}/{t["name"]} requests networking: review it and explicitly allow that phase', 'network-not-allowed')
+
+
 def _suite_admission(args, existing_identity):
     if existing_identity is None:
         return admission_lock(args.lock_file,args.lock_wait_seconds)
     from resources import existing_admission_lock
     return existing_admission_lock(args.lock_file,existing_identity,args.lock_wait_seconds)
+
+
+def require_event_contract(event_contract: str, release: str) -> None:
+    """A reviewed Pi release completes on agent_settled; process-exit is historical inspection only."""
+    if event_contract != release_contracts.contract(release)['completion']:
+        raise LabError('Reviewed Pi releases require agent_settled; process-exit is historical inspection only',
+                       'unsupported-event-contract')
+
+
+def model_receipt(endpoint: dict, release: str) -> dict:
+    """The reasoning receipt of an endpoint for a Pi release, or the refusal of its settings."""
+    try:_,_,_,reasoning_receipt=pi_contract.model_configuration(endpoint,release)
+    except ValueError as exc:
+        raise LabError(str(exc),'unsupported-pi-settings','Review PI-COMPATIBILITY.md; omit numeric reasoning budgets for this profile or qualify the explicitly selected release.') from exc
+    return reasoning_receipt
+
+
+def require_profile_admitted(profile: dict, release: str) -> None:
+    """The agent profile must match the contract of the Pi release."""
+    try: agent_profiles.admit(profile, release)
+    except ValueError as exc: raise LabError(str(exc), 'unsupported-agent-profile') from exc
 
 
 @secret_store.diagnostic_scope()
@@ -1810,10 +2045,7 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
             import application_dispatch
             application_dispatch.prepare(args,attempt,sys.modules[__name__])
         requested_policy(args)
-        if getattr(args,'project',None):
-            project=checked_path(Path(args.project));lease=Path(args.lock_file).expanduser().absolute()
-            if lease==project or project in lease.parents or project in lease.resolve().parents:
-                raise LabError('The host admission lock must remain outside the project', 'path-inside-project')
+        require_lease_outside_project(args)
         private=getattr(args,'_parallel_session',None)
         if existing_lease_identity is not None and private is not None:
             raise AdmissionError('resource-policy-invalid')
@@ -1884,6 +2116,19 @@ def _observe_last_process(attempt):
     except (OSError,ValueError,controls.ControlError):pass
 
 
+@contextlib.contextmanager
+def _without_expanded_secrets(record, unknown=()):
+    """The record names the endpoint before its key is resolved. When a template turns out to hold a secret, the
+    endpoint leaves the record again before anything is written; so it does when a failure leaves that open for
+    the templates `unknown`."""
+    try:
+        yield
+    except Exception as exc:
+        if unknown or isinstance(exc, LabError) and exc.reason == 'invalid-endpoint':
+            record.pop('endpoint', None)
+        raise
+
+
 def _execute_suite(args,attempt,smoke=False):
     if getattr(args,'compiled_plan',None):
         import application_dispatch
@@ -1891,12 +2136,12 @@ def _execute_suite(args,attempt,smoke=False):
         return application_dispatch.execute(args,attempt,sys.modules[__name__])
     runroot=attempt.root;summary=attempt.record
     summary['event_contract']=args.event_contract
-    profile=load_agent_profile(args.agent_profile) if getattr(args,'agent_profile',None) else agent_profiles.builtin()
+    profile=profile_for_run(args)
     args.frozen_agent_profile=agent_profiles.freeze(profile,runroot/'agent-profile')
     summary['agent_profile']={'id':profile['id'],'kind':profile['kind'],'sha256':agent_profiles.identity(profile),'requested':profile,'loading':'unverified'}
     summary['infrastructure']['phase']='endpoint'
     indexed=getattr(args,'_indexed_session',None)
-    endpoint = copy.deepcopy(indexed.original) if indexed else read_input(load_endpoint, 'invalid-endpoint', resolve_endpoint_path(args))
+    endpoint = copy.deepcopy(indexed.original) if indexed else endpoint_for_run(args)
     upstream_endpoint=copy.deepcopy(endpoint)
     preflight_arguments=['preflight'];preflight_timeout=150
     if indexed:
@@ -1919,7 +2164,8 @@ def _execute_suite(args,attempt,smoke=False):
     summary['endpoint']={k:v for k,v in endpoint.items() if k not in ('base_url','host_base_url')}
     summary['endpoint']['routes']={name:{'url':endpoint.get(name,endpoint['base_url']),'digest':hashlib.sha256(endpoint.get(name,endpoint['base_url']).encode()).hexdigest()} for name in ('base_url','host_base_url')}
     summary['infrastructure']['phase']='secret'
-    secret = endpoint_secret(endpoint, args)
+    with _without_expanded_secrets(summary):
+        secret = endpoint_secret(endpoint, args)
     secret_store.remember_secrets([secret])
     # Admit every reference before image probes, setup or any worker dispatch.
     project = checked_path(Path(args.project)) if args.project else None
@@ -1927,7 +2173,7 @@ def _execute_suite(args,attempt,smoke=False):
     stage_credentials = {}
     if not smoke and project is not None and args.plan:
         planpath, raw = getattr(args, '_loaded_plan', None) or read_input(load_plan, 'invalid-plan', args.plan)
-        admitted_plan = validate_plan(raw, planpath.parent, profile,external_bindings=bool(indexed and getattr(args,'_indexed_bindings',None)))
+        admitted_plan = plan_for_run(args, raw, planpath.parent, profile, external_bindings=bool(indexed and getattr(args,'_indexed_bindings',None)))
         overrides = budget_overrides(args, admitted_plan)
         if overrides: summary['budget_overrides'] = overrides
         secret_store_outside(project, args)
@@ -1935,14 +2181,19 @@ def _execute_suite(args,attempt,smoke=False):
         elif getattr(args,'_parallel_session',None):
             from parallel_dispatch import private_credentials
             stage_credentials=private_credentials(admitted_plan,args._parallel_session.bootstrap.get('credentials',{}))
-        else:stage_credentials = application_credentials.resolve(admitted_plan, endpoint, secret,
-            getattr(args, 'secrets_dir', None) or secret_store.default_store(), project, runroot, args.in_place,
-            forbidden_roots=[ROOT, getattr(args, '_experiment_root', None)])
+        else:
+            with _without_expanded_secrets(summary, getattr(args, '_endpoint_templates', None)):
+                stage_credentials = application_credentials.resolve(admitted_plan, endpoint, secret,
+                    getattr(args, 'secrets_dir', None) or secret_store.default_store(), project, runroot, args.in_place,
+                    forbidden_roots=[ROOT, getattr(args, '_experiment_root', None)])
     redaction_secrets = [value for assigned in stage_credentials.values() for value in assigned.values()]
+    with _without_expanded_secrets(summary):
+        input_rules.refuse_expanded_secrets(getattr(args, '_endpoint_templates', None), redaction_secrets)
     if indexed:redaction_secrets+=indexed.redaction
     secret_store.remember_secrets(redaction_secrets)
     summary['infrastructure']['phase']='host'
     summary['host'] = require_host(args)
+    require_platform_features(args, required_features(args, admitted_plan))
     summary['network']=egress.admit(sys.modules[__name__],args,endpoint,admitted_plan)
     args.frozen_browser_security = browser_security.freeze(args, runroot / 'browser-security')
     summary['browser_security'] = args.frozen_browser_security
@@ -1951,21 +2202,15 @@ def _execute_suite(args,attempt,smoke=False):
     args.release_contract = admit_image(image)
     args.observed_pi_version = args.release_contract['release']
     summary['release_contract'] = args.release_contract
-    if args.event_contract != release_contracts.contract(args.observed_pi_version)['completion']:
-        raise LabError('Reviewed Pi releases require agent_settled; process-exit is historical inspection only',
-                       'unsupported-event-contract')
-    try:_,_,_,reasoning_receipt=pi_contract.model_configuration(endpoint,args.observed_pi_version)
-    except ValueError as exc:
-        raise LabError(str(exc),'unsupported-pi-settings','Review PI-COMPATIBILITY.md; omit numeric reasoning budgets for this profile or qualify the explicitly selected release.') from exc
-    try: agent_profiles.admit(profile, args.observed_pi_version)
-    except ValueError as exc: raise LabError(str(exc), 'unsupported-agent-profile') from exc
+    require_event_contract(args.event_contract, args.observed_pi_version)
+    reasoning_receipt=model_receipt(endpoint,args.observed_pi_version)
+    require_profile_admitted(profile, args.observed_pi_version)
     if indexed:
         for binding in indexed.bindings.values():pi_contract.model_configuration(binding['configuration']['endpoint'],args.observed_pi_version)
     summary['reasoning']=reasoning_receipt
     summary['provenance']=provenance.execution(upstream_endpoint,image,ROOT)
     attempt.persist()
-    if project is not None and (not project.is_dir() or project == Path('/') or project == Path.home()):
-        raise LabError('Choose a project directory, not / or your complete home','invalid-project')
+    if project is not None:require_project_directory(project)
     secret_store_outside(project, args)
     summary['infrastructure']['phase']='plan'
     attempt.persist()
@@ -2029,7 +2274,7 @@ def _execute_suite(args,attempt,smoke=False):
         for index,check in enumerate(plan['checks']):
             if check.get('scorer'):
                 parent=runroot/'scorers';parent.mkdir(exist_ok=True)
-                scorer_receipts[index]=scoring.freeze(check['scorer'],parent/str(index))
+                scorer_receipts[index]=scoring.freeze(check['scorer'],parent/str(index),scorer_contents(args,index,check['scorer']))
                 save(parent/(str(index)+'.json'),scorer_receipts[index])
         summary['workspace'] = str(workspace)
         started_ns = time.time_ns()
@@ -2047,11 +2292,7 @@ def _execute_suite(args,attempt,smoke=False):
         summary['protected_inputs']['link_targets'] = added
         expected_protected = protected_hashes(workspace, effective_protected(runroot, plan['protected_paths']))
         save(runroot / 'protected-before.json', expected_protected)
-        for phase in ('setup', 'checks'):
-            for t in plan[phase]:
-                allowed = args.allow_setup_network if phase == 'setup' else args.allow_check_network
-                if t['network'] == 'inherit' and not allowed:
-                    raise LabError(f'{phase}/{t["name"]} requests networking: review it and explicitly allow that phase', 'network-not-allowed')
+        require_stage_networking(plan, args)
         summary['infrastructure']['phase']='preflight'
         endpoint=egress.begin(sys.modules[__name__],args,image,runroot,endpoint,summary['network'])
         boundary_result = run_stage(args, image['id'], runroot, workspace, 'boundary', ['boundary'], network='none', redaction_secrets=redaction_secrets)
@@ -2062,6 +2303,7 @@ def _execute_suite(args,attempt,smoke=False):
                         endpoint=endpoint, secret=secret, timeout=preflight_timeout, redaction_secrets=redaction_secrets)
         attempt.process(api)
         if api['exit_code'] or api.get('cleanup_confirmed') is not True:
+            refuse_redirect(runroot, 'preflight')
             raise LabError('Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.', 'preflight-failed')
         if args.profile == 'browser':
             browser_result = run_stage(args, image['id'], runroot, workspace, 'browser',
@@ -2089,7 +2331,9 @@ def _execute_suite(args,attempt,smoke=False):
                     ['preflight','--request-timeout',str(limits['request_timeout_seconds'])],endpoint=endpoint,secret=secret,
                     timeout=limits['container_timeout_seconds'],redaction_secrets=redaction_secrets)
                 attempt.process(preflight)
-                if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:raise LabError('Indexed stage preflight failed', 'preflight-failed')
+                if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:
+                    refuse_redirect(runroot,'preflight-'+str(i+1))
+                    raise LabError('Indexed stage preflight failed', 'preflight-failed')
             if indexed:
                 pi_contract.model_configuration(endpoint,args.observed_pi_version)
             label = f'agent-{i+1}-{task["name"]}'
@@ -2231,9 +2475,23 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
     summary['scoring'],summary['task_result']=scoring.aggregate(results)
 
 
+def redirect_line(runroot: Path, label: str) -> str:
+    """What a preflight stage reported about a redirect of the model endpoint, or ''."""
+    path = runroot / label / 'stderr.log'
+    lines = path.read_text(errors='replace').splitlines() if path.exists() else []
+    first = next((line for line in lines if line.startswith('PI_LAB_ERROR: ')), '').removeprefix('PI_LAB_ERROR: ')
+    return printable(first.removeprefix(no_redirects.MARK))[:400] if first.startswith(no_redirects.MARK) else ''
+
+
+def refuse_redirect(runroot: Path, label: str) -> None:
+    redirected = redirect_line(runroot, label)
+    if redirected:
+        raise LabError(f'The model endpoint was not used: {redirected}', 'endpoint-redirected', remedy('endpoint-redirected'))
+
+
 def preflight_only(args):
     indexed=getattr(args,'_indexed_session',None)
-    c = indexed.endpoint() if indexed else read_input(load_endpoint, 'invalid-endpoint', resolve_endpoint_path(args))
+    c = indexed.endpoint() if indexed else endpoint_for_run(args)
     key = endpoint_secret(c, args)
     host = require_host(args)
     network = egress.admit(sys.modules[__name__], args, c)
@@ -2265,11 +2523,16 @@ def preflight_only(args):
     report = {'schema': 1, 'document_type': 'preflight_report', 'run_dir': str(runroot), 'host': host, 'image': image,
               'endpoint': c, 'network': network,
               'key_source': getattr(args, 'secret_source', ''), 'process': result}
+    if 'redaction' in result:
+        report['redaction'] = result['redaction']
     if result['exit_code']:
         tail = (runroot / 'preflight' / 'stderr.log').read_text(errors='replace')[-2000:] if (runroot / 'preflight' / 'stderr.log').exists() else ''
         report['stderr_tail'] = tail
         low = tail.lower()
-        if 'http 401' in low or 'http 403' in low:
+        redirected = redirect_line(runroot, 'preflight')
+        if redirected:
+            report.update(reason='endpoint-redirected', remedy=remedy('endpoint-redirected'))
+        elif 'http 401' in low or 'http 403' in low:
             report.update(reason='endpoint-auth-failed', remedy=remedy('endpoint-auth-failed', name=c['api_key_env']))
         elif 'cannot reach api' in low:
             report.update(reason='endpoint-unreachable', remedy=remedy('endpoint-unreachable'))
@@ -2633,12 +2896,14 @@ def host_endpoint_check(endpoint: dict, key: str, timeout: float = 10.0) -> tupl
     """GET /models from the host. Returns (status, detail, reason). Container reachability is
     confirmed separately by `preflight`; a host pass does not prove the child can connect."""
     from urllib.error import HTTPError, URLError
-    from urllib.request import ProxyHandler, Request, build_opener
+    from urllib.request import ProxyHandler, Request
     base=endpoint.get('host_base_url',endpoint['base_url'])
-    req = Request(base.rstrip('/') + '/models', headers={'Authorization': 'Bearer ' + key})
     try:
-        with build_opener(ProxyHandler({})).open(req, timeout=timeout) as response:
+        req = Request(base.rstrip('/') + '/models', headers={'Authorization': key_rules.authorization(key)})
+        with no_redirects.opener(ProxyHandler({})).open(req, timeout=timeout) as response:
             listing = json.loads(response.read(4 * 1024 * 1024))
+    except no_redirects.EndpointRedirected as exc:
+        return 'fail', f'/models: {exc.reason}', 'endpoint-redirected'
     except HTTPError as exc:
         reason = 'endpoint-auth-failed' if exc.code in (401, 403) else 'endpoint-unreachable'
         return 'fail', f'HTTP {exc.code} from /models', reason
@@ -2711,6 +2976,18 @@ def _tmp_check(args, image) -> dict:
     return item
 
 
+def _platform_check(native: str) -> dict:
+    """What the daemon's native platform offers; a feature it lacks blocks only the run that uses it."""
+    missing = host_support.missing_features(native, host_support.ARM64_FEATURES)
+    item = {'check': 'platform-capabilities', 'status': 'warn' if missing else 'ok', 'platform': native,
+            'available': sorted(host_support.platform_capabilities(native)), 'unavailable': sorted(missing),
+            'detail': (f'{native} does not offer {host_support.describe(missing)}; a run that uses one of these is refused'
+                       if missing else f'{native} offers {host_support.describe(host_support.ARM64_FEATURES)}')}
+    if missing:
+        item.update(reason='feature-requires-arm64', remedy=remedy('feature-requires-arm64'))
+    return item
+
+
 def cmd_doctor(args) -> int:
     """Check every prerequisite and report all blockers at once, each with a remedy."""
     checks = []
@@ -2729,8 +3006,15 @@ def cmd_doctor(args) -> int:
     python_status, python_detail = python_floor_check()
     add('python', python_status, python_detail, 'python-version' if python_status == 'fail' else '')
     docker_ok = False
+    old_engine = unknown_engine = ''
     try:
         info = docker_info()
+        try:
+            unknown_engine = require_engine(info)
+        except LabError as exc:
+            if exc.reason != 'docker-too-old':
+                raise
+            old_engine = str(exc)
         docker_ok = True
         add('docker', 'ok', f'Docker {info.get("ServerVersion")} ({info.get("OSType")}/{norm_arch(info.get("Architecture", ""))})')
     except LabError as exc:
@@ -2738,6 +3022,17 @@ def cmd_doctor(args) -> int:
         # Docker's line is cut only after the final pass hides the keys, which are resolved further down.
         add('docker', 'fail', f'{prefix}: {line}' if prefix else str(exc), exc.reason or 'docker-error',
             cut=len(prefix) + 2 + 300 if prefix else None)
+    if not docker_ok:
+        add('docker-version', 'skip', 'Docker unavailable')
+        add('platform-capabilities', 'skip', 'Docker unavailable')
+    else:
+        if old_engine:
+            add('docker-version', 'fail', old_engine, 'docker-too-old')
+        elif unknown_engine:
+            add('docker-version', 'warn', unknown_engine + '; run `doctor --probe-image` to see whether it accepts the mounts')
+        else:
+            add('docker-version', 'ok', f'{info["ServerVersion"]} is at least {host_support.MINIMUM_ENGINE_TEXT}')
+        checks.append(_platform_check(daemon_platform(info)))
     if docker_ok:
         try:
             context = command(['docker', 'context', 'show']).stdout.strip()
@@ -2784,10 +3079,13 @@ def cmd_doctor(args) -> int:
     endpoint = None
     if endpoint_path:
         try:
-            endpoint = load_endpoint(checked_path(Path(endpoint_path)))
+            templates = []
+            endpoint = load_endpoint(checked_path(Path(endpoint_path)), templates=templates)
+            refuse_stored_key_in_templates(endpoint, templates, getattr(args, 'secrets_dir', None))
             add('endpoint-file', 'ok', f'{endpoint_path}: {endpoint["model"]} at host {endpoint.get("host_base_url",endpoint["base_url"])}; child {endpoint["base_url"]}')
         except (LabError, controls.ControlError, ValueError, OSError) as exc:
-            add('endpoint-file', 'fail', f'{endpoint_path}: {exc}')
+            endpoint = None
+            add('endpoint-file', 'fail', f'{endpoint_path}: {exc}', exc.reason if isinstance(exc, LabError) else '')
     else:
         add('endpoint-file', 'skip', 'No --endpoint given and no saved environment')
     if endpoint:
@@ -2798,8 +3096,10 @@ def cmd_doctor(args) -> int:
         elif st['active_source'] == 'missing':
             add('endpoint-key', 'fail', f'{name} not in environment or {st["store_path"]}', 'missing-secret', name=name)
         else:
-            add('endpoint-key', 'ok', f'{name} from {st["active_source"]} ({st["fingerprint"]})')
             key = secret_store.resolve_secret(name, getattr(args, 'secrets_dir', None))[0]
+            short = key_rules.skips_redaction([key])
+            add('endpoint-key', 'warn' if short else 'ok', f'{name} from {st["active_source"]} ({st["fingerprint"]})' + (
+                f'; fewer than {key_rules.MINIMUM_KEY_LENGTH} characters, so it is not removed from output' if short else ''))
         if key and not args.skip_network:
             status_, detail, reason = host_endpoint_check(endpoint, key)
             add('endpoint-host-reachability', status_, detail, reason, name=name)
@@ -2873,6 +3173,11 @@ def cmd_secrets(args) -> int:
                 value = secret_store.read_stdin_secret()
             else:
                 value = secret_store.prompt_secret(args.name)
+            if not getattr(args, 'allow_short_key', False):
+                try:
+                    secret_store.require_length(value)
+                except secret_store.SecretError as exc:
+                    raise LabError(str(exc), 'invalid-secret', remedy('invalid-secret')) from None
             path = secret_store.write_secret(args.name, value, store)
             print(json.dumps({'stored': args.name, 'path': str(path), 'mode': '0600',
                               'fingerprint': secret_store.fingerprint(value),
@@ -3127,6 +3432,8 @@ def parser():
             q.add_argument('--plan', help='Run this plan JSON (default: unset). Required with --project for an ordinary run.'
                            if name == 'run' else 'Accept a plan path for CLI compatibility (default: unset). Smoke uses its built-in plan.')
             if name == 'run':
+                q.add_argument('--dry-run', action='store_true',
+                               help='Print what the run would do as one JSON document and start nothing (default: off, which runs the plan)')
                 q.add_argument('--compiled-plan',
                                help='Run this frozen application plan.json (default: unset). Use --project with an isolated workspace.')
                 q.add_argument('--max-turns', type=int,
@@ -3229,6 +3536,9 @@ def parser():
     sec_set.add_argument('--stdin', action='store_true',
                          help='Read the key from standard input (default: hidden terminal prompt unless --from-file is set)')
     sec_set.add_argument('--from-file', help='Read the key from a local file (default: hidden terminal prompt unless --stdin is set)')
+    sec_set.add_argument('--allow-short-key', action='store_true',
+                         help=f'Accept a key of fewer than {key_rules.MINIMUM_KEY_LENGTH} characters, which is not removed from output '
+                              'and stays readable in local evidence (default: disabled)')
     sec_set.add_argument('--secrets-dir', help='Use this secret store (default: PI_LAB_SECRETS_DIR or per-user store)')
     sec_clear = sec_sub.add_parser('clear', help='Remove a stored key')
     sec_clear.add_argument('name', nargs='?', default='PI_API_KEY', help='Name the key to remove (default: %(default)s)')
@@ -3297,6 +3607,19 @@ def register_command_modules(sub):
         register(sub)
 
 
+def warn_platform_features(features) -> None:
+    """Say offline that a valid plan needs an ARM64 daemon; which daemon runs it is not known here."""
+    if features:
+        note(f'Warning: a native linux/arm64 Docker daemon is needed for {host_support.describe(features)}. `run` refuses '
+             'this plan on any other daemon with feature-requires-arm64; Docker was not asked which daemon this is.')
+
+
+def validate_run_args(args):
+    """Refuse a `run` command line that no run could carry out, before any side effect (see run_validation)."""
+    import run_validation
+    return run_validation.check(sys.modules[__name__], args)
+
+
 def main(argv=None):
     tokens = sys.argv[1:] if argv is None else list(argv)
     OUTPUT.update(zip(('format', 'op'), command_line(tokens)), document=False)
@@ -3335,12 +3658,14 @@ def main(argv=None):
             if args.agent_profile or args.external_inference_bindings:raise LabError('Application inputs bind profiles and inference explicitly', 'invalid-arguments')
             final=raw['document_type']=='application_execution_plan'
             plan=(application_contracts.validate_ir(raw) if final else application_contracts.validate_source(raw))
+            warn_platform_features({host_support.COMPILED_PLAN})
             print(json.dumps({'valid':True,'document_type':plan['document_type'],'stages':len(plan['stages']),
                 'scope':'final_representation' if final else 'source_only_unbound_runtime_inputs',
                 'plan_sha256':plan.get('plan_sha256'),'runtime_qualified':False},indent=2))
             return 0
         profile=load_agent_profile(args.agent_profile) if args.agent_profile else agent_profiles.builtin()
         plan = validate_plan(raw, path.parent,profile,external_bindings=args.external_inference_bindings)
+        warn_platform_features(required_features(args, plan))
         print(json.dumps({'valid': True, 'name': plan['name'], 'agents': len(plan['agents']),
                           'checks': len(plan['checks']), 'setup': len(plan['setup'])}, indent=2))
         return 0
@@ -3362,10 +3687,17 @@ def main(argv=None):
     if args.op == 'env':
         return lab_env.run(args, lambda path: read_input(load_endpoint, 'invalid-endpoint', checked_path(path)))
     if args.op in ('run','smoke'):
-        if args.op=='run' and args.plan:
-            args._loaded_plan = read_input(load_plan, 'invalid-plan', args.plan)
-            _, raw = args._loaded_plan
-            if raw.get('schema')==2:args._indexed_plan_selection=not bool(getattr(args,'inference_env',None))
+        if args.op=='run':
+            try:
+                admitted = validate_run_args(args)  # reads the plan; nothing is created before it passes
+            except Exception as exc:
+                if admission_diagnostic(exc) is None:
+                    raise
+                # A host admission or indexed-selection refusal is reported as it is by a run: BLOCKED and Remedy lines.
+                return cli_failure(exc, phase='admission')
+            if args.dry_run:
+                import run_preview
+                return run_preview.dry_run(sys.modules[__name__], args, admitted)
         return run_suite(args,smoke=args.op=='smoke')
     if args.op=='preflight' and getattr(args,'inference_env',None):
         import indexed_broker
@@ -3544,10 +3876,10 @@ def failure_document(op: str, failure: dict) -> dict | None:
                            'exit_code': failure['exit_code']})
 
 
-def cli_failure(exc):
-    code = emit_failure(exc)
+def cli_failure(exc, phase=None):
+    code = emit_failure(exc, phase=phase)
     if OUTPUT['op'] and not OUTPUT['document']:
-        document = failure_document(OUTPUT['op'], classify_failure(exc))
+        document = failure_document(OUTPUT['op'], classify_failure(exc, phase))
         if document is not None:
             emit_document(document)
     return code
@@ -3555,7 +3887,7 @@ def cli_failure(exc):
 
 @secret_store.diagnostic_scope()
 def cli(argv=None):
-    OUTPUT.update(format='text', op=None, document=False)
+    OUTPUT.update(format='text', op=None, document=False, short_key=False)
     try:
         return main(argv)
     except KeyboardInterrupt:

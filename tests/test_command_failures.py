@@ -22,12 +22,12 @@ import io, sys
 from unittest.mock import patch
 import pi_lab as lab
 
-endpoint = {'model': 'fixture', 'api_key_env': 'TEST_KEY', 'base_url': 'https://example.invalid/v1'}
+endpoint = {'model': 'fixture', 'api_key_env': 'TEST_API_KEY', 'base_url': 'https://example.invalid/v1'}
 with patch.object(lab, 'docker_info', side_effect=lab.LabError('offline', 'docker-error')), \\
      patch.object(lab, 'load_endpoint', return_value=endpoint), \\
      patch.object(lab.lab_env, 'load_saved', return_value=(endpoint, {})), \\
      patch.object(lab.lab_env, 'http_json', return_value=[]), \\
-     patch('urllib.request.build_opener') as opener:
+     patch('no_redirects.build_opener') as opener:
     opener.return_value.open.return_value = io.BytesIO(b'[]')
     sys.exit(lab.cli())
 """
@@ -46,7 +46,7 @@ class CommandFailureTests(unittest.TestCase):
             (root / 'link').symlink_to(plan)
             (root / 'encoding').write_bytes(b'\xff')
             scripts = Path(lab.__file__).parent
-            env = {**os.environ, 'PYTHONPATH': str(scripts), 'TEST_KEY': 'synthetic-inference',
+            env = {**os.environ, 'PYTHONPATH': str(scripts), 'TEST_API_KEY': 'synthetic-inference',
                    'PI_LAB_DEBUG': '0', 'PI_LAB_SECRETS_DIR': str(root / 'secrets')}
             direct = [sys.executable, str(scripts / 'pi_lab.py')]
             models = [sys.executable, '-c', MODEL_FIXTURE]
@@ -57,15 +57,15 @@ class CommandFailureTests(unittest.TestCase):
             shape = 'BLOCKED [endpoint-error]: /models must return a JSON object with a data array'
             link = 'BLOCKED [invalid-plan]: Plan path is a symlink; pass the regular plan file'
             rows = [
-                ('plan array', direct + ['run', '--plan', str(root / 'array')], 2,
+                ('plan array', direct + ['run', '--project', str(root), '--plan', str(root / 'array')], 2,
                  'BLOCKED [invalid-plan]: Plan must be a JSON object'),
                 ('numeric name', direct + ['validate-plan', '--plan', str(root / 'numeric')], 2,
                  'BLOCKED [invalid-plan]: Agent names must be unique lowercase slugs'),
                 ('health listing', models + ['env', 'check', '--no-chat'], 2, shape),
                 ('doctor listing', models + ['doctor', '--endpoint', str(root / 'endpoint')], 2, shape),
-                ('linked run plan', direct + ['run', '--plan', str(root / 'link')], 2, link),
+                ('linked run plan', direct + ['run', '--project', str(root), '--plan', str(root / 'link')], 2, link),
                 ('linked validation plan', direct + ['validate-plan', '--plan', str(root / 'link')], 2, link),
-                ('plan encoding', direct + ['run', '--plan', str(root / 'encoding')], 2,
+                ('plan encoding', direct + ['run', '--project', str(root), '--plan', str(root / 'encoding')], 2,
                  "BLOCKED [invalid-plan]: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"),
                 ('internal error', internal, 70, 'INTERNAL [RuntimeError]: internal fixture'),
             ]

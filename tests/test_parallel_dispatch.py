@@ -65,7 +65,7 @@ class PeerTests(unittest.TestCase):
         self.weight={'cpu_millis':1000,'memory_mib':128,'pids_limit':64}
         self.pool=Allocator({'cpu_millis':2500,'memory_mib':1024,'pids_limit':256})
         reservation=self.pool.request('trial',{'trial_id':'trial','generation':'private'},self.weight,10);self.pool.dispatch()
-        self.command=mock.Mock(return_value=type('Reply',(),{'returncode':1,'stderr':'No such container'})())
+        self.command=mock.Mock(side_effect=lambda argv:type('Reply',(),{'returncode':0 if argv[1]=='ps' else 1,'stdout':'','stderr':'' if argv[1]=='ps' else 'No such container'})())
         self.registry=ownership_registry.Registry(self.root/'registry',self.command)
         self.peer=Peer({'network':'pi-fixture','experiment':str(self.root)},self.registry,self.pool,reservation,self.metadata,self.run)
         args=lab.parser().parse_args(['run','--platform','linux/arm64','--cpus','1','--memory','128m','--pids-limit','64'])

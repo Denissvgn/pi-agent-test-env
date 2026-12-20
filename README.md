@@ -115,8 +115,8 @@ contact a model. Read [SPEC.md](skill/examples/python-project/SPEC.md) and the
 without changing the specification or tests.
 
 For the live steps, you need shell access on macOS, Linux or WSL, a local Docker
-daemon running Linux containers, and a reachable model endpoint that supports
-the required agent/tool calls. Builds also need Buildx and network access to
+daemon running Linux containers (Docker Engine 25.0 or later, not Podman), and a
+reachable model endpoint that supports the required agent/tool calls. Builds also need Buildx and network access to
 package registries. Native Windows Python is unsupported. No host Pi installation
 or host Python packages are required.
 

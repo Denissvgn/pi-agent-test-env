@@ -79,7 +79,7 @@ class EnvTestCase(unittest.TestCase):
         base = Path(self.tmp.name)
         patcher = mock.patch.dict(os.environ, {
             'PI_LAB_CONFIG_DIR': str(base / 'config'), 'PI_LAB_STATE_DIR': str(base / 'state'),
-            'PI_LAB_SECRETS_DIR': str(base / 'secrets'), 'TEST_LAB_KEY': 'secret-key'})
+            'PI_LAB_SECRETS_DIR': str(base / 'secrets'), 'TEST_LAB_API_KEY': 'secret-key'})
         patcher.start()
         os.environ.pop('PI_LAB_SESSION', None)
         self.addCleanup(patcher.stop)
@@ -98,7 +98,7 @@ class EnvTestCase(unittest.TestCase):
             return code, text
 
     def save(self, session='s1', **extra):
-        args = ['save', '--base-url', self.server.url, '--model', 'alpha', '--api-key-env', 'TEST_LAB_KEY',
+        args = ['save', '--base-url', self.server.url, '--model', 'alpha', '--api-key-env', 'TEST_LAB_API_KEY',
                 '--context-window', '16384', '--max-tokens', '2048', '--session', session]
         return self.env(*args, *extra.get('more', []))
 
@@ -128,7 +128,7 @@ class SessionGateTests(EnvTestCase):
 
     def test_changed_environment_invalidates_confirmation(self):
         self.save('s1')
-        self.env('save', '--base-url', self.server.url, '--model', 'beta', '--api-key-env', 'TEST_LAB_KEY',
+        self.env('save', '--base-url', self.server.url, '--model', 'beta', '--api-key-env', 'TEST_LAB_API_KEY',
                  '--context-window', '4096', '--max-tokens', '512')  # no --session: nothing confirmed
         code, report = self.env('status', '--session', 's1')
         self.assertEqual(report['state'], 'needs-confirmation')
@@ -143,9 +143,9 @@ class SessionGateTests(EnvTestCase):
 
     def test_broken_when_key_missing_or_wrong(self):
         self.save('s1')
-        with mock.patch.dict(os.environ, {'TEST_LAB_KEY': 'wrong'}):
+        with mock.patch.dict(os.environ, {'TEST_LAB_API_KEY': 'wrong'}):
             self.assertEqual(self.env('status', '--session', 's1')[1]['reason'], 'endpoint-auth-failed')
-        del os.environ['TEST_LAB_KEY']
+        del os.environ['TEST_LAB_API_KEY']
         self.assertEqual(self.env('status', '--session', 's1')[1]['reason'], 'missing-secret')
 
     def test_broken_when_server_down(self):
@@ -182,7 +182,7 @@ class SessionGateTests(EnvTestCase):
 
 class DiscoveryAndSaveTests(EnvTestCase):
     def test_discover_lists_models_with_parameters(self):
-        code, report = self.env('discover', '--base-url', self.server.url, '--api-key-env', 'TEST_LAB_KEY')
+        code, report = self.env('discover', '--base-url', self.server.url, '--api-key-env', 'TEST_LAB_API_KEY')
         self.assertEqual(code, 0, report)
         by_id = {m['id']: m for m in report['models']}
         self.assertIsNone(by_id['alpha']['context_window_hint'])
@@ -195,7 +195,7 @@ class DiscoveryAndSaveTests(EnvTestCase):
 
     def test_save_distinct_host_route_then_normal_gate(self):
         code,report=self.env('save','--base-url','http://docker-model:8080/v1','--host-base-url',self.server.url,
-                             '--model','beta','--api-key-env','TEST_LAB_KEY','--context-window','8192',
+                             '--model','beta','--api-key-env','TEST_LAB_API_KEY','--context-window','8192',
                              '--max-tokens','1024','--session','paired')
         self.assertEqual(code,0,report)
         self.assertEqual(self.env('status','--session','paired')[1]['state'],'ready')
@@ -205,14 +205,14 @@ class DiscoveryAndSaveTests(EnvTestCase):
 
     def test_discover_without_key_on_open_server(self):
         self.server.require_key = ''
-        del os.environ['TEST_LAB_KEY']
-        code, report = self.env('discover', '--base-url', self.server.url, '--api-key-env', 'TEST_LAB_KEY')
+        del os.environ['TEST_LAB_API_KEY']
+        code, report = self.env('discover', '--base-url', self.server.url, '--api-key-env', 'TEST_LAB_API_KEY')
         self.assertEqual(code, 0)
         self.assertIn('not-required', report['auth'])
 
     def test_discover_auth_failure_has_reason(self):
-        del os.environ['TEST_LAB_KEY']
-        code, report = self.env('discover', '--base-url', self.server.url, '--api-key-env', 'TEST_LAB_KEY')
+        del os.environ['TEST_LAB_API_KEY']
+        code, report = self.env('discover', '--base-url', self.server.url, '--api-key-env', 'TEST_LAB_API_KEY')
         self.assertEqual(report['reason'], 'endpoint-auth-failed')
 
     def test_base_url_defaults_to_v1_and_rejects_bad_input(self):
@@ -223,19 +223,19 @@ class DiscoveryAndSaveTests(EnvTestCase):
 
     def test_save_rejects_invalid_values_without_writing(self):
         code, report = self.env('save', '--base-url', self.server.url, '--model', 'alpha',
-                                '--api-key-env', 'TEST_LAB_KEY', '--context-window', '100', '--max-tokens', '200')
+                                '--api-key-env', 'TEST_LAB_API_KEY', '--context-window', '100', '--max-tokens', '200')
         self.assertEqual(report['reason'], 'invalid-endpoint')
         self.assertFalse(lab_env.endpoint_path().exists())
 
     def test_save_refuses_unlisted_model(self):
         code, report = self.env('save', '--base-url', self.server.url, '--model', 'ghost',
-                                '--api-key-env', 'TEST_LAB_KEY', '--context-window', '4096', '--max-tokens', '512')
+                                '--api-key-env', 'TEST_LAB_API_KEY', '--context-window', '4096', '--max-tokens', '512')
         self.assertEqual(report['reason'], 'model-not-found')
         self.assertFalse(lab_env.endpoint_path().exists())
 
     def test_no_auth_stores_dummy_key_and_no_secret_in_files(self):
         self.server.require_key = ''
-        del os.environ['TEST_LAB_KEY']
+        del os.environ['TEST_LAB_API_KEY']
         code, report = self.env('save', '--base-url', self.server.url, '--model', 'alpha',
                                 '--api-key-env', 'PI_API_KEY', '--context-window', '4096', '--max-tokens', '512',
                                 '--no-auth', '--session', 's1')

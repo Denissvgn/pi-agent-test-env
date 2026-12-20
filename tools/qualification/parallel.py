@@ -294,7 +294,7 @@ class AuthorityOwner:
         self.output=root/'authority';self.output.mkdir()
         self.name='pi-parallel-authority-'+uuid.uuid4().hex[:12]
         self.inference=secrets.token_hex(32);self.observer=secrets.token_hex(32);self.issued=[]
-        secret_store.write_secret('QUALIFICATION_INFERENCE',self.inference,self.store)
+        secret_store.write_secret('QUALIFICATION_INFERENCE_API_KEY',self.inference,self.store)
         if read_model_key:
             key,_=secret_store.resolve_secret(endpoint['api_key_env'])
             if not key:raise ValueError('Retained model credential is unavailable')
@@ -347,7 +347,7 @@ def definition(root,batch,manifest,authority,transform=None,prepare_callback=Non
     kind=batch['kind'];release=batch['release'];endpoint=copy.deepcopy(authority.endpoint)
     if not batch['real_model']:
         endpoint={'base_url':authority.child+'/v1','host_base_url':authority.host+'/v1','model':'qualification-diagnostic',
-                  'api_key_env':'QUALIFICATION_INFERENCE','context_window':32768,'max_tokens':1024,'reasoning':False}
+                  'api_key_env':'QUALIFICATION_INFERENCE_API_KEY','context_window':32768,'max_tokens':1024,'reasoning':False}
     controls.atomic(folder/'endpoint.json',endpoint)
     cases=[];count=2 if kind=='credentials' or not batch['real_model'] else 1
     authority.config.update(mode=kind,dispatch_enabled=batch['real_model'],boundary_release=kind!='boundary');authority.config['actors']=[];authority.write()
@@ -774,7 +774,7 @@ def infrastructure_cancel(root,manifest):
 def infrastructure_gateway(root,manifest):
     from parallel_execution import gateway_owner
     folder=root/'infrastructure-gateway';folder.mkdir()
-    endpoint={'base_url':'http://example.invalid/v1','model':'qualification-diagnostic','api_key_env':'QUALIFICATION_INFERENCE',
+    endpoint={'base_url':'http://example.invalid/v1','model':'qualification-diagnostic','api_key_env':'QUALIFICATION_INFERENCE_API_KEY',
               'context_window':32768,'max_tokens':1024,'reasoning':False}
     authority=AuthorityOwner(folder,primary_core_image(manifest),endpoint,read_model_key=False)
     try:

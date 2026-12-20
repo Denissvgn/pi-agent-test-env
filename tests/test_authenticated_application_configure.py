@@ -29,7 +29,7 @@ class ConfigureTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name).resolve()
         self.image='sha256:'+'a'*64
         self.runtime={'id':self.image,'platform':'linux/arm64','capabilities':{'pi':'1.2.0'}}
-        self.endpoint={'base_url':'http://model.invalid:8000/v1','model':'explicit-model','api_key_env':'MODEL_REFERENCE',
+        self.endpoint={'base_url':'http://model.invalid:8000/v1','model':'explicit-model','api_key_env':'MODEL_API_KEY',
             'context_window':1000000,'max_tokens':4096}
         self.receipt=self.write('runtime.json',self.runtime);self.endpoint_path=self.write('endpoint.json',self.endpoint)
         self.options={'runtime_receipt':self.receipt,'origin':'http://fixture.invalid:8080','allowed_addresses':['192.0.2.10'],

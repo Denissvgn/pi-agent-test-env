@@ -123,7 +123,7 @@ class TableTests(unittest.TestCase):
         self.assertEqual(reasons.attribution('endpoint-unreachable'), 'endpoint')
         self.assertIn('NAME', reasons.remedy('missing-secret', name='NAME'))
         self.assertIn('<name>', reasons.remedy('missing-secret'))
-        self.assertEqual(reasons.codes_with('endpoint'), {'endpoint-auth-failed', 'endpoint-error',
+        self.assertEqual(reasons.codes_with('endpoint'), {'endpoint-auth-failed', 'endpoint-error', 'endpoint-redirected',
                                                            'endpoint-unreachable', 'chat-failed'})
         for value in ('LabError', '', None, 7, ['missing-secret']):
             self.assertIsNone(reasons.lookup(value))

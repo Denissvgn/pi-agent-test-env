@@ -116,6 +116,21 @@ TABLE = (
            'The Docker daemon is remote, but bind sources must exist on the daemon host.',
            ('This runner needs a local daemon because bind sources must exist on the daemon host. '
             'Run the orchestrator on that host.')),
+    Reason('docker-too-old', INFRASTRUCTURE,
+           'The Docker engine is older than 25.0, the minimum of this runner.',
+           ('Upgrade Docker Engine or Docker Desktop to 25.0 or later, and the `docker` command itself when it '
+            'is older, then re-run `doctor`. (`docker version` shows the version of the engine under Server '
+            'and that of the command under Client; Docker Desktop has its own version number.)')),
+    Reason('unsupported-engine', INFRASTRUCTURE,
+           'The container engine behind the docker command is Podman, not Docker.',
+           ('Install Docker Engine or Docker Desktop and make the `docker` command use it: remove the '
+            'podman-docker shim, or select a Docker context or DOCKER_HOST that does not lead to Podman. '
+            'Then re-run `doctor`.')),
+    Reason('feature-requires-arm64', CONFIGURATION,
+           'The plan or the options use a feature that only a native ARM64 Docker daemon offers.',
+           ('Run on a host whose Docker daemon is native linux/arm64 (emulation with --platform does not '
+            'qualify), or leave the feature named in the message out: the native tool budget fields of the '
+            'plan, the compiled plan, or --browser-sandbox-policy chromium-userns.')),
     Reason('docker-unavailable', INFRASTRUCTURE,
            'Docker has no usable Linux container engine for this runner.',
            ('Switch Docker to Linux containers (Docker Desktop: use the Linux engine), then re-run '
@@ -149,8 +164,9 @@ TABLE = (
            'The Python interpreter is older than the supported floor.',
            'Install Python 3.12 or later, then re-run `doctor`.'),
     Reason('platform-unsupported', CONFIGURATION,
-           'The selected platform is neither linux/arm64 nor linux/amd64.',
-           'Pass --platform linux/arm64 or linux/amd64, matching the Docker daemon and the image.'),
+           'The selected platform is neither linux/arm64 nor linux/amd64, or the host is native Windows.',
+           ('Pass --platform linux/arm64 or linux/amd64, matching the Docker daemon and the image. On '
+            'Windows, run the command inside WSL 2.')),
     Reason('root-user-refused', CONFIGURATION,
            'The runner was started as root without an explicit non-zero --uid.',
            ('Run as a non-root host user, or pass a non-zero --uid and prepare the ownership of the '
@@ -230,8 +246,14 @@ TABLE = (
             'TEST-CONTRACT.md, then run `validate-plan` before `run`.')),
     Reason('invalid-arguments', CONFIGURATION,
            'The command line asks for something the command does not support.',
-           ('Read the message, correct the options (a plain run needs --project and --plan) and '
-            're-run.')),
+           ('Read the message, correct the options (a run needs --project and one of --plan or '
+            '--compiled-plan) and re-run.')),
+    Reason('dry-run-unsupported', CONFIGURATION,
+           'A dry run cannot show this run without contacting the host, so it shows nothing.',
+           ('Run without --dry-run, or check the plan with `validate-plan`. A dry run cannot show a '
+            'compiled plan, indexed inference (--inference-env or a schema-2 plan), an endpoint-only '
+            'network, native tool budgets or the chromium-userns browser policy: each depends on '
+            'resources that exist only when the run starts.')),
     Reason('invalid-project', CONFIGURATION,
            'The project path is not a usable project directory.',
            'Pass a project directory that is neither / nor your complete home directory.'),
@@ -354,6 +376,11 @@ TABLE = (
            'The model server could not be reached.',
            ('Check the model server is running and listens on the LAN interface, the firewall allows the '
             'port, and the base_url host/port are right. ' + _NETWORK_SANDBOX_HINT)),
+    Reason('endpoint-redirected', ENDPOINT,
+           'The model server answered with a redirect, which is never followed because the key would go with it.',
+           ('Put the final address of the server into base_url, and into host_base_url when it is set. A '
+            'redirect to another host or to a login page often means that the address belongs to a web '
+            'interface or a gateway and not to the API.')),
     Reason('endpoint-auth-failed', ENDPOINT,
            'The model server rejected the key.',
            ('The server rejected the key. Store the correct one: `python3 '
@@ -373,7 +400,8 @@ TABLE = (
     Reason('invalid-endpoint', CONFIGURATION,
            'The endpoint definition is not valid.',
            ('Fix the field named in the message in the endpoint file; see PROJECTS.md for the '
-            'accepted fields.')),
+            'accepted fields. The variable of the key (api_key_env, or the credential name of a catalog '
+            'entry) is PI_API_KEY or a name that ends with _API_KEY or _TOKEN.')),
     Reason('invalid-base-url', CONFIGURATION,
            ('The base URL is not an http(s) URL that ends in /v1 without credentials, query or '
             'fragment.'),

@@ -282,6 +282,8 @@ class CompactionTests(unittest.TestCase):
         self.put(self.record(status='absent', generation=str(uuid.uuid4()), daemon=None))
 
         def gone(argv):
+            if argv[:2] == ['docker', 'ps']:
+                return argparse.Namespace(returncode=0, stdout='', stderr='')
             self.assertEqual(argv[:3], ['docker', 'container', 'inspect'])
             return argparse.Namespace(returncode=1, stdout='[]\n', stderr='Error: No such container: ' + argv[-1])
         with mock.patch.object(registry, 'read_private', side_effect=guarded), \

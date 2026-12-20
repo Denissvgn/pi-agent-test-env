@@ -145,6 +145,7 @@ python3 /opt/pi-lab/with-service.py \
   -- node --test tests/api.test.mjs
 ```
 
+The readiness request follows no redirect: name the address that answers with 2xx itself.
 This is an example; adapt the actual service's start arguments. `TEST_BASE_URL` is
 set for the service and tests. Use an in-container fake external service only when
 the acceptance contract explicitly permits it. The *agent/model invocation*

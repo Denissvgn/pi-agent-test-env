@@ -14,6 +14,7 @@ from inference_catalog import Catalog
 import inference_broker
 from parallel_allocator import Allocator
 import parallel_contract
+import host_support
 import ownership_registry
 import native_budget_controls
 import application_contracts as application_contract
@@ -68,10 +69,15 @@ def capacity(args,lab,workers=1,contract_value=None,*,native=False,concurrency=N
     aggregate=value['aggregate'];helper=value['gateway']['resources'];budget=policy['host_budget']
     native_weight=parallel_contract.native_helper(value)
     if native and native_weight!=expected_native:raise IndexedError('selection-conflict')
-    if native_weight is not None and args.platform!='linux/arm64':raise IndexedError('selection-conflict')
+    if native_weight is not None and args.platform!='linux/arm64':
+        # A daemon without the feature is the reason, whatever --platform says; on an ARM64 daemon the selection is.
+        lab.require_host(args);lab.require_platform_features(args,{host_support.NATIVE_BUDGETS,host_support.INDEXED_BUDGETS})
+        raise IndexedError('selection-conflict')
     if any(workers*(worker[k]+(native_weight[k] if native_weight else 0))+helper[k]>aggregate[k] for k in aggregate):
         raise IndexedError('selection-conflict')
-    lab.require_host(args);daemon=lab.docker_info()
+    lab.require_host(args)
+    if native_weight is not None:lab.require_platform_features(args,{host_support.NATIVE_BUDGETS,host_support.INDEXED_BUDGETS})
+    daemon=lab.docker_info()
     if args.platform!=args.native_platform:raise IndexedError('selection-conflict')
     if args.resource_report['effective']['runtime']!=args.resource_report['requested']['runtime']:raise IndexedError('selection-conflict')
     if (aggregate['cpu_millis']>math.floor(daemon['NCPU']*budget['cpu_fraction']*1000)
@@ -244,10 +250,21 @@ def application_admission_view(args,lab,frozen):
         raise IndexedError('selection-conflict') from None
 
 
-@contextlib.contextmanager
-def admission(lab,args,attempt,registry,smoke=False):
+def check_selection(args):
+    """Indexed inference runs in its own network, as the current user, on a copy, without an endpoint file."""
     if getattr(args,'in_place',False) or getattr(args,'endpoint',None) is not None or args.network!='bridge' or args.uid!=os.getuid() or args.gid!=os.getgid():
         raise IndexedError('selection-conflict')
+
+
+def check_plan_selection(args,plan,frozen):
+    """A schema-2 plan names its own environments: an explicit environment or frozen bindings contradict it."""
+    if plan and plan.get('schema')==2 and plan['inference_bindings']!='external':
+        if frozen or not getattr(args,'_indexed_plan_selection',False):raise IndexedError('selection-conflict')
+
+
+@contextlib.contextmanager
+def admission(lab,args,attempt,registry,smoke=False):
+    check_selection(args)
     catalog=Catalog(lab.normalize_endpoint,getattr(args,'catalog_dir',None),getattr(args,'secrets_dir',None))
     project=getattr(args,'project',None)
     catalog.outside(lab.ROOT,project,attempt.root)
@@ -261,15 +278,14 @@ def admission(lab,args,attempt,registry,smoke=False):
     elif args.op in ('preflight','doctor','env'):names=['preflight'];plan=None
     elif smoke:names=['smoke-agent'];plan=None
     else:
-        import agent_profiles
-        profile=lab.load_agent_profile(args.agent_profile) if getattr(args,'agent_profile',None) else agent_profiles.builtin()
+        profile=lab.profile_for_run(args)
         planpath, raw = getattr(args, '_loaded_plan', None) or lab.load_plan(args.plan)
-        plan=lab.validate_plan(raw,planpath.parent,profile,external_bindings=bool(frozen))
+        plan=lab.plan_for_run(args,raw,planpath.parent,profile,external_bindings=bool(frozen))
         lab.budget_overrides(args,plan)  # admission below must see the budgets the stages will run with
         names=[t['name'] for t in plan['agents']]
     if frozen and set(frozen)!=set(names):raise IndexedError('selection-conflict')
+    check_plan_selection(args,plan,frozen)
     if plan and plan.get('schema')==2 and plan['inference_bindings']!='external':
-        if frozen or not getattr(args,'_indexed_plan_selection',False):raise IndexedError('selection-conflict')
         bindings={name:catalog.freeze(identifier,args.session) for name,identifier in plan['inference_bindings'].items()}
     elif frozen:bindings=frozen
     else:

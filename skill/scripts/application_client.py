@@ -753,10 +753,11 @@ class OwnedHelper:
             if time.monotonic()>=deadline:break
             reply=self._command(['docker','container','inspect',self.name],timeout=max(.01,min(1,deadline-time.monotonic())),required=False)
             if time.monotonic()>=deadline:break
-            if ownership.absent(reply):
+            if reply.returncode:
+                # Not there yet, or no answer: ask again until the deadline. This concludes nothing about absence.
                 if self.process.poll() is not None:break
                 time.sleep(min(.05,max(0,deadline-time.monotonic())));continue
-            if reply.returncode or len(reply.stdout.encode())>1048576:raise ClientError('cleanup_unconfirmed')
+            if len(reply.stdout.encode())>1048576:raise ClientError('cleanup_unconfirmed')
             observed=json.loads(reply.stdout)
             if type(observed) is not list or len(observed)!=1:raise ClientError('cleanup_unconfirmed')
             identifier=self._verify_observation(observed[0])
@@ -813,12 +814,13 @@ class OwnedHelper:
                 if (type(self.container_id) is not str or re.fullmatch(r'[a-f0-9]{64}',self.container_id) is None
                         or self.record.get('container_id')!=self.container_id):raise ClientError('cleanup_unconfirmed')
                 inspected = self._command(['docker', 'container', 'inspect', self.container_id], timeout=15, required=False)
-                if ownership.absent(inspected):
+                if inspected.returncode:
                     # A process that exits before readiness still needs the
-                    # real registry's positive absence transition before release.
+                    # real registry's positive absence transition before release;
+                    # any other failure of the inspect stays unconfirmed there.
                     physical = self.registry.confirm_absent(self.record)
                 else:
-                    if inspected.returncode or len(inspected.stdout.encode()) > 1048576:
+                    if len(inspected.stdout.encode()) > 1048576:
                         raise ClientError('cleanup_unconfirmed')
                     identifier = self._verify_observation(json.loads(inspected.stdout)[0])
                     for grant in self.authority._grants:

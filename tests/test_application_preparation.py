@@ -31,7 +31,7 @@ class PreparationTests(unittest.TestCase):
         self.root=Path(temporary.name).resolve();self.inputs=self.root/'inputs';self.inputs.mkdir()
         self.source=copy.deepcopy(compiler_fixture.POSITIVE['source'])
         self.endpoint={'base_url':'http://model-fixture.invalid/v1','model':'explicit-model',
-            'api_key_env':'MODEL_REFERENCE','context_window':1000000,'max_tokens':4096}
+            'api_key_env':'MODEL_API_KEY','context_window':1000000,'max_tokens':4096}
         self.runtime={'id':self.source['runtime']['image_id'],'platform':'linux/arm64',
                       'capabilities':{'pi':self.source['runtime']['pi_release']}}
         self.spec=self.write('source.json',self.source)
@@ -74,7 +74,7 @@ class PreparationTests(unittest.TestCase):
 
     def test_credential_reference_changes_both_manifest_and_ir_configuration_identity(self):
         first=self.compile()
-        self.endpoint['api_key_env']='OTHER_MODEL_REFERENCE';self.write('endpoint.json',self.endpoint)
+        self.endpoint['api_key_env']='OTHER_MODEL_API_KEY';self.write('endpoint.json',self.endpoint)
         second=self.compile('second')
         self.assertNotEqual(first['manifest']['manifest_sha256'],second['manifest']['manifest_sha256'])
         self.assertNotEqual(first['plan']['stages'][0]['inference_binding']['configuration_sha256'],
@@ -98,7 +98,7 @@ class PreparationTests(unittest.TestCase):
             result=self.compile(inference_env_id='named-model',catalog_root=catalog)
         frozen=c.loads((Path(result['root'])/'inference.json').read_bytes())
         self.assertEqual(frozen['kind'],'indexed')
-        self.assertEqual(frozen['configuration']['credential'],{'source':'store','name':'SYNTHETIC_REFERENCE'})
+        self.assertEqual(frozen['configuration']['credential'],{'source':'store','name':'SYNTHETIC_REFERENCE_API_KEY'})
         self.assertNotIn('authority_id',json.dumps(frozen))
         shutil.rmtree(catalog);shutil.rmtree(self.inputs)
         self.assertEqual(preparation.load_compiled(Path(result['root'])/'plan.json'),result)
@@ -225,7 +225,7 @@ class PreparationTests(unittest.TestCase):
     def test_rehashed_frozen_reference_change_cannot_keep_original_ir_binding(self):
         result=self.compile();root=Path(result['root'])
         path=root/'inference.json';inference=c.loads(path.read_bytes())
-        inference['configuration']['api_key_env']='CHANGED_REFERENCE'
+        inference['configuration']['api_key_env']='CHANGED_API_KEY'
         path.chmod(0o600);path.write_bytes(c.canonical(inference))
         manifest_path=root/'input-manifest.json';manifest=c.loads(manifest_path.read_bytes())
         manifest['files']['inference.json']=hashlib.sha256(path.read_bytes()).hexdigest()
@@ -241,8 +241,16 @@ class PreparationTests(unittest.TestCase):
         self.assertFalse((self.root/'compiled').exists())
         self.assertFalse(list(self.root.glob('.application-compile-*')))
 
+    def test_a_key_variable_that_is_not_named_as_a_key_is_refused_with_its_rule(self):
+        self.endpoint['api_key_env']='MODEL_REFERENCE';self.write('endpoint.json',self.endpoint)
+        with self.assertRaises(pi_lab.LabError) as caught:self.compile()
+        self.assertEqual(caught.exception.reason,'invalid-endpoint')
+        self.assertIn('MODEL_REFERENCE_API_KEY',str(caught.exception))
+        self.assertFalse((self.root/'compiled').exists())
+
     def test_application_and_selected_inference_reference_collision_rejects_without_output_or_source_change(self):
-        reference=next(iter(self.source['application']['credentials'].values()))
+        credentials=self.source['application']['credentials'];reference='PERSONA_API_KEY'
+        credentials[next(iter(credentials))]=reference;self.write('source.json',self.source)
         self.endpoint['api_key_env']=reference;self.write('endpoint.json',self.endpoint)
         before=self.inventory(self.inputs)
         with self.assertRaises(preparation.PreparationError):self.compile()

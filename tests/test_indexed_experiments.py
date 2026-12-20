@@ -133,16 +133,16 @@ class IndexedFixture(IndexedSetup):
 
     def test_preparation_rejects_literal_keys_before_copying_any_source(self):
         import secret_store
-        value=config();value['credential']={'source':'store','name':'SYNTHETIC_SELECTED'}
-        secret_store.write_secret('SYNTHETIC_SELECTED','synthetic-profile-secret',self.catalog.store)
+        value=config();value['credential']={'source':'store','name':'SYNTHETIC_SELECTED_API_KEY'}
+        secret_store.write_secret('SYNTHETIC_SELECTED_API_KEY','synthetic-profile-secret',self.catalog.store)
         self.catalog.register('alpha',value,1);self.catalog.confirm('alpha','fixture')
         (self.root/'project/leak.txt').write_text('synthetic-profile-secret')
         with self.assertRaises(ValueError):experiments.prepare(self.root/'experiment.json',self.root/'indexed',lab,session='fixture',catalog=self.catalog)
         self.assertFalse((self.root/'indexed').exists())
     def test_selected_key_in_another_profiles_model_rejects_before_freezing(self):
         import secret_store
-        value=config();value['credential']={'source':'store','name':'SYNTHETIC_SECOND'}
-        secret_store.write_secret('SYNTHETIC_SECOND','synthetic-cross-profile-authority',self.catalog.store)
+        value=config();value['credential']={'source':'store','name':'SYNTHETIC_SECOND_API_KEY'}
+        secret_store.write_secret('SYNTHETIC_SECOND_API_KEY','synthetic-cross-profile-authority',self.catalog.store)
         self.catalog.register('beta',value,1);self.catalog.confirm('beta','fixture')
         first=config();first['credential']={'source':'none'};first['endpoint']['model']='synthetic-cross-profile-authority'
         self.catalog.register('alpha',first,1);self.catalog.confirm('alpha','fixture')

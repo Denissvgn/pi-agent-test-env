@@ -43,7 +43,7 @@ class ParallelApplicationTests(unittest.TestCase):
         self.fixture=fixture;self.root=fixture.root;self.store=self.root/'store'
         self.project=self.root/'project';self.project.mkdir();(self.project/'original.txt').write_text('untouched original\n')
         self.store_patch=mock.patch.object(secret_store,'default_store',return_value=self.store);self.store_patch.start();self.addCleanup(self.store_patch.stop)
-        secret_store.write_secret('DIAGNOSTIC_ALICE',APP_KEY,self.store);secret_store.write_secret('MODEL_REFERENCE',MODEL_KEY,self.store)
+        secret_store.write_secret('DIAGNOSTIC_ALICE',APP_KEY,self.store);secret_store.write_secret('MODEL_API_KEY',MODEL_KEY,self.store)
         fixture.source['runtime']['inference_owner']='experiment_variant'
         second=copy.deepcopy(fixture.source['stages'][0]);second.update(id='second',depends_on=['participant'])
         second['completion']['id']='second-report';second['completion']['report_path']='second/report.json';second['completion']['artifacts'][0]['path']='second/summary.md'
@@ -77,7 +77,7 @@ class ParallelApplicationTests(unittest.TestCase):
             self.catalog=Catalog(lab.normalize_endpoint,self.root/'catalog',self.store)
             for name in ('model-a','model-b'):
                 configuration=config();configuration['endpoint'].update(model=name,context_window=1000000,max_tokens=4096)
-                configuration['credential']={'source':'store','name':'MODEL_REFERENCE'}
+                configuration['credential']={'source':'store','name':'MODEL_API_KEY'}
                 configuration['request_limits']={'queue_wait_seconds':1,'request_timeout_seconds':30}
                 self.catalog.register(name,configuration);self.catalog.confirm(name,'fixture')
             self.definition['variants']=[{'name':'baseline','inference_env':'model-a'},{'name':'candidate','inference_env':'model-b'}]

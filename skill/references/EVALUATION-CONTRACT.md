@@ -215,8 +215,8 @@ outcome than was recorded:
 - `endpoint_unreachable` and `endpoint_auth_failed` are derived only from a
   recorded reason code (`endpoint-unreachable`, `endpoint-auth-failed`, with
   either separator). A failed preflight without such a code, and every agent
-  stage that ended on provider errors, is `endpoint_error`; `chat-failed` and
-  `endpoint-error` are read as `endpoint_error` too. Which stage failed is read
+  stage that ended on provider errors, is `endpoint_error`; `chat-failed`,
+  `endpoint-redirected` and `endpoint-error` are read as `endpoint_error` too. Which stage failed is read
   from the stage rows of `usage_summary`.
 - Provider errors of an agent stage are the `error` entries of
   `unsuccessful_messages` in the trace evidence of its last Pi process, less the
@@ -463,6 +463,9 @@ and normalized plan/configuration hashes; effective prompt/capabilities manifest
 selected integration assets/hashes; scorer code/inputs; runner revision; Pi
 package/version/artifact; image reference, immutable ID and architecture; resource
 policy and effective limits; sessions, segment traces and process/cleanup logs.
+A result carries `"redaction": "skipped_short_key"` when the key of the endpoint was too
+short to be removed from output (SECURITY.md); otherwise the field is absent.
+
 Endpoint identity is a redacted logical identifier. Model ID is exact. Record
 server revision/weights digest and response IDs when available, otherwise null.
 

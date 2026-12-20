@@ -211,8 +211,8 @@ def builder(root,batch,manifest,authority):
         endpoint={'base_url':authority.child+'/v1','host_base_url':authority.host+'/v1','model':'qualification-diagnostic','context_window':32768,'max_tokens':1024,'reasoning':False}
         for name in ('fault-a','fault-b'):
             key=authority.inference if name=='fault-a' else authority.second_inference
-            secret_store.write_secret(name.upper().replace('-','_'),key,catalog.store)
-            configuration={'api':indexed_contract.API,'adapter_contract':indexed_contract.ADAPTER,'endpoint':endpoint,'credential':{'source':'store','name':name.upper().replace('-','_')},'capacity_group':'scripted-shared','request_limits':{'queue_wait_seconds':10,'request_timeout_seconds':30}}
+            secret_store.write_secret(name.upper().replace('-','_')+'_API_KEY',key,catalog.store)
+            configuration={'api':indexed_contract.API,'adapter_contract':indexed_contract.ADAPTER,'endpoint':endpoint,'credential':{'source':'store','name':name.upper().replace('-','_')+'_API_KEY'},'capacity_group':'scripted-shared','request_limits':{'queue_wait_seconds':10,'request_timeout_seconds':30}}
             old=next((e for e in catalog.list()['entries'] if e['id']==name),None)
             catalog.register(name,configuration,old['revision'] if old else None);catalog.confirm(name,manifest['session'])
     ids=('a','b') if batch['real_model'] else ('fault-a','fault-b')
@@ -347,7 +347,7 @@ def admission_oracles(root,batch,manifest):
     config=copy.deepcopy(manifest['profiles']['a']['configuration']);config['endpoint'].pop('api_key_env')
     source=Path(manifest['private_root'])/'negative-store';source.mkdir(exist_ok=True,mode=0o700)
     negative=inference_catalog.Catalog(lab.normalize_endpoint,Path(manifest['private_root'])/('negative-'+batch['release']),source)
-    config['credential']={'source':'store','name':'SYNTHETIC_NEGATIVE'};secret_store.write_secret('SYNTHETIC_NEGATIVE','synthetic-negative-one',source)
+    config['credential']={'source':'store','name':'SYNTHETIC_NEGATIVE_API_KEY'};secret_store.write_secret('SYNTHETIC_NEGATIVE_API_KEY','synthetic-negative-one',source)
     negative.register('selected',config);negative.confirm('selected',manifest['session']);binding=negative.freeze('selected',manifest['session'])
     results=[]
     def reject(name,call,reason):
@@ -362,7 +362,7 @@ def admission_oracles(root,batch,manifest):
     unsupported=copy.deepcopy(config);unsupported['api']='unreviewed-api'
     reject('unsupported-adapter',lambda:negative.register('other',unsupported),'unsupported-api-adapter')
     reject('partial-map',lambda:indexed_contract.stage_map({'implementer':'selected'},['implementer','reviewer']),'selection-conflict')
-    secret_store.write_secret('SYNTHETIC_NEGATIVE','synthetic-negative-two',source)
+    secret_store.write_secret('SYNTHETIC_NEGATIVE_API_KEY','synthetic-negative-two',source)
     reject('rotation',lambda:negative.admit(binding,manifest['session']),'inference-authority-changed')
     negative.revoke('selected',1)
     reject('revocation',lambda:negative.admit(binding,manifest['session']),'environment-revoked')

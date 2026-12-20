@@ -7,9 +7,10 @@ import shutil
 import tempfile
 import threading
 import time
-from urllib.request import urlopen
 import uuid
 
+import key_rules
+from no_redirects import urlopen
 import ownership_registry
 import parallel_contract
 import provenance
@@ -22,6 +23,9 @@ def owner(lab,args,root,registry,pool,worker_resources,gateway_config,image_refe
     pool.consume(item.identity,item.capability,item.binding,item.resources)
     directory=Path(tempfile.mkdtemp(prefix='pi-parallel-gateway-')).resolve();name='pi-lab-gateway-'+uuid.uuid4().hex[:12]
     record=None;networks={};tokens=gateway_config['tokens'];activation_revision=0
+    # The workers hold tokens, so only this side knows that an upstream key is too short to be removed from output.
+    short=key_rules.skips_redaction([gateway_config.get('upstream_key'),*[route['upstream_key'] for route in gateway_config.get('routes',{}).values()]])
+    if short:lab.note_short_key()
     try:
         config=copy.deepcopy(args);config.cpus=helper['cpu_millis']/1000;config.memory=str(helper['memory_mib'])+'m';config.pids_limit=helper['pids_limit'];config.jobs=1
         config.profile='core';config.browser_sandbox_policy='docker-default';config.frozen_browser_security=None
@@ -140,7 +144,8 @@ def owner(lab,args,root,registry,pool,worker_resources,gateway_config,image_refe
                 observed=ownership_registry.read_private(record['gateway_state'])
                 controls.atomic(root/'gateway-receipt.json',{'schema':1,'scheduler':contract['scheduler'],
                     'contract_sha256':provenance.digest(contract),'limits':contract['gateway'],
-                    'observed':observed,'scope':'Cooperating requests; no server-wide capacity or inference-time claim'})
+                    'observed':observed,'scope':'Cooperating requests; no server-wide capacity or inference-time claim',
+                    **({'redaction':key_rules.SKIPPED} if short else {})})
             except (OSError,ValueError):pass
             if uncertain:
                 record['inference_uncertain']=True;registry.write(record)

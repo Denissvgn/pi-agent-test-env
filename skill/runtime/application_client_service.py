@@ -32,7 +32,7 @@ TRUSTED_CODE = ('runtime/application_client_service.py', 'runtime/prompt_contrac
                 'scripts/registry_diagnostics.py', 'scripts/reasons.py',
                 'runtime/native_budget_service.py', 'runtime/application_budget.py',
                 'scripts/tool_budgets.py', 'runtime/native_tool_contracts.py',
-                'runtime/release_contracts.py', 'runtime/application_execution_service.py',
+                'runtime/release_contracts.py', 'runtime/key_rules.py', 'runtime/application_execution_service.py',
                 'runtime/application_api.py', 'runtime/application_browser.py',
                 'runtime/application-browser-cdp.mjs', 'runtime/browser-options.mjs',
                 'runtime/application_runtime_contracts.py',

@@ -34,7 +34,7 @@ def inputs(kind='legacy',source=None):
             kwargs['input_assets']['profiles/'+name+'/'+asset['target']]=agent_profiles.read_asset(asset['source'])
         kwargs['prompt_policy']['profile_instructions'][name]=kwargs['input_assets']['profiles/'+name+'/instructions.md'].decode()
         endpoint=pi_lab.normalize_endpoint({'base_url':'http://model-fixture.invalid/v1',
-            'model':'frozen-'+name,'api_key_env':'MODEL_REFERENCE','context_window':1000000,'max_tokens':4096})
+            'model':'frozen-'+name,'api_key_env':'MODEL_API_KEY','context_window':1000000,'max_tokens':4096})
         if kind=='legacy':bindings[name]={'kind':'legacy','endpoint':endpoint}
         else:
             value=config();value['endpoint']={key:child for key,child in endpoint.items() if key!='api_key_env'}
@@ -101,7 +101,7 @@ class VariantTests(unittest.TestCase):
             with self.subTest(fault=fault):
                 selected=copy.deepcopy(kwargs);entry=selected['bindings']['participant']['entry'];configuration=entry['configuration']
                 if fault=='reference':
-                    configuration['credential']['name']='OTHER_REFERENCE';configuration['endpoint']['api_key_env']='OTHER_REFERENCE'
+                    configuration['credential']['name']='OTHER_API_KEY';configuration['endpoint']['api_key_env']='OTHER_API_KEY'
                 elif fault=='max_tokens':configuration['endpoint']['max_tokens']=2048
                 elif fault=='compat':configuration['endpoint'].setdefault('compat',{})['supportsDeveloperRole']=True
                 else:configuration['endpoint']['reasoning']={'enabled':True}

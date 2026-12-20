@@ -36,8 +36,8 @@ class ApplicationExperimentTests(unittest.TestCase):
         self.source['runtime']['inference_owner']='experiment_variant';self.fixture.write('source.json',self.source)
         self.project=self.root/'project';self.project.mkdir();(self.project/'README.md').write_text('source fixture\n')
         self.store=self.root/'store';secret_store.write_secret('DIAGNOSTIC_ALICE',APP_KEY,self.store)
-        secret_store.write_secret('MODEL_REFERENCE',MODEL_KEY,self.store)
-        patch=mock.patch.dict(os.environ,{'PI_LAB_SECRETS_DIR':str(self.store),'MODEL_REFERENCE':''});patch.start();self.addCleanup(patch.stop)
+        secret_store.write_secret('MODEL_API_KEY',MODEL_KEY,self.store)
+        patch=mock.patch.dict(os.environ,{'PI_LAB_SECRETS_DIR':str(self.store),'MODEL_API_KEY':''});patch.start();self.addCleanup(patch.stop)
         self.policy=copy.deepcopy(resources.DEFAULTS);self.policy['runtime'].update(cpus=1,memory='1g',pids_limit=64,jobs=1)
         self.fixture.write('resources.json',self.policy)
         self.definition={'schema':1,'document_type':app.SOURCE_TYPE,'name':'authenticated-experiment','baseline':'baseline','repetitions':1,
@@ -177,15 +177,15 @@ class ApplicationExperimentTests(unittest.TestCase):
         self.assertFalse((self.root/'unpublished').exists())
 
     def test_legacy_admission_uses_each_original_explicit_reference_and_private_exhaustive_maps(self):
-        second={**self.fixture.endpoint,'api_key_env':'SECOND_MODEL_REFERENCE','model':'declared-other-model'}
+        second={**self.fixture.endpoint,'api_key_env':'SECOND_MODEL_API_KEY','model':'declared-other-model'}
         self.fixture.write('second.json',second);self.definition['variants'][1]['endpoint']='second.json'
-        secret_store.write_secret('SECOND_MODEL_REFERENCE','disposable-second-model-key-4957',self.store)
+        secret_store.write_secret('SECOND_MODEL_API_KEY','disposable-second-model-key-4957',self.store)
         self.prepare();root=self.root/'prepared';metadata,matrix=app.verify(root,lab)
         real=lab.endpoint_secret
         with self.offline(),mock.patch.object(lab,'endpoint_secret',wraps=real) as resolve:
             result=app.admit_work(root,metadata,matrix['cells'],lab,'fixture-session')
         self.assertEqual(len(resolve.call_args_list),2)
-        self.assertEqual({call.args[0]['api_key_env'] for call in resolve.call_args_list},{'MODEL_REFERENCE','SECOND_MODEL_REFERENCE'})
+        self.assertEqual({call.args[0]['api_key_env'] for call in resolve.call_args_list},{'MODEL_API_KEY','SECOND_MODEL_API_KEY'})
         self.assertEqual(set(result),{'authorities_by_trial','keys','redaction_values'})
         self.assertEqual(set(result['authorities_by_trial']),{cell['trial_id'] for cell in matrix['cells']})
         self.assertIn(APP_KEY,result['redaction_values']);self.assertNotIn(APP_KEY,result['keys'])
@@ -340,7 +340,7 @@ class ApplicationExperimentTests(unittest.TestCase):
 
     def test_explicit_legacy_secret_store_is_frozen_and_used_instead_of_ambient_default(self):
         selected=self.root/'explicit-store';app_value='disposable-explicit-app-key-93857';model_value='disposable-explicit-model-key-81724'
-        secret_store.write_secret('DIAGNOSTIC_ALICE',app_value,selected);secret_store.write_secret('MODEL_REFERENCE',model_value,selected)
+        secret_store.write_secret('DIAGNOSTIC_ALICE',app_value,selected);secret_store.write_secret('MODEL_API_KEY',model_value,selected)
         source_before=self.inventory(self.project);store_before=self.inventory(selected)
         with self.offline(),mock.patch.object(lab,'endpoint_secret',side_effect=AssertionError('Legacy preparation must remain key-free')):
             definition=app.validate(self.write(),lab,secrets_dir=selected)

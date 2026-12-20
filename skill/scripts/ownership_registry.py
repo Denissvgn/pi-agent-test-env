@@ -87,6 +87,11 @@ def read_private(path,decode=True):
     raise RegistryError('Registry record changed during bounded observation', condition='unsafe_record')
 
 
+def with_launch_labels(argv,launch_id,registry_id):
+    """A `docker run` argument list with the two labels that name its launch record and its registry."""
+    return argv[:2]+['--label',LABEL+'='+launch_id,'--label',REGISTRY_LABEL+'='+registry_id]+argv[2:]
+
+
 def run_label(run_id=None):
     """The label that ties a container or network to its run; `none` outside a run.
 
@@ -101,7 +106,40 @@ def docker(argv):
 
 
 def absent(reply):
+    """Read the absence of a container from Docker's English text.
+
+    Only where there is no launch label to ask for, above all for the BuildKit builder, which buildx
+    creates without one; another wording stays unknown. `launch_absent` decides for a launch record.
+    """
     return reply.returncode!=0 and ('No such container' in reply.stderr or 'No such object' in reply.stderr)
+
+
+def unlabelled(command,label,value):
+    """Whether Docker answered that no container, in any state and under any name, carries this label.
+
+    False is 'a container carries it, or Docker did not answer', never 'a container exists'. This is
+    one half of an absence proof: the caller has also inspected the recorded name or id without success,
+    has checked the daemon where it records one, and knows that no launcher is still at work.
+    """
+    if type(value) is not str or not value:return False
+    reply=command(['docker','ps','--all','--quiet','--no-trunc','--filter','label='+label+'='+value])
+    # stderr is not read: Docker also prints warnings there when the query succeeds.
+    return reply.returncode==0 and type(reply.stdout) is str and not reply.stdout.strip()
+
+
+def launch_absent(command,record,reply):
+    """Whether the container of a launch record is gone, after `reply`, the inspect of its name or id.
+
+    inspect succeeded                                  -> exists, whatever the query says
+    inspect failed, query succeeded and is empty       -> absent, whatever the text of the failure
+    inspect failed, query lists a container            -> not absent (for example, it was renamed)
+    inspect failed, query failed or cannot be read     -> unknown, so not absent
+    A call that times out raises, so nothing is concluded. A record without a usable launch id is unknown.
+    """
+    if reply.returncode==0:return False
+    if record.get('kind')=='builder':return absent(reply)
+    if not controls.valid_id(record.get('launch_id')):return False
+    return unlabelled(command,LABEL,record['launch_id'])
 
 
 def network_absent(reply,name):
@@ -790,7 +828,8 @@ class Registry:
             with diagnostics.phase('writer_inspection'):
                 with diagnostics.operation('container_inspect'):
                     reply=self.command(['docker','container','inspect',record['container']])
-                if not absent(reply):
+                    gone=launch_absent(self.command,record,reply)
+                if not gone:
                     if reply.returncode:
                         raise RegistryError('Writer absence cannot be established',condition='writer_observation_failed')
                     try:data=json.loads(reply.stdout)[0]
@@ -812,7 +851,8 @@ class Registry:
                             raise RegistryError('Owned writer cleanup failed',condition='writer_cleanup_failed')
                         with diagnostics.operation('container_inspect'):
                             reply=self.command(['docker','container','inspect',record['container']])
-                        if not absent(reply):
+                            gone=launch_absent(self.command,record,reply)
+                        if not gone:
                             raise RegistryError('Owned writer absence is unconfirmed',condition='writer_absence_unconfirmed')
             with diagnostics.phase('persist_absent'):
                 record['status']='absent';self.write(record)
@@ -878,8 +918,7 @@ class Registry:
                 'created_at':controls.now(),'owner_pid':os.getpid(),'daemon':self.daemon}
         if record['binding'].get('indexed_host_generation')==2:record['schema']=2
         self.write(record) # fsync precedes the Docker CLI launch.
-        labelled=argv[:2]+['--label',LABEL+'='+record['launch_id'],'--label',REGISTRY_LABEL+'='+self.registry_id]+argv[2:]
-        return record,labelled
+        return record,with_launch_labels(argv,record['launch_id'],self.registry_id)
 
     def confirm_absent(self,record):
         target=record['container']
@@ -888,8 +927,8 @@ class Registry:
             if type(target) is not str or re.fullmatch(r'[a-f0-9]{64}',target) is None:
                 record['status']='quarantined';self.write(record);return False
         reply=self.command(['docker','container','inspect',target])
-        confirmed=(reply.returncode!=0 and re.fullmatch(r'(?:(?:Error response from daemon|Error): )?No such (?:container|object):? '+re.escape(target),reply.stderr.strip()) is not None
-                   if record.get('application_helper') is True else absent(reply))
+        try:confirmed=launch_absent(self.command,record,reply)
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):confirmed=False # no answer is no proof
         record['status']='absent' if confirmed else 'quarantined';self.write(record)
         return confirmed
 
