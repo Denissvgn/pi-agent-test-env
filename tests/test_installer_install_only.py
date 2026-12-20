@@ -135,6 +135,21 @@ class InstallOnlyTests(unittest.TestCase):
         self.assertEqual(len(done.stderr.strip().splitlines()), 1, done.stderr)
         self.assertEqual(snapshot(self.temp), before)
 
+    def test_install_only_needs_an_explicit_target_outside_the_checkout(self):
+        # Refused before anything is written: no target, the checkout root, the skill source, and a folder inside either.
+        checkout = SKILL.parent
+        before = snapshot(SKILL)
+        for arguments in ([], ['--target-dir', str(checkout)], ['--target-dir', str(SKILL)],
+                          ['--target-dir', str(SKILL / 'scripts')], ['--target-dir', str(checkout / 'tools')]):
+            with self.subTest(arguments=arguments):
+                done = run_installer('--install', 'claude', '--install-only', *arguments, '--output-dir', str(self.output))
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertNotIn('Traceback', done.stderr)
+                wanted = 'requires --target-dir' if not arguments else 'refuses a target'
+                self.assertIn(wanted, done.stderr)
+        self.assertEqual(snapshot(SKILL), before)
+        self.assertFalse((checkout / '.claude').exists())
+
     def test_install_only_needs_install(self):
         done = run_installer('--install-only')
         self.assertEqual(done.returncode, 2)

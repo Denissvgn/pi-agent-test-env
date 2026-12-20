@@ -47,11 +47,13 @@ exits nonzero for any conflict/failure. Existing real directories, files, unrela
 links, broken links and commands survive. Linked parent directories are refused.
 Claude's optional legacy command is created only after its skill succeeds.
 
-`--install-only` (with `--install`) only links: it writes no `MANIFEST.sha256`, no
-archive and nothing into the package or the output directory. The target project
-receives the link (and, for `claude`, the command file). Use it when the checkout
-must stay byte-identical, for example before a release. A missing target project
-is reported in one line and nothing is created.
+`--install-only` (with `--install`) links the skill and writes no `MANIFEST.sha256` and
+no archive, so the checkout and the output directory stay byte-identical. It needs
+`--target-dir` naming the project explicitly; a target that is the checkout root, the
+skill source, or a folder inside either is refused with exit 2 before anything is
+written. Besides the link, `claude` also writes its command file
+(`.claude/commands/pi-agent-test-env.md`) into the target project, as `--install` does.
+A missing target project is reported in one line and nothing is created.
 
 `doctor` checks the installed package against its `MANIFEST.sha256` (`package-integrity`):
 a release archive or an unchanged copy passes, a changed, missing or extra file is

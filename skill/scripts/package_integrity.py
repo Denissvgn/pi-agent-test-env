@@ -13,11 +13,12 @@ the digests of `root` and reports what differs:
 The manifest is data. A path that is absolute, empty, or has a `.` or `..` part, or a backslash, is
 refused and never opened. A manifest that is a link, unreadable, not UTF-8, or whose lines do not have
 the form above, is reported as damaged. Mode bits are not compared, so an archive unpacked with another
-umask is not a difference. Names are compared without case where the file system does not tell them
-apart, so a file renamed only in case is not reported twice.
+umask is not a difference. Where the file system ignores letter case (asked of it, see case_insensitive),
+a name is compared without case, so a file renamed only in case is not reported twice; where it does not,
+names are compared exactly, so an extra skill.md beside SKILL.md is reported.
 
-A Git checkout is not compared: its manifest is regenerated only for a release, so its files are
-expected to differ. `check` never writes anything and never creates a file or a directory.
+This project's own Git checkout (see is_checkout) is not compared: its manifest is regenerated only for a
+release, so its files are expected to differ. `check` never writes anything and never creates a file or a directory.
 """
 from __future__ import annotations
 
@@ -42,8 +43,30 @@ class Damaged(ValueError):
 
 
 def is_checkout(root: Path) -> bool:
-    """A Git checkout keeps the skill one level below the repository root, which holds `.git`."""
-    return os.path.lexists(Path(root).parent / '.git')
+    """True for this project's own checkout: a directory named skill, whose parent holds `.git` (a directory,
+    or a file in a worktree) and tools/check_package.py. A user's repository that keeps a skill copy is not one."""
+    root = Path(root)
+    parent = root.parent
+    return (root.name == 'skill' and os.path.lexists(parent / '.git')
+            and os.path.isfile(parent / 'tools' / 'check_package.py'))
+
+
+def case_insensitive(root: Path, names) -> bool:
+    """Ask the file system: does a name with its letters swapped reach the same file? Read only.
+
+    Decided by the first listed name that has letters and exists; with none, the file system is taken to be
+    case-sensitive, so that a difference of case is reported."""
+    for name in names:
+        swapped = name.swapcase()
+        if swapped == name:
+            continue
+        try:
+            here = os.lstat(root / name)
+            there = os.lstat(root / swapped)
+        except OSError:
+            continue
+        return (here.st_dev, here.st_ino) == (there.st_dev, there.st_ino)
+    return False
 
 
 def safe_relative(path: str) -> bool:
@@ -106,7 +129,7 @@ def _digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _walk_extras(root: Path, expected: set[str], problems: set[tuple[str, str]]) -> None:
+def _walk_extras(root: Path, expected: set[str], problems: set[tuple[str, str]], insensitive: bool) -> None:
     for directory, dirnames, filenames in os.walk(root, followlinks=False):
         here = Path(directory)
         kept = []
@@ -126,7 +149,7 @@ def _walk_extras(root: Path, expected: set[str], problems: set[tuple[str, str]])
                 continue
             if name in EXCLUDED_NAMES or Path(name).suffix in EXCLUDED_SUFFIXES or relative == MANIFEST:
                 continue
-            if relative.casefold() not in expected:
+            if (relative.casefold() if insensitive else relative) not in expected:
                 problems.add(('extra', relative))
 
 
@@ -152,9 +175,10 @@ def check(root: Path) -> dict:
         return {'state': 'damaged-manifest', 'files': 0, 'problems': [], 'reason': str(exc)}
 
     problems: set[tuple[str, str]] = {('refused', path) for path in refused}
+    insensitive = case_insensitive(root, entries)
     expected = set()
     for path, digest in entries.items():
-        expected.add(path.casefold())
+        expected.add(path.casefold() if insensitive else path)
         kind, found = _lstat_path(root, path)
         if kind == 'file':
             try:
@@ -168,7 +192,7 @@ def check(root: Path) -> dict:
             problems.add(('missing', path))
         else:
             problems.add(('changed', path))
-    _walk_extras(root, expected, problems)
+    _walk_extras(root, expected, problems, insensitive)
     return {'state': 'package', 'files': len(entries), 'problems': sorted(problems)}
 
 

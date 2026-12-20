@@ -365,7 +365,8 @@ python3 skill/scripts/export_skill.py --output-dir /tmp/pi-agent-packages \
 
 Replace `codex` with `claude` or `antigravity` as appropriate. Existing installations
 are preserved; the link follows this checkout, so keep it available. Add `--install-only`
-to link without writing a manifest or archives, which leaves the checkout byte-identical. For portable
+and `--target-dir` to link without writing a manifest or archives; the checkout stays byte-identical, and
+the `claude` harness also writes its command file into the target project. The target must be outside the checkout. For portable
 archives, use the [release downloads](https://github.com/Denissvgn/pi-agent-test-env/releases)
 and [installation guide](skill/references/HARNESSES.md) for staging, checksums and
 discovery scope.

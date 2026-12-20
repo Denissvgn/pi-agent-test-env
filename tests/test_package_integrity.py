@@ -146,15 +146,49 @@ class PackageIntegrityTests(unittest.TestCase):
         manifest.write_text(manifest.read_text().rstrip('\n'))
         self.assertEqual(package_integrity.check(self.package)['problems'], [])
 
-    def test_a_git_checkout_is_not_compared(self):
-        # The skill one level below a repository root that holds .git: its manifest is regenerated only for a release.
-        (self.base / '.git').mkdir()
-        package = self.base / 'skill'
+    def checkout(self, name, git='directory'):
+        """A repository holding skill/ (named as the project names it), with .git as a directory or a worktree file."""
+        repository = self.base / name
+        package = repository / 'skill'
+        (repository / 'tools').mkdir(parents=True)
+        (repository / 'tools/check_package.py').write_text('# project tool\n')
         package.mkdir()
         shutil.copytree(self.package, package, dirs_exist_ok=True)
+        if git == 'directory':
+            (repository / '.git').mkdir()
+        elif git == 'worktree':
+            (repository / '.git').write_text('gitdir: /elsewhere/.git/worktrees/skill\n')
         (package / 'scripts/tool.py').write_text('changed\n')
+        return package
+
+    def test_this_projects_checkout_is_not_compared(self):
+        for git in ('directory', 'worktree'):
+            with self.subTest(git=git):
+                package = self.checkout('checkout-' + git, git)
+                result = package_integrity.check(package)
+                self.assertEqual((result['state'], result['problems']), ('development-checkout', []))
+                shutil.rmtree(package.parent)
+
+    def test_a_users_own_repository_holding_a_skill_copy_is_compared(self):
+        # A dotfiles or project repository: .git and skill/, but no tools/check_package.py beside it.
+        package = self.checkout('dotfiles')
+        shutil.rmtree(package.parent / 'tools')
         result = package_integrity.check(package)
-        self.assertEqual((result['state'], result['problems']), ('development-checkout', []))
+        self.assertEqual(result['state'], 'package')
+        self.assertEqual(result['problems'], [('changed', 'scripts/tool.py')])
+
+    def test_a_copy_of_the_checkout_without_git_is_compared(self):
+        package = self.checkout('copy', git='none')
+        result = package_integrity.check(package)
+        self.assertEqual(result['state'], 'package')
+        self.assertEqual(result['problems'], [('changed', 'scripts/tool.py')])
+
+    def test_a_directory_with_another_name_is_compared_even_beside_git(self):
+        package = self.checkout('renamed')
+        renamed = package.parent / 'skills-copy'
+        package.rename(renamed)
+        result = package_integrity.check(renamed)
+        self.assertEqual(result['state'], 'package')
 
     def test_a_read_only_package_is_checked_and_nothing_is_written(self):
         before = _tree(self.package)
@@ -172,13 +206,22 @@ class PackageIntegrityTests(unittest.TestCase):
                     os.chmod(Path(directory) / name, 0o644 if not (Path(directory) / name).is_dir() else 0o755)
         self.assertEqual(_tree(self.package), before)
 
-    def test_case_only_renames_are_reported_once_where_names_are_case_sensitive(self):
+    def test_an_extra_name_differing_only_in_case_is_reported_only_where_names_are_case_sensitive(self):
+        # Asked of the file system: where it ignores case, SKILL.md and skill.md are one file, so the
+        # renamed copy is the same file and reports nothing; where it does not, both names are reported.
         (self.base / 'CaseProbe').write_text('x')
-        if (self.base / 'caseprobe').exists():
-            self.skipTest('the file system ignores letter case; names cannot differ by case there')
+        insensitive = (self.base / 'caseprobe').exists()
         (self.package / 'SKILL.md').rename(self.package / 'skill.md')
         result = package_integrity.check(self.package)
-        self.assertEqual(result['problems'], [('missing', 'SKILL.md')])
+        if insensitive:
+            self.assertEqual(result['problems'], [])
+        else:
+            self.assertEqual(result['problems'], [('extra', 'skill.md'), ('missing', 'SKILL.md')])
+
+    def test_the_case_decision_is_taken_from_the_file_system(self):
+        (self.base / 'CaseProbe').write_text('x')
+        expected = (self.base / 'caseprobe').exists()
+        self.assertIs(package_integrity.case_insensitive(self.package, ['SKILL.md', 'skill.json']), expected)
 
 
 class ArchiveTests(unittest.TestCase):

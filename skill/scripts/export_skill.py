@@ -221,13 +221,16 @@ def main() -> int:
     parser.add_argument('--install', choices=[*HARNESS_PATHS, 'all'], help='Link skill into local project for specified harness')
     parser.add_argument('--install-only', action='store_true',
                         help='With --install: only link the skill; write no checksum manifest and no archive')
-    parser.add_argument('--target-dir', default=str(PROJECT_ROOT), help='Project directory to install into')
+    parser.add_argument('--target-dir', default=None,
+                        help='Project directory to install into (default: the checkout root; required with --install-only)')
     parser.add_argument('--manifest-only', action='store_true',
                         help='Write skill/MANIFEST.sha256 only: no archives and no installation')
     args = parser.parse_args()
 
     if args.install_only and not args.install:
         parser.error('--install-only requires --install')
+    if args.install_only and args.target_dir is None:
+        parser.error('--install-only requires --target-dir: the project to link the skill into')
     if args.manifest_only:
         if args.install:
             parser.error('--manifest-only cannot be combined with --install')
@@ -242,9 +245,13 @@ def main() -> int:
     try:
         out_dir = Path(args.output_dir).resolve()
         require_external_destination(ROOT, out_dir)
-        target_dir = Path(args.target_dir).resolve()
+        target_dir = Path(args.target_dir or PROJECT_ROOT).resolve()
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
+    if args.install_only:
+        for forbidden in (ROOT.resolve(), PROJECT_ROOT.resolve()):
+            if target_dir == forbidden or forbidden in target_dir.parents:
+                parser.error(f'--install-only refuses a target inside the skill source or the checkout: {target_dir}')
 
     if not args.install_only:
         # Step 1: Update SHA-256 Manifest
