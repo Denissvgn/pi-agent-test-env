@@ -295,6 +295,22 @@ class ReportTests(Base):
         self.assertNotIn(HOST, markdown)
         self.assertIn('p\\u200bq.txt', markdown)  # an invisible character is written out, not dropped
 
+    def test_the_last_section_of_the_default_report_is_short_and_says_nothing_of_the_filter(self):
+        self.make()
+        code, markdown = self.render()
+        self.assertEqual(code, 0, self.err)
+        section = sections(markdown)['What this report leaves out']
+        bullets = [line for line in section.split('\n') if line.startswith('- ')]
+        self.assertLessEqual(len(bullets), 5)
+        self.assertEqual([line for line in bullets if len(line) > 215], [])
+        self.assertIn('The whole description is in `EVALUATION-CONTRACT.md`.', section)
+        for word in ('filtered', 'pattern', 'Not recognised', 'password', 'curl', 'second pass', 'netrc'):
+            self.assertNotIn(word, section, word)
+        code, with_text = self.render('--agent-text')
+        long_section = sections(with_text)['What this report leaves out']
+        for text in ('filtered by patterns', 'Not recognised in that text', 'second pass', 'The whole description is in'):
+            self.assertIn(text, long_section)
+
     def test_the_notes_count_what_was_removed_also_when_nothing_was(self):
         self.make()
         code, markdown = self.render()

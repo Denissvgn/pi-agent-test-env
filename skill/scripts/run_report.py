@@ -32,39 +32,24 @@ TICKS = re.compile(r'`+')
 SENTENCE_TEXT = "Reviewer findings are the reviewer agent's text; they are not parsed into approval."
 FILTER_SENTENCE = ("The text of the agents below is filtered by patterns, never understood: read it before you post it.")
 
+# The default report says only what it needs to say about itself; the whole description is in EVALUATION-CONTRACT.md.
 NOTES = (
-    'Read: result.json of the run (sealed), changes.json, plan.json for each agent\'s access (only when it matches '
-    'plan_sha256 of the sealed result), and the final text of each agent only with `--agent-text`. No trace, log or '
-    'endpoint file is read.',
-    'Not shown at all: the check commands, environment values, the project path and the run directory path. The model '
-    'server is shown by its model id only; an image is shown without its registry host.',
-    'File names, check names, stage names and the model id are shown whole and readable. Only a known token shape, a '
-    '`NAME=value` with a credential name, a web address, a directory of this run, the endpoint\'s host names and private '
-    'addresses are removed from them (two names that differ only in a removed value look alike). Every other value of the '
-    'record goes through the full filter. The contract lists each field.',
-    'With `--agent-text` the text of the agents is filtered by patterns, never understood. A credential name is a name '
-    'with a word such as password, secret, key, token, auth, cookie or session in it; its value goes after `=` or `:` '
-    '(a weak name such as key or token keeps a number and, after a colon, a short plain word). Also removed: web '
-    'addresses, private-key blocks, user information in front of an `@`, Authorization and cookie lines, Basic and '
-    'Bearer values, known token shapes, `curl -u`, `sshpass -p`, `docker login -p` and `mysql -pVALUE`, the endpoint\'s '
-    'host names with any subdomain, private addresses, the directories of this run, and absolute paths.',
-    'Not recognised in that text: a credential under a name without such a word (a PIN, a code, a hash); a value after '
-    'a space only (`password hunter2`, `passwd x`, `x is y`, a netrc line, `set NAME x`, a prompt), in prose away from '
-    'its name (`uses x as the password`), below a heading or a code fence, or one per line in a list under a name; a passphrase of several unquoted words (only the '
-    'first goes) and a value that starts with `;` `&` `,` `}` `)` `]` `|` or `<`; a name and its value as two arguments '
-    '(`define("K", "v")`, `setdefault`), in XML or HTML, or in a table whose header names the credential; an echoed or '
-    'encoded value (`echo $KEY`, percent signs, `\\u003d`), a key split over lines or written with look-alike characters, '
-    'a name of more than 128 characters; the options of other commands and combined short options (`curl -su`); a Basic or Bearer value of fewer than 8 '
-    'characters; token shapes that are not listed; an address written as a number, in hexadecimal or in 100.64.0.0/10, '
-    'a name that resolves to a private address, e-mail addresses, Windows paths and `-I/path` after a letter.',
-    'A second pass over the filtered text changes nothing in the forms the tests combine; a contrived mixture can lose '
-    'more on a second pass.',
-    'The sealed record does not mark a reviewer, so the report does not identify one by name; the access of each stage '
-    'is shown. A value the record does not hold is shown as `unknown`. Older runs have no change summary, so their '
-    'counts and omitted-path counts are unknown; they are not counted as zero.',
-    'Cut: a table value after 300 characters (with the number of characters left out and a digest of the whole), a quoted '
-    'line after 2000 characters, the agent text after 200 lines and after 16 MiB. Each cut says how much was left out. '
-    'The filter runs before every cut.',
+    'Read: result.json, changes.json and plan.json (for each stage\'s access). The text of the agents is not read; traces and '
+    'logs never are.',
+    'Not shown at all: check commands, environment values, the project and run directory paths, the endpoint address (the '
+    'model id is shown).',
+    'File, check and stage names and the model id are shown whole; only key shapes, `NAME=value` credentials, web addresses, '
+    'this run\'s directories, the endpoint\'s hosts and private addresses go from them.',
+    'A value the record does not hold is shown as `unknown`, never as zero. A table value over 300 characters is cut, with '
+    'the number of characters left out.',
+)
+POINTER = 'The whole description is in `EVALUATION-CONTRACT.md`.'
+# Added with --agent-text: how the text of the agents is filtered, and what the filter does not find.
+AGENT_TEXT_NOTES = (
+    "With `--agent-text` the text of the agents is filtered by patterns, never understood. A credential name is a name with a word such as password, secret, key, token, auth, cookie or session in it; its value goes after `=` or `:` (a weak name such as key or token keeps a number and, after a colon, a short plain word). Also removed: web addresses, private-key blocks, user information in front of an `@`, Authorization and cookie lines, Basic and Bearer values, known token shapes, `curl -u`, `sshpass -p`, `docker login -p` and `mysql -pVALUE`, the endpoint's host names with any subdomain, private addresses, the directories of this run, and absolute paths.",
+    'Not recognised in that text: a credential under a name without such a word (a PIN, a code, a hash); a value after a space only (`password hunter2`, `passwd x`, `x is y`, a netrc line, `set NAME x`, a prompt), in prose away from its name (`uses x as the password`), below a heading or a code fence, or one per line in a list under a name; a passphrase of several unquoted words (only the first goes) and a value that starts with `;` `&` `,` `}` `)` `]` `|` or `<`; a name and its value as two arguments (`define("K", "v")`, `setdefault`), in XML or HTML, or in a table whose header names the credential; an echoed or encoded value (`echo $KEY`, percent signs, `\\u003d`), a key split over lines or written with look-alike characters, a name of more than 128 characters; the options of other commands and combined short options (`curl -su`); a Basic or Bearer value of fewer than 8 characters; token shapes that are not listed; an address written as a number, in hexadecimal or in 100.64.0.0/10, a name that resolves to a private address, e-mail addresses, Windows paths and `-I/path` after a letter.',
+    'A second pass over the filtered text changes nothing in the forms the tests combine; a contrived mixture can lose more on a second pass.',
+    'A quoted line is cut after 2000 characters, the text after 200 lines and after 16 MiB; each cut says how much was left out. The filter runs before every cut.',
 )
 
 
@@ -313,7 +298,7 @@ class Report:
         detail = ' (' + ', '.join(f'{number} {kind}' for kind, number in sorted(removed.items())) + ')' if count else ''
         out += ['## What this report leaves out', '',
                 f'- Removed from what this report shows: {count} passage{"" if count == 1 else "s"}{detail}.']
-        out += [f'- {note}' for note in NOTES] + ['']
+        out += [f'- {note}' for note in NOTES + (AGENT_TEXT_NOTES if self.with_agent_text else ())] + ['', POINTER, '']
         return '\n'.join(out) + '\n'
 
     def outcome(self) -> list[str]:

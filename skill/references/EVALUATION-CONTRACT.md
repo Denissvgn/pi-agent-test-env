@@ -447,7 +447,7 @@ so names cannot make links, images, tables or mentions.
 **What the agents wrote is left out.** The default report has one line instead: the text is left out, `--agent-text` adds
 it, and where each `final.txt` is (relative to the run directory). With `--agent-text` the report adds the final text of
 each stage, filtered by patterns, with a first line that asks to read it before posting; the same line goes to stderr
-whenever the text is written. The filter works by patterns and never understands text: it finds the usual forms and not
+whenever the text is written. A quoted line is cut after 2000 characters, the text after 200 lines and after 16 MiB, each cut saying how much was left out. The default report's last section is short on purpose (five bullets and a pointer to this document); with `--agent-text` it also describes the filter and what it does not find. The filter works by patterns and never understands text: it finds the usual forms and not
 all of them. The default report does not depend on it for what an agent wrote, because it does not read that text.
 
 **What is in the default report, and why it is safe.** The record holds text that someone chose in only a few fields:
