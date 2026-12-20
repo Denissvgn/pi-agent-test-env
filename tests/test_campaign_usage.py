@@ -34,7 +34,15 @@ def build(root,latest=False):
             write(run/'stages'/stage/'descriptor.json',{'kind':kind,'container':'c-'+name[-4:]+stage})
             for seg,body in segments.items():write(run/'stages'/stage/'segments'/(seg+'.json'),body)
     if latest:os.symlink(runs/RUN2,runs/'latest')
+    # Three gateway receipts, one inside a run, one in an experiment root, one in a gate directory.
+    write(runs/RUN1/'gateway-receipt.json',receipt('L1',5,4))
+    write(root/'batches/b1/experiment/gateway-receipt.json',receipt('L2',2,2))
+    write(root/'batches/b1/routing/gateway-receipt.json',receipt('L3',1,1))
     return root
+
+
+def receipt(launch,forwarded,completed):
+    return {'schema':1,'observed':{'launch_id':launch,'forwarded_requests':forwarded,'completed_requests':completed,'uncertain':False}}
 
 
 class CounterTests(unittest.TestCase):
@@ -45,6 +53,7 @@ class CounterTests(unittest.TestCase):
         with_link=usage.collect(build(self.tmp/'linked',latest=True))
         without=usage.collect(build(self.tmp/'plain'))
         self.assertEqual(with_link['latest_aliases_skipped'],1)
+        self.assertEqual(without['gateway'],{'receipts':3,'forwarded_requests':8,'completed_requests':7,'duplicates':[]})
         self.assertEqual(without['latest_aliases_skipped'],0)
         for report in (with_link,without):report.pop('latest_aliases_skipped')
         self.assertEqual(with_link,without)
@@ -59,15 +68,72 @@ class CounterTests(unittest.TestCase):
         self.assertEqual(document['tool_calls'],EXPECTED_TOOLS)
         self.assertEqual(document['provider_retries'],1)
         self.assertEqual(document['repeated_calls'],{'longest_run':3,'limit':5,'segments_analysed':4})
-        self.assertFalse(document['gateway']['recorded']);self.assertIsNone(document['gateway']['forwarded_requests'])
+        self.assertEqual(document['gateway'],{'receipts':3,'forwarded_requests':8,'completed_requests':7,'duplicates':[]})
         self.assertEqual(document['segments_by_kind'],{'agent':3,'lookup':1})
+        self.assertEqual(document['segments_without_evidence'],{'count':0,'by_kind':{},'paths':[]})
 
     def test_help_says_what_each_number_means(self):
         result=subprocess.run([sys.executable,str(ROOT/'tools/qualification/usage.py'),'--help'],capture_output=True,text=True,
                               env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},timeout=120)
         self.assertEqual(result.returncode,0)
-        for phrase in ('ok: Pi reported no error','error: Pi reported an error','provider_retries','longest_run','limit','gateway','null'):
+        for phrase in ('ok: Pi reported no error','error: Pi reported an error','provider_retries','longest_run','limit',
+                       'receipts','forwarded_requests','completed_requests','duplicates','segments_without_evidence'):
             self.assertIn(phrase,result.stdout)
+
+    def test_gateway_receipts_are_counted_once_by_launch_and_file(self):
+        root=build(self.tmp/'receipts')
+        (root/'batches/b2/copy').mkdir(parents=True)
+        shutil.copy(root/'batches/b1/experiment/gateway-receipt.json',root/'batches/b2/copy/gateway-receipt.json')
+        report=usage.collect(root)
+        self.assertEqual(report['gateway']['receipts'],3);self.assertEqual(report['gateway']['forwarded_requests'],8)
+        self.assertEqual([d['path'] for d in report['gateway']['duplicates']],[str(root/'batches/b2/copy/gateway-receipt.json')])
+        self.assertEqual(report['errors'],[])
+        self.assertEqual(usage.main(['--root',str(root)]),0)
+
+    def test_gateway_receipt_with_a_different_count_for_one_launch_is_named(self):
+        root=build(self.tmp/'conflict')
+        write(root/'batches/b2/gateway-receipt.json',receipt('L2',9,9))
+        report=usage.collect(root)
+        self.assertTrue(any('different counts' in e['reason'] for e in report['errors']))
+        self.assertEqual(usage.main(['--root',str(root)]),1)
+
+    def test_malformed_or_incomplete_gateway_receipt_is_named(self):
+        root=build(self.tmp/'badreceipt')
+        (root/'batches/b2').mkdir(parents=True);(root/'batches/b2/gateway-receipt.json').write_text('{not json')
+        write(root/'batches/b3/gateway-receipt.json',{'observed':{'launch_id':'L9','completed_requests':1}})
+        report=usage.collect(root)
+        reasons=[e['reason'] for e in report['errors']]
+        self.assertTrue(any('unreadable record' in r for r in reasons))
+        self.assertTrue(any('observed.forwarded_requests is missing' in r for r in reasons))
+        self.assertEqual(report['gateway']['receipts'],3)
+        self.assertEqual(usage.main(['--root',str(root)]),1)
+
+    def test_linked_gateway_receipt_is_refused_and_named(self):
+        root=build(self.tmp/'linkreceipt')
+        (root/'batches/b2').mkdir(parents=True);os.symlink(root/'batches/b1/experiment/gateway-receipt.json',root/'batches/b2/gateway-receipt.json')
+        report=usage.collect(root)
+        self.assertTrue(any(e['reason']=='link refused' and e['path'].endswith('gateway-receipt.json') for e in report['errors']))
+        self.assertEqual(report['gateway']['receipts'],3)
+
+    def test_segment_without_evidence_is_reported_by_kind_and_is_not_an_error(self):
+        root=build(self.tmp/'noevidence')
+        path=root/'batches/b1/experiment/runs'/RUN1/'stages/s1/segments'/(SEG2+'.json')
+        body=json.loads(path.read_text());del body['evidence'];write(path,body)
+        report=usage.collect(root)
+        self.assertEqual(report['errors'],[])
+        self.assertEqual(report['segments_without_evidence'],{'count':1,'by_kind':{'agent':1},'paths':[str(path)]})
+        self.assertEqual(report['repeated_calls']['segments_analysed'],3)
+        self.assertEqual(report['segments_by_kind'],{'agent':3,'lookup':1})
+        self.assertEqual(usage.main(['--root',str(root)]),0)
+
+    def test_malformed_evidence_stays_an_error(self):
+        root=build(self.tmp/'badevidence')
+        path=root/'batches/b1/experiment/runs'/RUN1/'stages/s1/segments'/(SEG2+'.json')
+        body=json.loads(path.read_text());body['evidence']='not an object';write(path,body)
+        report=usage.collect(root)
+        self.assertTrue(any('not an object' in e['reason'] for e in report['errors']))
+        self.assertEqual(report['segments_without_evidence']['count'],0)
+        self.assertEqual(usage.main(['--root',str(root)]),1)
 
     def test_read_only_root_is_read_and_left_unchanged(self):
         root=build(self.tmp/'ro',latest=True)
