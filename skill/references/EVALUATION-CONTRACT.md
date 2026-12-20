@@ -399,7 +399,7 @@ is an ordinary entry.
 ## Showing and applying a change
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" report [--run RUN] [--output FILE]
+python3 "$SKILL_DIR/scripts/pi_lab.py" report [--run RUN] [--output FILE] [--no-agent-text]
 ```
 
 `report` prints a Markdown account of a sealed run: the outcome and exit code (with assistance), a table of the stages with
@@ -407,15 +407,36 @@ their access in the sealed plan, model, turns, tokens, wall time, exit code and 
 changed paths from `changes.json`, the text of every agent stage, the limits, and the Pi release, image, model and
 platform. It reads `result.json`, `changes.json` and the text each agent stage wrote, and `plan.json` only for each
 stage's access, when its digest matches the sealed result. The sealed record marks no reviewer stage, so the report
-names none. It refuses a run that is not sealed or whose record is damaged, and writes nothing then. An older run without
-a change summary shows its files with unknown counts. `--output` writes a new file and never replaces one. Every value is
-a Markdown code span, so names and agent text cannot make links, images, tables or mentions. The agent text is filtered by patterns: a value after a strong credential name (password, secret, cookie, API key and
-similar) goes after = or :, a value after a weak name (key, token) goes when it is not a plain number and, after a colon,
-when it looks like a secret, and a value after a strong name followed by a table bar or an arrow goes; known token shapes,
-curl user values, Authorization and cookie lines, the endpoint's host names,
-private addresses and absolute paths go. Words that are not recognised are listed in the report itself. Read the report
-before posting it. The report never shows the check commands or the project path, and lists its own
-limits in a section at its end.
+names none. It refuses a run that is not sealed or whose record is damaged (also an agent or check whose name or log is
+no text), and writes nothing then. An older run without a change summary shows its files with unknown counts.
+`--output` writes a new file and never replaces one. `--no-agent-text` leaves out everything the agents wrote in their
+final text (the section says so in one line); stage, check and file names stay and are filtered like all other text.
+Every value is a Markdown code span, so names and agent text cannot make links, images, tables or mentions.
+
+The agent text is filtered by patterns, never understood: read it before you post it. In this order: line breaks, odd
+spaces, ANSI sequences, invisible characters, full-width ASCII and curly quotes are made plain; web addresses go; a
+private-key block goes; user information in front of an `@` goes (before host names and addresses are replaced, also
+without a scheme); Authorization and cookie lines, a Basic or Bearer value of 8 or more characters, known token shapes
+and the password options of `curl`, `sshpass`, `docker login` and a few other commands go; then every position where a
+credential name can stand is looked at, whatever stands before it. A name counts when one of its parts (split at
+underscore, dash, dot, space and case changes) is a credential word. After a strong name (password, passwd, pwd,
+passphrase, secret, credential, cookie, API key, access key, private key, secretkey and similar) every value goes, also a
+number; after a weak name (key, token, auth, pat, jwt, bearer, session) a value goes after `=` unless it is a number, and
+after `:` when the name is compound, quoted or upper case, or the value looks like a secret. A bare PASS is a status and
+goes only when its value is no number, status word or test name. A quoted value goes to its closing quote, an unquoted
+one to the next space, a `<`, or one of `;` `&` `,` `}` `)` `]` `|` followed by a space, a quote, a bracket, a dot or
+another `name=` (so `password=ab;cd` goes whole and `password=x;user=bob` keeps `user=bob`). Then the endpoint's host
+names (with any number of subdomains), private and link-local addresses in any spelling, the home and run directories
+and every other absolute path go. A second pass over the filtered text changes nothing.
+
+Not recognised, so possibly still shown: a credential under a name without a credential word; a weak name with a colon
+and a value under 8 characters or without a digit, or a value of digits only; a plain word after the word password; a
+passphrase of several words without quotes (only the first word goes); a table whose header names a credential and
+whose values stand in the rows below; a call such as `setPassword("x")`; the password option of a command that is not
+listed; a value that starts with `;` `&` `,` `}` `)` `]` `|` or `<`; an encoded, split or look-alike spelling of a key;
+a name longer than 128 characters; a token shape that is not listed; a name that resolves to a private address; an address
+written as one number; the range 100.64.0.0/10; other web addresses than http and https; e-mail addresses; Windows
+paths. The report prints this list at its end. It never shows the check commands or the project path.
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" diff [--run RUN] [--project DIR] [--stat | --patch FILE]

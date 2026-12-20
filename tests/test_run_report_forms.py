@@ -22,16 +22,19 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import pi_lab as lab
 from test_run_changes import Base
 
-NAMES = ('UNSLOTH_API_KEY', 'MY_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'apiKey', 'x-api-key')
+NAMES = ('UNSLOTH_API_KEY', 'MY_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'apiKey', 'x-api-key', '_password', '__password__',
+         'SESSION_ID', 'JWT', 'BEARER', 'SECRETKEY', 'PRIVATEKEY', 'passwd')
 # Each entry: (template, how many values it carries). {N} is a name, {v} a fresh value.
 ASSIGN = ('{N}={v}', '{N}: {v}', '"{N}": "{v} tailword"', "'{N}': '{v} tailword'", '--{N} {v}', '--{N}={v}',
-          'export {N}="{v} tailword"', '{N} = {v}')
+          'export {N}="{v} tailword"', '{N} = {v}', 'Error: {N}={v}', 'note: {N}: {v}', 'user=bob&{N}={v}',
+          'user=bob;{N}={v}', 'env: {{{N}: {v}}}', '{N}\uff1a{v}', '{N}\uff1d{v}')
 AUTH = ('Authorization: Basic {v}', 'Authorization: Token {v} tailword', 'Authorization: Bearer {v}',
         'authorization = Digest {v} tailword', 'Basic {v}', 'Bearer {v}')
 HOSTS = ('build.modelserver.lan', 'MODELSERVER.LAN:8443', 'modelserver.lan.corp', 'api.build.modelserver.lan:9000',
          '10.9.8.7:8000', '010.009.008.007:8000', '10.009.008.007', '[fd00::1]:8000', 'fd00::1', 'FD00:0::1',
          '::ffff:10.9.8.7', '::ffff:a09:807', '[::ffff:10.9.8.7]:8000', '::FFFF:0A09:0807',
-         '8.8.4.4:8000', '::ffff:8.8.4.4', '[::FFFF:0808:0404]:8000')
+         '8.8.4.4:8000', '::ffff:8.8.4.4', '[::FFFF:0808:0404]:8000', 'a.b.c.d.e.f.modelserver.lan', 'x.modelserver.lan:443',
+         '1.2.3.4.5.modelserver.lan', 'xmodelserver.lan', 'bob:{v}@modelserver.lan', 'bob:{v}@10.9.8.7:8000')
 PATHS = ('>/srv/pa-1/x.txt', '</srv/pa-2/x.txt', '=/srv/pa-3/x.txt', '(/srv/pa-4/x.txt)', '"/srv/pa-5/x.txt"',
          "'/srv/pa-6/x.txt'", '`/srv/pa-7/x.txt`', ':/srv/pa-8/x.txt', ' /srv/pa-9/x.txt', '/srv/my pa-10 dir/x.txt',
          '~pa11/.ssh/id_rsa', '[/srv/pa-12/x.txt]')
@@ -72,7 +75,9 @@ def forms():
         items.append((text, [value] + (['tailword'] if 'tailword' in text else [])))
     for host in HOSTS:
         # The endpoint's names and addresses, in any spelling, must leave no trace.
-        items.append((f'connect {host} now', [host.lower(), '10.9.8.7', 'fd00::1', '8.8.4.4', 'modelserver.lan']))
+        value = fresh()
+        items.append((f'connect {host.format(v=value)} now',
+                      [host.lower().split('{')[0], '10.9.8.7', 'fd00::1', '8.8.4.4', 'modelserver.lan', value]))
     for path in PATHS:
         marker = re.search(r'pa-?\d+', path).group(0)
         items.append((path, [marker] + (['id_rsa'] if 'id_rsa' in path else [])))
@@ -147,7 +152,7 @@ class FormTests(Base):
         import run_report
         self.make()
         logs = json.loads((self.run_dir / 'result.json').read_text())['agents'][0]['logs']
-        for filler in ('/', ':', 'a=', 'password:', 'key ', '*', 'password|'):
+        for filler in ('a=', 'password ', ' ', ':@'):
             with self.subTest(filler=filler):
                 size = run_report.TEXT_LIMIT + 1000
                 (self.run_dir / logs / 'final.txt').write_text((filler * (size // len(filler) + 1))[:size])

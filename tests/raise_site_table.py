@@ -361,6 +361,7 @@ SITES = {
     ('run_report.py', 'write_output', "f'The report file cannot be created: {run_changes.cause(exc)}'"): (('output-invalid',), ('configuration',)),
     ('run_report.py', 'write_output', "f'The report file would be inside the run directory: {lab.printable(st"): (('output-invalid',), ('configuration',)),
     ('run_report.py', 'load', "f'The {key} of the run in result.json are not a list of stage records:"): (('change-record-invalid',), ('configuration',)),
+    ('run_report.py', 'load', "f'The {field} of a stage in the {key} of the run is not text: {lab.pri"): (('change-record-invalid',), ('configuration',)),
     ('run_changes.py', 'checked_parts', "f'changes.json names a path in a reserved or excluded directory: {lab."): (('unsafe-change-path',), ('configuration',)),
     ('run_changes.py', 'checked_parts', "f'changes.json names a path that is not a plain path inside the projec"): (('unsafe-change-path',), ('configuration',)),
     ('run_changes.py', 'confirm', "'Not confirmed, nothing was written'"): (('confirmation-required',), ('configuration',)),
