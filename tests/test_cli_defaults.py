@@ -612,7 +612,7 @@ class Commands(Isolated):
         self.assertEqual(table['network'], ['preflight', 'smoke', 'run'])
         self.assertEqual(table['host_gateway'], ['ensure-image', 'preflight', 'smoke', 'run', 'browser-check'])
         self.assertEqual(table['results_dir'], ['preflight', 'smoke', 'run', 'status', 'extend-budget', 'steer', 'patch-session',
-                                                'browser-check', 'leftovers', 'cleanup', 'diff', 'apply', 'runs list',
+                                                'browser-check', 'leftovers', 'cleanup', 'diff', 'apply', 'report', 'runs list',
                                                 'runs show', 'runs prune'])
         self.assertEqual(table['platform'], table['resources'])
         for key, commands in table.items():
@@ -630,7 +630,7 @@ class Commands(Isolated):
         self.user(results_dir='shared-results')
         wanted = str(self.user_path.parent / 'shared-results')
         for argv in (('run',), ('smoke',), ('preflight',), ('browser-check', '--image', 'x'), ('status',), ('extend-budget',),
-                     ('steer', '--message', 'm'), ('patch-session', '--file', 'f'), ('diff',), ('apply', '--project', 'p'),
+                     ('steer', '--message', 'm'), ('patch-session', '--file', 'f'), ('diff',), ('apply', '--project', 'p'), ('report',),
                      ('runs', 'list'), ('runs', 'show', 'r'), ('runs', 'prune'), ('cleanup', '--run', 'r'), ('leftovers',)):
             with self.subTest(argv=argv):
                 self.assertEqual(self.parsed(*argv).results_dir, wanted)

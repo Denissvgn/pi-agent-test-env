@@ -174,7 +174,7 @@ saved environment keeps its meaning (it is no defaults file); the campaign tools
 `resolve_endpoint_path` only to read it, and the indexed campaign saves its own environment, without a mapping, in a private
 configuration directory, so no launch of a campaign takes a maintainer's saved mapping.
 The results directory means the same to every command that takes it: `run` writes there, and `status`, `diff`,
-`apply`, `cleanup` and `runs prune` read, apply and delete there. `runs prune --yes` prints the directory and the
+`apply`, `report`, `cleanup` and `runs prune` read, apply and delete there. `runs prune --yes` prints the directory and the
 layer it came from on the terminal before it removes anything; with `--format json` stderr stays free of notes, as for
 every command, and the document that it prints carries both: `results_dir` and `results_dir_source`.
 
@@ -195,7 +195,7 @@ campaign launches. The processes that run only `docker`, or call the library in-
 | `profile` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run` |
 | `resources` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run`, `browser-check` |
 | `host_gateway` | `ensure-image`, `preflight`, `smoke`, `run`, `browser-check` |
-| `results_dir` | `preflight`, `smoke`, `run`, `status`, `extend-budget`, `steer`, `patch-session`, `browser-check`, `leftovers`, `cleanup`, `diff`, `apply`, `runs list`, `runs show`, `runs prune` |
+| `results_dir` | `preflight`, `smoke`, `run`, `status`, `extend-budget`, `steer`, `patch-session`, `browser-check`, `leftovers`, `cleanup`, `diff`, `apply`, `report`, `runs list`, `runs show`, `runs prune` |
 | `network` | `preflight`, `smoke`, `run` |
 | `exclude` | `smoke`, `run` |
 | `session` | `doctor`, `preflight`, `smoke`, `run` |
