@@ -203,6 +203,8 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(dict(rule.removed), {'credential': 1, 'address': 1, 'path': 1})
         self.assertEqual(rule.text('api_key=<credential removed>REST and credential removed>'), f'api_key={R} and credential removed>')
         self.assertEqual(rule.text(f'api_key={R}'), f'api_key={R}')
+        text = '::/srv/xsecret;"tok1zz9\\value@PASS'  # a mark is a delimiter like < in the next pass
+        self.assertEqual(rule.text(rule.text(text)), rule.text(text))
 
     def test_the_invisible_list_covers_every_format_and_control_character(self):
         if unicodedata.unidata_version > '16.0.0':
