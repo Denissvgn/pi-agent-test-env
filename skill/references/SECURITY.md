@@ -151,13 +151,25 @@ is bounded and shown:
 
 A command that takes no project key (`status`, `runs`, `diff`, `apply`, ...) does not open it. A compiled
 plan fixes its image, platform, profile, resources, network and `host_gateway`: a default from any layer never
-changes them, and `args._explicit_options`, which the check of a compiled plan uses, lists what was typed
+changes them (the saved host mapping, which is not a layer, still applies to a compiled plan that takes the saved environment, as it always did), and `args._explicit_options`, which the check of a compiled plan uses, lists what was typed
 only. Experiments and every other caller that builds its own arguments read no layer, and neither do the `env`
 and `experiment-*` commands, which keep reading `PI_LAB_SESSION` as before; a session id from a file is used
 by `doctor`, `preflight`, `smoke` and `run`.
 
-A flag such as `--host-gateway` cannot be switched off on a command line. To run one command without a
-default of `host_gateway: true`, set `PI_LAB_HOST_GATEWAY=0` on it: the environment is above the files.
+**The host mapping.** `host_gateway` has a source of its own that is not a defaults layer: the mapping that `env save
+--host-gateway` stores with the saved environment. It counts only where it counts without defaults (`run`, `smoke` and
+`preflight` that take their endpoint from the saved environment, not with `--endpoint`; also a compiled plan that takes
+it, and an experiment of the saved environment, which reads no layer), and it is applied in one place
+(`lab_env.use_saved_host_gateway`) that the record, the terminal line, the dry run and every launch follow. The order is:
+built-in value, saved environment, user file, config file, `PI_LAB_HOST_GATEWAY`, `--host-gateway` (a project file may not
+set it). So `host_gateway: false` in a file, or `PI_LAB_HOST_GATEWAY=0`, switches the saved mapping off for a command, because
+the mapping widens what a container reaches and must be possible to withdraw; `true` in a file switches it on without saving
+it. A flag cannot be switched off on a command line, so there `PI_LAB_HOST_GATEWAY=0` is the way. When the saved endpoint
+names `host.docker.internal` and a default has switched the mapping off, a failed preflight says so. The record names the
+effective value and its source: `saved-environment` when the saved mapping is what applied. Under `PI_LAB_NO_DEFAULTS=1` the
+saved environment keeps its meaning (it is no defaults file); the campaign tools pass their endpoint as a file, call
+`resolve_endpoint_path` only to read it, and the indexed campaign saves its own environment, without a mapping, in a private
+configuration directory, so no launch of a campaign takes a maintainer's saved mapping.
 The results directory means the same to every command that takes it: `run` writes there, and `status`, `diff`,
 `apply`, `cleanup` and `runs prune` read, apply and delete there. `runs prune --yes` prints the directory and the
 layer it came from on the terminal before it removes anything; with `--format json` stderr stays free of notes, as for

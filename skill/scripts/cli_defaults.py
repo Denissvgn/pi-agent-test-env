@@ -48,7 +48,10 @@ TEXT_LIMIT = 4096
 
 BUILT_IN, USER, PROJECT, CONFIG, ENVIRONMENT, COMMAND = (
     'built-in', 'user-file', 'project-file', 'config-file', 'environment', 'command-line')
-LAYER_TEXT = {BUILT_IN: 'the built-in default', USER: 'the user file', PROJECT: 'the project file',
+# The host mapping that `env save --host-gateway` stored with the saved environment: not a defaults layer, a source of its own
+# for host_gateway, above the built-in value and below the user file (see lab_env.use_saved_host_gateway).
+SAVED = 'saved-environment'
+LAYER_TEXT = {SAVED: 'the saved environment', BUILT_IN: 'the built-in default', USER: 'the user file', PROJECT: 'the project file',
               CONFIG: 'the config file', ENVIRONMENT: 'the environment', COMMAND: 'the command line'}
 
 # key -> (option, environment variable); the destination of an option is the key itself.
@@ -642,6 +645,8 @@ def apply(lab, args, make_parser, tokens):
             changed.append(key)
         elif key == 'image' and key not in typed and builtin.get(key) != getattr(args, key):
             args.image = builtin[key]
+    if 'host_gateway' in keys and 'host_gateway' not in ignore and outcome.sources.get('host_gateway') in (USER, CONFIG, ENVIRONMENT):
+        args._host_gateway_decided = True  # a layer above the saved mapping spoke, true or false (a typed flag is true anyway)
     if outcome.policy is not None and 'resources' in changed:
         args._defaults_policy = outcome.policy[0]  # the policy that was checked is the one that is used
     record = {'schema': SCHEMA, 'command': args.op, 'no_defaults': outcome.no_defaults,
@@ -661,6 +666,29 @@ def apply(lab, args, make_parser, tokens):
         where = outcome.origins.get(source, {}).get('results_dir') or ''
         lab.note(f'Results directory: {lab.printable(str(args.results_dir))} (from {LAYER_TEXT[source]}'
                  f'{": " + lab.printable(where) if where else ""})')
+
+
+def saved_mapping_applied(args, origin):
+    """The saved host mapping took effect for this command: the record and the terminal say so, as the launches show it."""
+    row = ((getattr(args, '_cli_defaults', None) or {}).get('keys') or {}).get('host_gateway')
+    if row is not None:
+        row.update(value=True, source=SAVED, origin=str(origin))
+        _lab().note(f'Defaults in effect: host_gateway ({LAYER_TEXT[SAVED]}: saved with `env save --host-gateway`)')
+
+
+def mapping_hint(args, endpoint):
+    """Why a saved endpoint may be unreachable: its mapping was saved but a default switched it off."""
+    try:
+        saved = lab_env.load_saved()
+    except lab_env.EnvError:
+        return ''
+    if not (getattr(args, '_host_gateway_decided', False) and not args.host_gateway and saved and lab_env.saved_host_gateway(saved[1])
+            and 'host.docker.internal' in ' '.join(str(endpoint.get(key, '')) for key in ('base_url', 'host_base_url'))):
+        return ''
+    row = ((getattr(args, '_cli_defaults', None) or {}).get('keys') or {}).get('host_gateway') or {}
+    return (' The saved environment was saved with --host-gateway and names host.docker.internal, but host_gateway is false '
+            f'({row.get("source", "a default")}): on Linux a container cannot resolve that name without the mapping. '
+            'Remove that default, or set PI_LAB_HOST_GATEWAY=1 for this command.')
 
 
 def failure_document(args, failure):
@@ -699,8 +727,10 @@ def reused_name(lab, args, contract):
 # `defaults show` ---------------------------------------------------------------------------------------------
 
 NOTES = {
-    'host_gateway': 'A flag cannot be switched off on a command line. To switch a default of true off for one command, '
-                    'set PI_LAB_HOST_GATEWAY=0 on it; the environment is above every file.',
+    'host_gateway': 'An environment saved with `env save --host-gateway` switches it on for run, smoke and preflight when they take '
+                    'their endpoint from it (not with --endpoint): the saved environment is above the built-in value and below the '
+                    'user file. A value in a file, or PI_LAB_HOST_GATEWAY=0, switches it off, also against the saved mapping; a '
+                    'flag cannot be switched off on a command line.',
     'exclude': 'Exclude patterns of every layer are added to each other, the built-in exclusions stay, and the project file '
                'may hide files from the copy: the pattern list says which layer each one came from.',
     'session': 'A session id read from a file is used by doctor, preflight, smoke and run only; `env` and the experiment '
@@ -752,11 +782,17 @@ def show(lab, args, report):
     outcome = resolve(lab, list(OPTIONS), builtin, {}, args=args)
     commands = table(lab.parser())
     rows = describe(outcome, OPTIONS)
+    try:
+        saved = lab_env.load_saved()
+    except lab_env.EnvError:
+        saved = None
+    if saved and lab_env.saved_host_gateway(saved[1]) and rows['host_gateway']['source'] == BUILT_IN:
+        rows['host_gateway'].update(value=True, source=SAVED, origin=str(lab_env.endpoint_path()))
     for key, row in rows.items():
         row['option'], row['variable'], row['commands'] = OPTIONS[key][0], OPTIONS[key][1], commands[key]
         if key in NOTES:
             row['note'] = NOTES[key]
-    report.update(keys=rows, files=outcome.files, notes=outcome.notes, no_defaults=outcome.no_defaults, order=[BUILT_IN, USER, PROJECT, CONFIG, ENVIRONMENT, COMMAND],
+    report.update(keys=rows, files=outcome.files, notes=outcome.notes, no_defaults=outcome.no_defaults, order=[BUILT_IN, SAVED, USER, PROJECT, CONFIG, ENVIRONMENT, COMMAND],
                   user_file=_safe_user_path(), project_file=str(Path(os.getcwd()) / PROJECT_FILE))
     if lab.json_output():
         return

@@ -28,6 +28,7 @@ import fake_docker
 from diagnostics import LabError
 import lab_env
 import pi_lab
+import release_contracts
 import resources
 from test_cli_defaults import ENDPOINT, LOW, PLAN, Isolated
 
@@ -475,7 +476,8 @@ class ReusedImage(Isolated):
         self.assertEqual(receipt['alias'], 'pi-agent-tests:core-0.87.1')
 
     def test_the_newest_release_and_a_named_image_keep_the_name_that_was_asked_for(self):
-        for release, argv, wanted in (('1.5.2', ('--reuse', 'old:tag'), pi_lab.DEFAULT_IMAGE),
+        newest = release_contracts.RELEASES[-1]  # not a literal: an adoption of a newer release changes it
+        for release, argv, wanted in ((newest, ('--reuse', 'old:tag'), pi_lab.DEFAULT_IMAGE),
                                       ('0.87.1', ('--reuse', 'old:tag', '--image', 'mine'), 'mine')):
             with self.subTest(release=release, argv=argv):
                 args = self.parsed('ensure-image', '--policy', 'reuse', *argv, '--uid', '1000')

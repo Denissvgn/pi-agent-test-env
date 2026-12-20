@@ -150,6 +150,13 @@ def use_saved_host_gateway(args) -> None:
     except EnvError:
         return  # the gate of the command reports it
     if saved and saved_host_gateway(saved[1]) and not str(getattr(args, 'network', '')).startswith('container:'):
+        # A default that a layer or the command line set above the saved mapping decides, also when it is false: the
+        # mapping widens what a container reaches, so it must be possible to switch it off (see cli_defaults).
+        if getattr(args, '_host_gateway_decided', False):
+            return
+        if not getattr(args, 'host_gateway', False):
+            import cli_defaults
+            cli_defaults.saved_mapping_applied(args, endpoint_path())
         args.host_gateway = True
 
 

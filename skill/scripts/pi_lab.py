@@ -2044,7 +2044,7 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
     args._attempt_identity={k:attempt.record[k] for k in ('run_id','attempt_id')}
     import resources;resources.describe_holder(run_id=attempt.record['run_id'])
     attempt.record['probe_receipt_contract']=1
-    if getattr(args,'_cli_defaults',None):attempt.record['cli_defaults']=copy.deepcopy(args._cli_defaults)
+    if getattr(args,'_cli_defaults',None):attempt.record['cli_defaults']=args._cli_defaults  # the same dict: a saved host mapping that is applied later updates it
     attempt.persist()
     try:
         attempt.record['infrastructure']['phase']='admission'
@@ -2312,7 +2312,8 @@ def _execute_suite(args,attempt,smoke=False):
         attempt.process(api)
         if api['exit_code'] or api.get('cleanup_confirmed') is not True:
             refuse_redirect(runroot, 'preflight')
-            raise LabError('Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.', 'preflight-failed')
+            raise LabError('Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.'
+                           + cli_defaults.mapping_hint(args, endpoint), 'preflight-failed')
         if args.profile == 'browser':
             browser_result = run_stage(args, image['id'], runroot, workspace, 'browser',
                                       ['browser'] + (['--webgl'] if args.software_webgl else []), network='none', redaction_secrets=redaction_secrets)
@@ -2570,7 +2571,7 @@ def preflight_only(args):
         elif 'http 401' in low or 'http 403' in low:
             report.update(reason='endpoint-auth-failed', remedy=remedy('endpoint-auth-failed', name=c['api_key_env']))
         elif 'cannot reach api' in low:
-            report.update(reason='endpoint-unreachable', remedy=remedy('endpoint-unreachable'))
+            report.update(reason='endpoint-unreachable', remedy=remedy('endpoint-unreachable') + cli_defaults.mapping_hint(args, c))
         elif 'model id not present' in low:
             report.update(reason='model-not-found', remedy=remedy('model-not-found'))
     save(runroot / 'summary.json', report)
