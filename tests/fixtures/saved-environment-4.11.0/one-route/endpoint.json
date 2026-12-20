@@ -1,0 +1,14 @@
+{
+  "base_url": "http://192.0.2.10:8000/v1",
+  "api_key_env": "PI_API_KEY",
+  "model": "org/model",
+  "context_window": 32768,
+  "max_tokens": 4096,
+  "input": [
+    "text"
+  ],
+  "compat": {
+    "maxTokensField": "max_tokens"
+  },
+  "host_base_url": "http://192.0.2.10:8000/v1"
+}

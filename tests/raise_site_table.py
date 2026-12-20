@@ -154,7 +154,7 @@ SITES = {
     ('input_rules.py', 'read_prompt', "'Prompt file must be a string path'"): (('invalid-plan',), ('configuration',)),
     ('input_rules.py', 'refuse', "f'The prompt file of agent {agent} {rule}'"): (('invalid-plan',), ('configuration',)),
     ('input_rules.py', 'refuse_expanded_secrets', "f'${{{name}}} is not expanded: its value is the key of this endpoint o"): (('invalid-endpoint',), ('configuration',)),
-    ('input_rules.py', 'replace', 'f"${{{name}}} is not expanded: {EXPANSION_RULE}. The value is sent to '): (('invalid-endpoint',), ('configuration',)),
+    ('input_rules.py', 'replace', "f'${{{name}}} is not expanded: {EXPANSION_RULE}. The value is sent to "): (('invalid-endpoint',), ('configuration',)),
     ('input_rules.py', 'replace', "f'${{{name}}} is not expanded: the name says that the variable holds a"): (('invalid-endpoint',), ('configuration',)),
     ('input_rules.py', 'replace', "f'Export {name} or replace the template value before running'"): (('invalid-endpoint',), ('configuration',)),
     ('input_rules.py', 'require_key_name', 'key_name_refusal(name)'): (('invalid-endpoint',), ('configuration',)),

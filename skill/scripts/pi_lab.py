@@ -1907,7 +1907,9 @@ def resolve_endpoint_path(args) -> Path:
     if getattr(args, 'endpoint', None):
         return checked_path(Path(args.endpoint))
     try:
-        return lab_env.require_ready(getattr(args, 'session', None), getattr(args, 'secrets_dir', None))
+        saved = lab_env.require_ready(getattr(args, 'session', None), getattr(args, 'secrets_dir', None))
+        lab_env.use_saved_host_gateway(args)
+        return saved
     except lab_env.EnvError as exc:
         steps = {'needs-session': 'Run `env new-session`, keep the id for this conversation, pass --session ID.',
                  'no-environment': 'Run the environment setup flow: `env discover`, user picks a model, `env save`.',
@@ -3187,13 +3189,16 @@ def cmd_secrets(args) -> int:
             removed = secret_store.delete_secret(args.name, store)
             print(json.dumps({'cleared': args.name, 'removed': removed}, indent=2))
             return 0
-        names = list(args.names)
+        names, refused = list(args.names), {}
         if not names:
             path = Path(args.endpoint) if args.endpoint else lab_env.endpoint_path()
-            names = [load_endpoint(checked_path(path))['api_key_env']] if path.exists() else ['PI_API_KEY']
-        report = [secret_store.status(n, store) for n in names]
+            # An environment that an earlier version saved may name a key that is refused now: say what to change.
+            names = [load_endpoint(checked_path(path), recorded=not args.endpoint)['api_key_env']] if path.exists() else ['PI_API_KEY']
+            refused = {n: {'refused': input_rules.key_name_refusal(n)} for n in names if not input_rules.key_name_allowed(n)}
+        report = [{**secret_store.status(n, store), **refused.get(n, {})} for n in names]
         print(json.dumps(report, indent=2))
-        return 0 if all(r['active_source'] != 'missing' and r.get('store_ok') is not False for r in report) else EXIT_NEEDS_SECRET
+        return 0 if all(r['active_source'] != 'missing' and r.get('store_ok') is not False and 'refused' not in r
+                        for r in report) else EXIT_NEEDS_SECRET
     except secret_store.SecretError as exc:
         raise LabError(str(exc), 'missing-secret', remedy('missing-secret', name=getattr(args, 'name', 'KEY_NAME'))) from None
     return 0
@@ -3685,7 +3690,7 @@ def main(argv=None):
             return indexed_broker.doctor(args,sys.modules[__name__])
         return cmd_doctor(args)
     if args.op == 'env':
-        return lab_env.run(args, lambda path: read_input(load_endpoint, 'invalid-endpoint', checked_path(path)))
+        return lab_env.run(args, lambda path: read_input(load_endpoint, 'invalid-endpoint', checked_path(path)), note)
     if args.op in ('run','smoke'):
         if args.op=='run':
             try:

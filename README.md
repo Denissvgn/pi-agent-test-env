@@ -148,8 +148,10 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" env discover --base-url "$HOST_BASE_URL"
 ```
 
 `localhost` inside Docker is the child container. The host route is used for
-discovery/health checks; the container route is used by Pi. Local Linux Docker
-may need `--host-gateway` on the preflight, smoke and run commands below. A sibling
+discovery/health checks; the container route is used by Pi. `env save` refuses a
+loopback address as the container route. On Linux, Docker knows
+`host.docker.internal` only with `--host-gateway`: add it to `env save` below, and
+every command that uses the saved settings applies it. A sibling
 model container needs a shared network and a reachable host route. See
 [endpoint routing](skill/references/PROJECTS.md).
 
@@ -171,6 +173,8 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" env save --session "$SESSION" \
   --model "$PI_MODEL" --context-window 32768 --max-tokens 4096
 ```
 
+You can leave out `--host-base-url` for `host.docker.internal`, and both limits when
+the server reports the context of the model; the command prints what it chose and why.
 For a keyless server, add `--no-auth` to `env save`. Saving verifies the model
 listing and a small chat request, then confirms the settings for this session.
 `ready` (0) means the environment can be reused; `broken` (12) needs repair before

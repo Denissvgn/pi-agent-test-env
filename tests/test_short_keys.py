@@ -186,7 +186,7 @@ class StoreTests(CommandLine):
         self.assertEqual(self.command('secrets', 'set', 'FIXTURE_API_KEY', '--stdin', input='12345678').returncode, 0)
 
     def save(self, *extra, **environment):
-        return self.command('env', 'save', '--base-url', 'http://127.0.0.1:9/v1', '--model', MODEL, '--api-key-env', 'FIXTURE_API_KEY',
+        return self.command('env', 'save', '--base-url', 'http://model-server:9/v1', '--model', MODEL, '--api-key-env', 'FIXTURE_API_KEY',
                             '--context-window', '8192', '--max-tokens', '1024', '--no-verify', *extra, **environment)
 
     def test_saving_an_environment_with_a_short_key_needs_the_option(self):
