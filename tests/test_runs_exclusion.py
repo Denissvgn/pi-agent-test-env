@@ -289,6 +289,12 @@ class ApplyExcludesPruneTests(changes.Base):
         self.addCleanup(patcher.stop)
         self.store = Store(self.top)
 
+    def make(self, *args, **options):
+        run = super().make(*args, **options)
+        for kind, label in (('boundary', 'boundary'), ('agent', 'agent-1-dev'), ('check', 'check-1-oracle')):
+            record_lease(run, self.store.lease, label=label, kind=kind)  # what the real stages leave
+        return run
+
     def prune(self, *options):
         done = prune_process(self.store, '--keep', '0', '--yes', *options)
         return done.returncode, json.loads(done.stdout) if done.stdout.strip() else None, done.stderr

@@ -1012,11 +1012,11 @@ def write_record(store, run, status, application_helper=False, lease=None):
     registry.write(record)
 
 
-def record_lease(run, lease):
-    """The lease that a stage of `run` was admitted under, as stages/*/descriptor.json records it."""
+def record_lease(run, lease, label='setup-9-extra', kind='check'):
+    """One more stage of `run`, admitted under `lease`, as stages/*/descriptor.json records it."""
     folder = run / 'stages' / str(uuid.uuid4())
     folder.mkdir(parents=True)
-    (folder / 'descriptor.json').write_text(json.dumps({'admission_lock_file': str(lease)}))
+    (folder / 'descriptor.json').write_text(json.dumps({'admission_lock_file': str(lease), 'label': label, 'kind': kind}))
 
 
 @contextlib.contextmanager

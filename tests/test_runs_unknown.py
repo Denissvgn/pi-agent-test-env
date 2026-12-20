@@ -1,9 +1,9 @@
 """What `runs prune` does with a run of which something cannot be read: it never goes.
 
 A table over every file and directory that the command reads in a run, each made unreadable, truncated, of
-another type, a link and missing. Only a file or directory that is missing for a reason that the code can name
-(no apply.json: nothing was applied; no stages/: no stage was started) lets the run go. HOME, XDG and every
-path are temporary; no Docker, model or network.
+another type, a link and missing. Only a part that is missing for a reason that the code can name lets the run
+go: no apply.json (nothing was applied), and no stages/ where nothing else in the run says that a stage ran.
+HOME, XDG and every path are temporary; no Docker, model or network.
 """
 import json
 import os
@@ -11,11 +11,13 @@ from pathlib import Path
 import shutil
 import sys
 import unittest
+from unittest import mock
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from runs_fixture import tree
 from test_runs_command import AS_ROOT, Case, hold, record_lease, write_record
+import run_store
 
 OTHER_LEASE = 'other-lease'
 
@@ -51,25 +53,53 @@ def missing(path):
 DAMAGES = {'unreadable': unreadable, 'truncated': truncated, 'other type': other_type, 'link': as_link,
            'missing': missing}
 FILE, DIRECTORY = 'file', 'directory'
-# The parts that may be missing, each for a reason that the code names: nothing was applied (no apply.json),
-# no stage was started (no stages/), or a crash came between the creation of stages/ and of its first stage.
-MAY_BE_MISSING = ('apply.json', 'stages', 'stage directory')
+# The part of a run with stages that may be missing: without apply.json nothing was applied.
+MAY_BE_MISSING = ('apply.json',)
 
 
 class TableTests(Case):
     """Item 1: unknown protects, without exception."""
 
     def prepared(self):
-        """An old run that recorded a lease (a stage with a descriptor), and a newer latest run."""
-        old, new = self.sealed(2, start=20)
-        self.store.latest(new)
+        """An old run whose stages were admitted under another lease, and a newer latest run."""
         lease = self.top / OTHER_LEASE
-        record_lease(old, lease)
+        own, self.store.lease = self.store.lease, lease
+        old = self.store.make(age_days=20)
+        self.store.lease = own
+        new = self.store.make(age_days=19)
+        self.store.latest(new)
         (old / 'apply.json').write_text(json.dumps({'status': 'APPLIED'}))
         return old, new, lease
 
+    def stage(self, run, label):
+        """The directory of the stage with this label."""
+        (found,) = [path.parent for path in (run / 'stages').glob('*/descriptor.json')
+                    if json.loads(path.read_text())['label'] == label]
+        return found
+
+    def kept(self, run, *options):
+        """Prune everything: `run` must stay with every byte. Returns its reasons."""
+        before = tree(run)
+        code, document, _, err = self.store.prune('--keep', '0', '--yes', *options)
+        self.assertEqual((code, document['removed']), (0, []), err)
+        self.assertEqual(tree(run), before)
+        return next(row['protected'] for row in document['kept'] if row['id'] == run.name)
+
+    def goes(self, run):
+        code, document, _, err = self.store.prune('--keep', '0', '--yes')
+        self.assertEqual((code, [row['id'] for row in document['removed']]), (0, [run.name]), (document['kept'], err))
+        self.assertFalse(run.exists())
+
+    def edit(self, run, change):
+        path = run / 'result.json'
+        stamp = path.stat().st_mtime
+        value = json.loads(path.read_text())
+        change(value)
+        path.write_text(json.dumps(value))
+        os.utime(path, (stamp, stamp))
+
     def parts(self, old):
-        stage = next((old / 'stages').iterdir())
+        stage = self.stage(old, 'check-1-oracle')
         return {'identity.json': (old / 'identity.json', FILE), 'result.json': (old / 'result.json', FILE),
                 'apply.json': (old / 'apply.json', FILE), 'stages': (old / 'stages', DIRECTORY),
                 'stage directory': (stage, DIRECTORY), 'descriptor.json': (stage / 'descriptor.json', FILE)}
@@ -147,16 +177,16 @@ class TableTests(Case):
             with self.subTest(variant):
                 self.setUp()
                 old, new, lease = self.prepared()
-                stage = next((old / 'stages').iterdir())
-                value = {'admission_lock_file': str(lease)}
+                stage = self.stage(old, 'check-1-oracle')
+                value = json.loads((stage / 'descriptor.json').read_text())
                 if variant == 'no field':
-                    value = {}
+                    del value['admission_lock_file']
                 elif variant == 'null':
-                    value = {'admission_lock_file': None}
+                    value['admission_lock_file'] = None
                 elif variant == 'relative':
-                    value = {'admission_lock_file': 'lease'}
+                    value['admission_lock_file'] = 'lease'
                 elif variant == 'not text':
-                    value = {'admission_lock_file': 7}
+                    value['admission_lock_file'] = 7
                 elif variant == 'not an object':
                     value = ['x']
                 (stage / 'descriptor.json').write_text(json.dumps(value))
@@ -214,8 +244,6 @@ class TableTests(Case):
     @unittest.skipIf(AS_ROOT, 'root reads everything')
     def test_untouched_before_the_first_rename(self):
         """A tree that was readable at the look and not at the removal fails without a single mode changed."""
-        import run_store
-        from unittest import mock
         old, new = self.sealed(2, start=20)
         self.store.latest(new)
         (old / 'workspace' / 'late').mkdir()
@@ -232,6 +260,184 @@ class TableTests(Case):
         self.assertEqual(os.lstat(old / 'workspace' / 'late').st_mode & 0o777, 0)
         self.assertTrue((old / 'result.json').exists())
         self.assertEqual([path.name for path in self.store.results.iterdir() if path.name.startswith('.pruning')], [])
+
+
+    # Stages that the rest of the run names ----------------------------------------------------------
+
+    def test_stages_that_the_result_names_and_stages_does_not_hold_protect_the_run(self):
+        """The run of the review again: its lease is held and its registry holds a quarantined record, but nothing
+        in stages/ says so any more. The sealed result still names the stages."""
+        def gone(old):
+            shutil.rmtree(old / 'stages')
+
+        def emptied(old):
+            gone(old)
+            (old / 'stages').mkdir()
+
+        def one_gone(old):
+            shutil.rmtree(self.stage(old, 'agent-1-dev'))
+
+        def another_instead(old):
+            path = self.stage(old, 'check-1-oracle') / 'descriptor.json'
+            path.write_text(json.dumps({**json.loads(path.read_text()), 'label': 'check-1-other'}))
+        for damage in (gone, emptied, one_gone, another_instead):
+            with self.subTest(damage.__name__):
+                self.setUp()
+                old, new, lease = self.prepared()
+                write_record(self.store, old, 'quarantined', lease=lease)
+                damage(old)
+                with hold(lease):
+                    self.assertIn('stages-damaged', self.kept(old))
+
+    def test_each_place_that_names_a_stage_is_asked(self):
+        def nothing(old):
+            self.edit(old, lambda value: (value.update(agents=[], checks=[]), value['invocation'].update(attempted_stages=0)))
+            for label in ('boundary', 'preflight', 'agent-1-dev', 'check-1-oracle'):
+                shutil.rmtree(old / label)
+        cases = {'agents': lambda old: self.edit(old, lambda value: value.update(agents=[{'logs': 'agent-1-dev', 'process': {'cleanup_confirmed': True}}])),
+                 'checks': lambda old: self.edit(old, lambda value: value.update(checks=[{'logs': 'check-1-oracle', 'process': {'cleanup_confirmed': True}}])),
+                 'attempted': lambda old: self.edit(old, lambda value: value['invocation'].update(attempted_stages=1)),
+                 'last process': lambda old: self.edit(old, lambda value: value.update(last_process={'cleanup_confirmed': True})),
+                 'log directory': lambda old: ((old / 'boundary').mkdir(), (old / 'boundary' / 'process.json').write_text('{}'))}
+        for name, names_a_stage in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                old, new, lease = self.prepared()
+                shutil.rmtree(old / 'stages')
+                nothing(old)
+                names_a_stage(old)
+                self.assertEqual(self.kept(old), ['stages-damaged'])
+        # nothing names a stage any more: then no stages/ says that none was started
+        self.setUp()
+        old, new, lease = self.prepared()
+        shutil.rmtree(old / 'stages')
+        nothing(old)
+        self.goes(old)
+
+    def test_a_result_that_does_not_say_which_stages_ran_protects(self):
+        for name, change in {'no agents': lambda value: value.pop('agents'), 'checks is text': lambda value: value.update(checks='x'),
+                             'no logs': lambda value: value['checks'][0].pop('logs'), 'no invocation': lambda value: value.pop('invocation'),
+                             'no process': lambda value: value['agents'][0].pop('process')}.items():
+            with self.subTest(name):
+                self.setUp()
+                old, new, lease = self.prepared()
+                self.edit(old, change)
+                self.assertIn('record-damaged', self.kept(old))
+
+    def test_a_run_that_ended_before_its_first_stage_goes_without_stages_or_with_an_empty_one(self):
+        for empty in (False, True):
+            with self.subTest(empty=empty):
+                self.setUp()
+                old = self.store.make(age_days=20, blocked=True)
+                new = self.store.make(age_days=1)
+                self.store.latest(new)
+                self.assertFalse((old / 'stages').exists())
+                if empty:
+                    (old / 'stages').mkdir()
+                self.goes(old)
+
+    def test_ordinary_differences_are_no_contradiction(self):
+        # a check that was never started, a project with a process.json of its own, a stage without a log
+        old, new, lease = self.prepared()
+        shutil.rmtree(self.stage(old, 'check-1-oracle'))
+        shutil.rmtree(old / 'check-1-oracle')
+        self.edit(old, lambda value: value['checks'][0]['process'].update(not_started='check-target-missing'))
+        (old / 'workspace' / 'process.json').write_text('{}')
+        shutil.rmtree(old / 'preflight')
+        self.goes(old)
+
+    # A container that may still be there -----------------------------------------------------------
+
+    UNCONFIRMED = {
+        'agent': lambda value: value['agents'][0]['process'].update(cleanup_confirmed=False),
+        'check': lambda value: value['checks'][0]['process'].update(cleanup_confirmed=False),
+        'check that does not say': lambda value: value['checks'][0]['process'].pop('cleanup_confirmed'),
+        'last process': lambda value: value.update(last_process={'exit_code': 130}),
+        'ending': lambda value: value['termination'].update(reason='cleanup_error'),
+        'cause of the ending': lambda value: value['termination'].update(reason='cancelled', trigger='cleanup_error'),
+        'relay network': lambda value: value.update(network={'mode': 'endpoint-only', 'cleanup': {'confirmed': False}})}
+
+    def test_an_unconfirmed_cleanup_protects_while_no_registry_can_tell_the_rest(self):
+        for name, change in self.UNCONFIRMED.items():
+            with self.subTest(name):
+                self.setUp()
+                old, new, lease = self.prepared()
+                self.edit(old, change)
+                registry = Path(str(lease) + '.registry')
+                shutil.rmtree(registry, ignore_errors=True)
+                self.assertEqual(self.kept(old), ['cleanup-unconfirmed'])
+                code, out, err = self.store.cli('runs', 'prune', '--keep', '0', '--lock-file', str(self.store.lease))
+                self.assertIn('docker ps', out)
+                # a registry that is there and holds no record of the run says that the container is gone
+                registry.mkdir(mode=0o700)
+                self.goes(old)
+
+    def test_a_confirmed_cleanup_goes_without_a_registry(self):
+        old, new, lease = self.prepared()
+        shutil.rmtree(str(lease) + '.registry', ignore_errors=True)
+        self.edit(old, lambda value: value.update(network={'mode': 'bridge'}))
+        self.goes(old)
+
+    def test_the_receipt_of_an_image_probe_speaks_for_a_run_that_has_no_stages(self):
+        """No stage names the lease of such a run, so the registry of the command's lease says nothing about it."""
+        receipts = {'confirmed': ({'process': {'cleanup_confirmed': True}}, True),
+                    'unconfirmed': ({'process': {'cleanup_confirmed': False}}, False),
+                    'killed before it ended': ({'process': None}, False), 'not an object': ([], False)}
+        for name, (receipt, may_go) in receipts.items():
+            with self.subTest(name):
+                self.setUp()
+                old = self.store.make(age_days=20, blocked=True)
+                new = self.store.make(age_days=1)
+                self.store.latest(new)
+                (old / 'image-probes').mkdir()
+                (old / 'image-probes' / 'pi-lab-probe-0.json').write_text(json.dumps(receipt))
+                if may_go:
+                    self.goes(old)
+                else:
+                    self.assertEqual(self.kept(old), ['cleanup-unconfirmed'])
+
+    # Looks that fail --------------------------------------------------------------------------------
+
+    def failing_look(self, function, ends_with):
+        """Patch os.stat or os.lstat so that it cannot tell about this path."""
+        real = getattr(os, function)
+
+        def look(path, *args, **kw):
+            if str(path).endswith(ends_with):
+                raise PermissionError(13, 'denied')
+            return real(path, *args, **kw)
+        return mock.patch.object(run_store.os, function, side_effect=look)
+
+    def test_a_directory_whose_identity_cannot_be_looked_at_is_a_protected_run_and_not_another_entry(self):
+        old, new, lease = self.prepared()
+        renamed = self.store.results / 'kept-by-hand'
+        old.rename(renamed)
+        with self.failing_look('stat', 'identity.json'):
+            reasons = self.kept(renamed)
+        self.assertIn('identity-mismatch', reasons)
+        (renamed / 'identity.json').unlink()
+        with self.failing_look('stat', 'identity.json'):
+            self.assertIn('record-damaged', self.kept(renamed))
+
+    def test_an_experiment_that_cannot_be_looked_at_protects_its_runs(self):
+        old, new, lease = self.prepared()
+        with self.failing_look('lstat', 'experiment.json'):
+            self.assertEqual(self.kept(old), ['experiment'])
+        self.goes(old)
+
+    def test_a_mount_inside_a_run_protects_it_in_the_listing(self):
+        old, new, lease = self.prepared()
+        real = run_store.walk
+
+        def mounted(fd, strict=False):
+            total = real(fd, strict)
+            if os.fstat(fd).st_ino == inode:
+                total['mounts'] = 1
+            return total
+        inode = os.stat(old).st_ino
+        with mock.patch.object(run_store, 'walk', side_effect=mounted):
+            self.assertEqual(self.kept(old), ['other-device'])
+        self.goes(old)
 
 
 class EmptyNamedDirectoryTests(Case):

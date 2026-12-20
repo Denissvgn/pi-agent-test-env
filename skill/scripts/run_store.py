@@ -43,8 +43,11 @@ REASONS = {
                         'while it is read: give the owner access (chmod -R u+rwX on the run directory) or remove '
                         'the run yourself'),
     'stages-damaged': ('its stages/ directory, a stage directory or a stage descriptor cannot be read completely, '
-                       'has more than 256 stages, or has no absolute lease path, so the lease that guards the run '
-                       'is not known'),
+                       'has more than 256 stages, has no absolute lease path, or does not hold every stage that the '
+                       'rest of the run names, so the lease that guards the run is not known'),
+    'cleanup-unconfirmed': ('its records say that a container was not confirmed gone, and the registry that could tell '
+                            'what became of it is missing or not known: see whether a container of this run still '
+                            'exists (`docker ps -a`), remove it, then remove the run yourself'),
     'record-damaged': 'a record of it (identity.json, result.json) is missing, damaged or not of a known form',
     'identity-mismatch': 'its name, its identity.json and its result disagree: it was moved, renamed or copied',
     'latest': 'the latest link names it',
@@ -340,7 +343,8 @@ class Context:
             pass  # broken link: the name above is all there is
 
     def registry(self, lease):
-        """('ok', texts of the records that keep a run) or ('unknown', why) for the registry of a lease file."""
+        """('ok', texts of the records that keep a run), ('missing', []) or ('unknown', why) for the registry of a
+        lease file."""
         key = os.path.realpath(lease)
         if key not in self._registries:
             self._registries[key] = _read_registry(key)
@@ -366,7 +370,7 @@ def _read_registry(lease):
     try:
         os.lstat(root)
     except FileNotFoundError:
-        return 'ok', []
+        return 'missing', []
     except OSError as exc:
         return 'unknown', error_name(exc)
     try:
@@ -464,64 +468,141 @@ def _outcome_of(fd):
 
 
 MAX_STAGES = 256
+# The log directories of stages. A project may hold a process.json of its own, so workspace/ is not asked.
+STAGE_LOGS = re.compile(r'boundary|browser|preflight(-[0-9]+)?|(setup|agent|check)-[0-9]+-.*', re.DOTALL)
 
 
-def stage_leases(fd):
-    """(lease paths that the stages of the run recorded, whether every stage was read completely).
+def read_stages(fd):
+    """(descriptors of the stages of the run, whether every stage was read completely).
 
-    A run without stages/ never started a stage, so nothing is recorded. Anything else that cannot be
-    read completely is not known: stages/ that is no directory or cannot be opened or listed, more than
-    MAX_STAGES entries, an entry that is no directory, a stage directory that cannot be opened, a
-    descriptor.json that is missing, unreadable or no object, or one whose admission_lock_file is not an
-    absolute path (the runner writes one into every descriptor)."""
+    Without stages/ there is no descriptor; whether that is right, `_stages_agree` asks the rest of the run.
+    Anything else that cannot be read completely is not known: stages/ that is no directory or cannot be
+    opened or listed, more than MAX_STAGES entries, an entry that is no directory, a stage directory that
+    cannot be opened, a descriptor.json that is missing, unreadable or no object, or one whose
+    admission_lock_file is not an absolute path (the runner writes one into every descriptor)."""
     try:
         info = os.stat('stages', dir_fd=fd, follow_symlinks=False)
     except FileNotFoundError:
-        return set(), True
+        return [], True
     except OSError:
-        return set(), False
+        return [], False
     if not stat.S_ISDIR(info.st_mode):
-        return set(), False
-    leases = set()
+        return [], False
+    found = []
     try:
         stages = _open_child(fd, 'stages', info)
     except StoreError:
-        return set(), False
+        return [], False
     try:
         try:
             entries = _entries(stages)
         except OSError:
-            return set(), False
+            return [], False
         if len(entries) > MAX_STAGES:
-            return set(), False
+            return [], False
         for name, entry in entries:
             if not stat.S_ISDIR(entry.st_mode):
-                return set(), False
+                return [], False
             try:
                 stage = _open_child(stages, name, entry)
             except StoreError:
-                return set(), False
+                return [], False
             try:
                 value, _ = _read(stage, 'descriptor.json')
             except (OSError, StoreError):
-                return set(), False
+                return [], False
             finally:
                 os.close(stage)
             lease = value.get('admission_lock_file') if isinstance(value, dict) else None
             if not isinstance(lease, str) or not os.path.isabs(lease):
-                return set(), False
-            leases.add(os.path.realpath(lease))
+                return [], False
+            found.append(value)
     finally:
         os.close(stages)
-    return leases, True
+    return found, True
 
 
-def _check_host(run, fd, path, context):
-    """Reasons that come from the leases and the registries of the run."""
+def _rows(result, name):
+    """The rows of `agents` or `checks` of a result; a list that is absent or malformed raises StoreError."""
+    rows = result.get(name)
+    if not isinstance(rows, list) or not all(isinstance(row, dict) and isinstance(row.get('logs'), str)
+                                             and isinstance(row.get('process'), dict) for row in rows):
+        raise StoreError(f'{name} of the result is not a list of stages', 'record-damaged')
+    return rows
+
+
+def _stages_agree(fd, result, found):
+    """Whether `found` holds every stage that the rest of the run names: the agents and checks of the sealed
+    result, the number of agent stages it attempted, and each log directory with a process.json.
+
+    A check that names why it was not started has no stage. Stages that nothing names are no contradiction: a
+    stage that was interrupted before it wrote a log leaves only its descriptor."""
+    named = {row['logs'] for name in ('agents', 'checks') for row in _rows(result, name)
+             if not row['process'].get('not_started')}
+    for name, info in _entries(fd):
+        if stat.S_ISDIR(info.st_mode) and STAGE_LOGS.fullmatch(name):
+            child = _open_child(fd, name, info)
+            try:
+                if _has(child, 'process.json') is not False:
+                    named.add(name)
+            finally:
+                os.close(child)
+    attempted = result['invocation'].get('attempted_stages') if isinstance(result.get('invocation'), dict) else None
+    if type(attempted) is not int:
+        raise StoreError('the result does not say how many stages it attempted', 'record-damaged')
+    return (named <= {value.get('label') for value in found}
+            and attempted <= sum(value.get('kind') == 'agent' for value in found)
+            and (bool(found) or not result.get('last_process')))
+
+
+def _cleanup_confirmed(fd, result):
+    """Whether the run says that every container it started is gone: the stages in the sealed result, how it
+    ended, its relay network, and the receipts of the image probe, which the result does not repeat."""
+    processes = [row['process'] for name in ('agents', 'checks') for row in _rows(result, name)]
+    if result.get('last_process'):
+        processes.append(result['last_process'])
+    ending, network = result.get('termination'), result.get('network')
+    if not isinstance(ending, dict) or 'cleanup_error' in (ending.get('reason'), ending.get('trigger')):
+        return False
+    relay = network.get('cleanup') if isinstance(network, dict) else None
+    if relay is not None and not (isinstance(relay, dict) and relay.get('confirmed') is True):
+        return False
+    try:
+        info = os.stat('image-probes', dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        info = None  # no image probe was started
+    if info is not None:
+        probes = _open_child(fd, 'image-probes', info)
+        try:
+            for name, _ in _entries(probes):
+                receipt, _ = _read(probes, name)
+                processes.append(receipt.get('process') if isinstance(receipt, dict) else None)
+        finally:
+            os.close(probes)
+    return all(isinstance(process, dict) and process.get('cleanup_confirmed') is True for process in processes)
+
+
+def _check_host(run, fd, path, context, result):
+    """Reasons that come from the stages, the leases and the registries of the run."""
     import run_cleanup
-    recorded, known = stage_leases(fd)
+    found, known = read_stages(fd)
+    confirmed = True
+    if result is not None:  # a run without a sealed result is protected already
+        try:
+            known = known and _stages_agree(fd, result, found)
+        except OSError:
+            known = False
+        except StoreError as exc:
+            known = False
+            if exc.reason == 'record-damaged':
+                run.protect('record-damaged')
+        try:
+            confirmed = _cleanup_confirmed(fd, result)
+        except (OSError, StoreError):
+            confirmed = False
     if not known:
         run.protect('stages-damaged')
+    recorded = {os.path.realpath(value['admission_lock_file']) for value in found}
     own = os.path.realpath(context.lease) if context.owned else None
     for lease in sorted(recorded | {os.path.realpath(context.lease)}):
         if lease != own:
@@ -531,12 +612,16 @@ def _check_host(run, fd, path, context):
             elif held is None:
                 run.protect('lease-unknown')
         state, records = context.registry(lease)  # records: the texts of those that keep a run
-        if state != 'ok':
+        if state == 'unknown':
             run.protect('registry-unknown')
             continue
+        if state == 'missing' and lease in recorded and not confirmed:
+            run.protect('cleanup-unconfirmed')
         needles = [needle for needle in (run.run_id, run.name, str(path)) if needle]
         if any(needle in text for text in records for needle in needles):
             run.protect('registry-pending')
+    if not recorded and not confirmed:
+        run.protect('cleanup-unconfirmed')  # no stage names the lease, so its registry is not known
 
 
 APPLY_STATUSES = frozenset({'APPLIED', 'FAILED', 'INTERRUPTED'})
@@ -584,7 +669,7 @@ def examine(name, context, measure=True):
             run.protect('unreadable')
         if not uuid_name(name) and _has(fd, 'identity.json') is False:
             return None  # a directory that is no run at all
-        _examine_records(run, fd, context)
+        result = _examine_records(run, fd, context)
         if measure:
             try:
                 total = walk(fd)
@@ -595,7 +680,7 @@ def examine(name, context, measure=True):
                     run.protect('other-device')
             except (OSError, StoreError):
                 run.protect('unreadable-tree')
-        _check_host(run, fd, path, context)
+        _check_host(run, fd, path, context, result)
     finally:
         os.close(fd)
     if context.latest_unknown:
@@ -623,6 +708,7 @@ def _has(fd, name):
 
 
 def _examine_records(run, fd, context):
+    """Reasons that come from the records of the run. Returns its sealed result, or None without a valid one."""
     name = run.name
     try:
         identity, _ = _read(fd, 'identity.json')
@@ -644,12 +730,12 @@ def _examine_records(run, fd, context):
         run.protect('unsealed')  # no seal: the run has not ended, or its supervisor was lost
         run.outcome, run.exit_code = _outcome_of(fd)
         _examine_apply(run, fd)
-        return
+        return None
     except (OSError, StoreError):
         run.protect('unsealed')
         run.protect('record-damaged')
         _examine_apply(run, fd)
-        return
+        return None
     valid = (isinstance(result, dict) and result.get('document_type') == 'run_result' and result.get('schema') == 2
              and result.get('sealed') is True and isinstance(result.get('status'), str)
              and identity is not None and result.get('run_id') == run.run_id
@@ -662,7 +748,7 @@ def _examine_records(run, fd, context):
         run.protect('unsealed')
         run.protect('record-damaged')
         _examine_apply(run, fd)
-        return
+        return None
     run.sealed = True
     run.outcome = result['status']
     run.exit_code = result['exit_code'] if type(result.get('exit_code')) is int else None
@@ -673,6 +759,7 @@ def _examine_records(run, fd, context):
     if started > context.now + TOLERANCE or finished < started or written < started - TOLERANCE:
         run.protect('clock')
     _examine_apply(run, fd)
+    return result
 
 
 def _examine_apply(run, fd):

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from unittest import mock
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1] / 'skill'
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -50,8 +51,11 @@ class Store:
         self.lease = top / 'lease'
         self.count = 0
 
-    def make(self, age_days=1, unsealed=False, files=None):
-        """A run of the suite that started `age_days` ago; returns its directory."""
+    def make(self, age_days=1, unsealed=False, files=None, blocked=False):
+        """A run of the suite that started `age_days` ago; returns its directory.
+
+        Every stage has the descriptor and the process.json that a real stage leaves. A `blocked` run ended
+        before its first stage, so it has no stages/."""
         self.count += 1
         work = self.top / f'work{self.count}'
         work.mkdir()
@@ -60,12 +64,23 @@ class Store:
         before = set(self.results.iterdir()) if self.results.exists() else set()
 
         def stage(args, image, run, workspace, label, operation, **kw):
+            stage_id = str(uuid.uuid4())
+            control, state = run / 'controls' / stage_id, run / 'children' / stage_id
+            control.mkdir(parents=True)
+            state.mkdir(parents=True)
+            controls.create(run, workspace, label, operation[0], kw.get('task') or {}, control, state, stage_id,
+                            'fixture-container', args.lock_file)
             (run / label).mkdir()
-            return {'exit_code': 0, 'cleanup_confirmed': True}
+            result = {'exit_code': 0, 'cleanup_confirmed': True}
+            lab.save(run / label / 'process.json', result)
+            return result
         with contextlib.ExitStack() as stack:
             mocked_suite(stack)
             stack.enter_context(mock.patch.object(lab, 'run_stage', side_effect=stage))
             stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            if blocked:
+                stack.enter_context(mock.patch.object(lab, 'require_host',
+                                                      side_effect=lab.LabError('synthetic', 'docker-unavailable')))
             if unsealed:
                 stack.enter_context(mock.patch.object(outcomes.Attempt, 'finalize',
                                                       side_effect=controls.ControlError('synthetic')))
