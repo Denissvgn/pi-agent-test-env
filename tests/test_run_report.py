@@ -2,7 +2,8 @@
 
 Runs are real sealed records of the suite with a synthetic agent stage (tests/test_run_changes.py). Some are
 changed afterwards to carry hostile text in every place a report could show. No Docker, model or network; every
-test sets HOME, the XDG directories and the secret store to a temporary place."""
+test runs with an environment of its own: HOME, the XDG directories and the secret store in a temporary place, and no
+XDG_ or PI_LAB_ variable of the caller."""
 import contextlib
 import io
 import json
@@ -124,10 +125,11 @@ class ReportTests(Base):
         super().setUp()
         self.home = Path(tempfile.mkdtemp(prefix='report-home-')).resolve()
         self.addCleanup(shutil.rmtree, self.home, True)
-        environment = {'HOME': str(self.home), 'XDG_CONFIG_HOME': str(self.home / 'config'),
-                       'XDG_STATE_HOME': str(self.home / 'state'), 'XDG_CACHE_HOME': str(self.home / 'cache'),
-                       'PI_LAB_SECRETS_DIR': str(self.home / 'secrets')}
-        patcher = mock.patch.dict(os.environ, environment)
+        self.environment = {**{key: value for key, value in os.environ.items() if not key.startswith(('XDG_', 'PI_LAB_'))},
+                            'HOME': str(self.home), 'XDG_CONFIG_HOME': str(self.home / 'config'),
+                            'XDG_STATE_HOME': str(self.home / 'state'), 'XDG_CACHE_HOME': str(self.home / 'cache'),
+                            'PI_LAB_SECRETS_DIR': str(self.home / 'secrets'), 'PYTHONDONTWRITEBYTECODE': '1'}
+        patcher = mock.patch.dict(os.environ, self.environment, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -188,9 +190,9 @@ class ReportTests(Base):
         self.assertEqual([bare(row[0]) for row in check_rows], ['oracle'])
         self.assertIn('fail', check_rows[0][1])
 
-    def test_no_credential_path_or_address_in_a_hostile_fixture(self):
-        # Hostile values in every place a report could show them: the endpoint (user information, a host name, an IPv6
-        # literal), agent, check and file names, image, verdict, scope, the agent's text. None may reach the report.
+    def hostile_run(self):
+        """A sealed run with hostile values in every place a report could show them: the endpoint (user information, a
+        host name, an IPv6 literal), agent, check and file names, image, verdict, scope, and the agent's text."""
         self.make()
         url = f'http://user:{SECRET}@{HOST}:8443/v1'
         result_path = self.run_dir / 'result.json'
@@ -200,15 +202,11 @@ class ReportTests(Base):
         result['endpoint']['routes']['host_base_url']['url'] = f'http://[{IPV6}]:8000/v1'
         result['agents'][0]['name'] = f'dev [link](https://{ADDRESS}/x) @{HOST}'
         result['checks'][0]['name'] = f'oracle|`<img src=x onerror=1>`\x1b[31m {IPV6}'
-        result['image']['reference'] = f'https://user:{SECRET}@registry.example/img'
+        result['image']['reference'] = f'registry.example:5000/team/img:1.2@sha256:abc'
         result['verdict']['reason'] = 'completed\u202e <b>x</b>'
         result['scope'] = f'Only checks; key {KEY}; under {self.home}/x and {self.top}/y; {ADDRESS}:8000'
         result['host'] = {'native_platform': 'linux/arm64 <b>', 'selected_platform': 'linux/arm64'}
         result_path.write_text(json.dumps(result))
-        plan_path = self.run_dir / 'plan.json'
-        plan = json.loads(plan_path.read_text())
-        plan['checks'][0]['argv'] = ['sh', '-c', f'curl {url} --header "Authorization: Bearer {KEY}"']
-        plan_path.write_text(json.dumps(plan))
         changes_path = self.run_dir / 'changes.json'
         changes = json.loads(changes_path.read_text())
         renames = {'edit.txt': 'x|pipe`tick<img src=x>@someone.txt', 'gone.txt': f'{HOST.upper()}-[{IPV6}]:8000.txt',
@@ -224,21 +222,87 @@ class ReportTests(Base):
         agent_text += [f'row {number}' for number in range(260)]
         agent_text[250] = f'line 250 holds {KEY}'
         (self.run_dir / result['agents'][0]['logs'] / 'final.txt').write_text('\n'.join(agent_text))
+        return result
+
+    FORBIDDEN = (SECRET, KEY, ADDRESS, '10.1.2.3', IPV6, HOST, 'user:', 'https://', 'http://', 'registry.example',
+                 '\x1b', '\x07', '\u202e', 'n' * 301)
+
+    def test_the_default_report_holds_no_credential_host_or_home_path_and_none_of_the_agents_text(self):
+        # Which fields of the records hold text that an agent wrote? The final text of each stage, and the names of the
+        # files it changed (changes.json). Nothing else is chosen by the agent: stage and check names come from the
+        # plan, everything else is written by the runner. The final text is not read at all without --agent-text.
+        self.hostile_run()
         code, markdown = self.render()
         self.assertEqual(code, 0, self.err)
+        self.assertEqual(self.err, '')
         self.assert_structure(markdown)
         lowered = markdown.lower()
-        for forbidden in (SECRET, KEY, ADDRESS, '10.1.2.3', IPV6, HOST, 'user:', 'https://', 'http://', str(self.home),
-                          str(self.top), '/srv/archive', '/opt/pi-control', '/tmp/leftover', '\x1b',
-                          '\x07', '\u202e', 'n' * 301, 'row 259', 'line 250', 'registry.example'):
+        for forbidden in (*self.FORBIDDEN, str(self.home), str(self.top), 'row 1', 'line 250', 'Reviewer note', 'private/notes',
+                          '/srv/archive', '/opt/pi-control', '/tmp/leftover'):
+            self.assertNotIn(forbidden.lower(), lowered, f'{forbidden!r} is in the default report')
+        self.assertIn('team/img:1.2@sha256:abc', markdown)  # the image without its registry host
+        self.assertIn('x|pipe', markdown.replace('\\|', '|'))
+        self.assertIn('The text of the agents is left out of this report; `--agent-text` adds it. It is in `agent-1-dev/final.txt`.',
+                      markdown)
+
+    def test_with_agent_text_the_filtered_text_comes_with_a_warning_on_stdout_and_on_stderr(self):
+        self.hostile_run()
+        code, markdown = self.render('--agent-text')
+        self.assertEqual(code, 0, self.err)
+        self.assertEqual(self.err.strip(), run_report.FILTER_SENTENCE)
+        agents = sections(markdown)['What the agents wrote']
+        self.assertTrue(agents.lstrip().startswith(run_report.FILTER_SENTENCE), agents[:200])
+        self.assert_structure(markdown)
+        lowered = markdown.lower()
+        for forbidden in (*self.FORBIDDEN, str(self.home), str(self.top), 'row 259', 'line 250', '/srv/archive',
+                          '/opt/pi-control', '/tmp/leftover'):
             self.assertNotIn(forbidden.lower(), lowered, f'{forbidden!r} leaked into the report')
         # Loopback and the host alias of the containers may stay; a path under /workspace is shown relative.
-        self.assertNotIn('/workspace', sections(markdown)['What the agents wrote'])
+        self.assertNotIn('/workspace', agents)
         self.assertIn('127.0.0.1:9000', markdown)
         self.assertIn('src/app.py', markdown)
         self.assertIn('row 100', markdown)
         self.assertNotIn('row 200', markdown)
-        self.assertIn('x|pipe', markdown.replace('\\|', '|'))
+        target = self.top / 'out.md'
+        code, out = self.render('--agent-text', '--output', str(target))
+        self.assertEqual((code, self.err.strip()), (0, run_report.FILTER_SENTENCE))
+
+    def test_names_are_shown_whole_and_distinct_and_only_keys_and_places_go_from_them(self):
+        self.make()
+        changes_path = self.run_dir / 'changes.json'
+        entry = next(iter(json.loads(changes_path.read_text()).values()))
+        names = ['app/[id]/page.tsx', 'app/[id]/layout.tsx', 'app/(auth)/login/page.tsx', 'app/@modal/(.)photo/[id]/page.tsx',
+                 'a b&c$d@e#f%g.txt', 'and/or 1/2.txt', 'src/auth.py', 'long/' + 'n' * 400 + 'a', 'long/' + 'n' * 400 + 'b',
+                 f'API_KEY={SECRET}.txt', 'ghp_' + 'A' * 36 + '.txt', f'{HOST}.txt', 'p\u200bq.txt', 'p\u200cq.txt']
+        changes_path.write_text(json.dumps({name: entry for name in names}))
+        result_path = self.run_dir / 'result.json'
+        result = json.loads(result_path.read_text())
+        result['endpoint']['routes']['base_url']['url'] = f'http://{HOST}:8443/v1'
+        result['changes'].update(added=len(names), modified=0, deleted=0, mode_only=0, type_changed=0)
+        result_path.write_text(json.dumps(result))
+        code, markdown = self.render()
+        self.assertEqual(code, 0, self.err)
+        rows = [bare(row[0]) for row in next(rows for rows in tables(markdown) if rows[0][0] == 'Path')[1:]]
+        self.assertEqual(len(rows), len(names))
+        self.assertEqual(len(set(rows)), len(names), 'two names became the same row')
+        for name in names[:7]:
+            self.assertIn(name, rows)
+        self.assertEqual([row for row in rows if 'API_KEY' in row], ['API_KEY=<credential removed>'])
+        self.assertNotIn(SECRET, markdown)
+        self.assertNotIn('ghp_' + 'A' * 36, markdown)
+        self.assertNotIn(HOST, markdown)
+        self.assertIn('p\\u200bq.txt', markdown)  # an invisible character is written out, not dropped
+
+    def test_the_notes_count_what_was_removed_also_when_nothing_was(self):
+        self.make()
+        code, markdown = self.render()
+        self.assertIn('Removed from what this report shows: 0 passages.', markdown)
+        result_path = self.run_dir / 'result.json'
+        result = json.loads(result_path.read_text())
+        result['scope'] = f'key {KEY} at {ADDRESS}'
+        result_path.write_text(json.dumps(result))
+        code, markdown = self.render()
+        self.assertIn('Removed from what this report shows: 2 passages (1 address, 1 credential).', markdown)
 
     def test_unsealed_or_damaged_runs_are_refused_and_write_nothing(self):
         self.make()
@@ -309,7 +373,7 @@ class ReportTests(Base):
 
     def test_reviewer_sentence_heads_every_agent_text_and_no_reviewer_section_is_left(self):
         self.make()
-        code, markdown = self.render()
+        code, markdown = self.render('--agent-text')
         self.assertEqual(code, 0, self.err)
         found = sections(markdown)
         self.assertNotIn('Reviewer findings', found)
@@ -324,7 +388,7 @@ class ReportTests(Base):
         plan = json.loads(plan_path.read_text())
         plan['agents'][0]['access'] = 'ro'
         plan_path.write_text(json.dumps(plan))
-        code, markdown = self.render()
+        code, markdown = self.render('--agent-text')
         self.assertEqual(code, 0, self.err)
         stage = next(rows for rows in tables(markdown) if rows[0][0] == 'Stage')
         self.assertEqual(stage[1][3], 'unknown')
@@ -367,7 +431,7 @@ class ReportTests(Base):
         self.make()
         agent = self.run_dir / 'agent-1-dev' / 'final.txt'
         agent.write_text('before\n```python\ncode\n````\n`````\nafter')
-        code, markdown = self.render()
+        code, markdown = self.render('--agent-text')
         self.assertEqual(code, 0, self.err)
         self.assertIn('\n``````\nbefore\n```python\ncode\n````\n`````\nafter\n``````\n', markdown)
         self.assertIn('## What this report leaves out', markdown)
@@ -376,7 +440,7 @@ class ReportTests(Base):
         self.make()
         agent = self.run_dir / 'agent-1-dev' / 'final.txt'
         agent.write_text(f'notes in {self.home}/notes/x.txt and {self.home}')
-        code, markdown = self.render()
+        code, markdown = self.render('--agent-text')
         self.assertEqual(code, 0, self.err)
         self.assertIn('~/notes/x.txt', markdown)
         self.assertNotIn(str(self.home), markdown)
