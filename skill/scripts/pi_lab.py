@@ -3025,6 +3025,76 @@ def _platform_check(native: str) -> dict:
     return item
 
 
+def _tilde(path) -> str:
+    """The path with the home directory written as ~, when it lies under the home directory."""
+    text = str(path)
+    try:
+        home = str(Path.home())
+    except (RuntimeError, OSError):
+        return text
+    if text == home or text.startswith(home + os.sep):
+        return '~' + text[len(home):]
+    return text
+
+
+def _package_check() -> dict:
+    """The installed package against its release manifest. Reads only; a difference warns and never blocks."""
+    import package_integrity
+    root = Path(__file__).resolve().parents[1]
+    try:
+        result = package_integrity.check(root)
+    except OSError as exc:
+        result = {'state': 'damaged-manifest', 'files': 0, 'problems': [], 'reason': f'it cannot be read: {exc}'}
+    shown, state = _tilde(root), result['state']
+    item = {'check': 'package-integrity', 'status': 'ok'}
+    if state == 'development-checkout':
+        item['detail'] = (f'{shown} is a development checkout: MANIFEST.sha256 is regenerated only for a release, '
+                          'so its files are not compared')
+    elif state == 'package' and not result['problems']:
+        item['detail'] = f'{shown} matches MANIFEST.sha256 ({result["files"]} files)'
+    else:
+        if state == 'no-manifest':
+            detail = f'MANIFEST.sha256 is missing from {shown}; the package cannot be verified'
+        elif state == 'damaged-manifest':
+            detail = f'MANIFEST.sha256 in {shown} is damaged: {result.get("reason", "")}'
+        else:
+            detail = f'{shown} differs from MANIFEST.sha256: {package_integrity.describe(result)}'
+        item.update(status='warn', detail=detail, reason='package-integrity', remedy=remedy('package-integrity'))
+    return item
+
+
+def _directory_row(label: str, where: dict) -> tuple[bool, str]:
+    """(warn, text) for one per-user directory: what is in effect, why, and whether the other name is in the way."""
+    path, source, current, earlier = where['path'], where['source'], where['current'], where['earlier']
+    if source.startswith('PI_LAB_'):
+        return False, f'{label}: {_tilde(path)} (set by {source})'
+    if source == 'earlier-name':
+        return True, f'{label}: {_tilde(path)} (earlier name, used because {_tilde(current)} does not exist)'
+    if earlier is not None and earlier.exists():
+        return True, (f'{label}: {_tilde(current)} (current name; {_tilde(earlier)} also exists and is not used)')
+    return False, f'{label}: {_tilde(path)} (current name)'
+
+
+def _state_directory_check() -> dict:
+    """Name the per-user state, configuration and results directories in effect; warn about the earlier names."""
+    try:
+        home = Path.home()
+        results_current = home / '.local/state' / lab_env.CURRENT_NAME / 'runs'
+        results_earlier = home / '.local/state' / lab_env.EARLIER_NAME / 'runs'
+        results_path = Path(default_runs_dir()).expanduser()
+        results = {'path': results_path, 'source': 'earlier-name' if results_path == results_earlier else 'current-name',
+                   'current': results_current, 'earlier': results_earlier}
+        rows = [_directory_row('state', lab_env.state_location()), _directory_row('configuration', lab_env.config_location()),
+                _directory_row('results', results)]
+    except (RuntimeError, OSError):
+        return {'check': 'state-directory', 'status': 'warn',
+                'detail': 'No home directory is available to locate the state and configuration directories; set PI_LAB_STATE_DIR and PI_LAB_CONFIG_DIR'}
+    item = {'check': 'state-directory', 'status': 'ok', 'detail': '; '.join(text for _, text in rows)}
+    if any(warn for warn, _ in rows):
+        item.update(status='warn', reason='state-directory-earlier-name', remedy=remedy('state-directory-earlier-name'))
+    return item
+
+
 def cmd_doctor(args) -> int:
     """Check every prerequisite and report all blockers at once, each with a remedy."""
     checks = []
@@ -3155,6 +3225,8 @@ def cmd_doctor(args) -> int:
             add('project-secrets', 'ok', 'No key-like files in the project')
 
     checks.append(_host_lock_check(args))
+    checks.append(_package_check())
+    checks.append(_state_directory_check())
     import registry_maintenance
     try:
         checks.append(registry_maintenance.doctor_check(args.lock_file))

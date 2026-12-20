@@ -47,6 +47,21 @@ exits nonzero for any conflict/failure. Existing real directories, files, unrela
 links, broken links and commands survive. Linked parent directories are refused.
 Claude's optional legacy command is created only after its skill succeeds.
 
+`--install-only` (with `--install`) only links: it writes no `MANIFEST.sha256`, no
+archive and nothing into the package or the output directory. The target project
+receives the link (and, for `claude`, the command file). Use it when the checkout
+must stay byte-identical, for example before a release. A missing target project
+is reported in one line and nothing is created.
+
+`doctor` checks the installed package against its `MANIFEST.sha256` (`package-integrity`):
+a release archive or an unchanged copy passes, a changed, missing or extra file is
+named, and a Git checkout is reported as a development checkout and not compared.
+Files a run creates, such as `__pycache__`, are not package files and are ignored.
+`doctor` also names the state, configuration and results directories in effect
+(`state-directory`), and warns when the earlier name is the one in effect or both
+names exist. Neither check changes doctor's exit code, and doctor never writes into
+the package or creates the directories it names.
+
 There is no automatic replacement/update option. Review the old destination,
 move it to a backup yourself only with authorization, then repeat installation.
 A correct link points to live checkout content; it does not freeze a version.

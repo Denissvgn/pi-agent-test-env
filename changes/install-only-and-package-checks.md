@@ -1,0 +1,2 @@
+kind: added
+`export_skill.py --install HARNESS --install-only` links the skill into a project without writing the checksum manifest or any archive, so the checkout stays byte-identical. `doctor` adds two rows: `package-integrity` compares an installed package with `MANIFEST.sha256` and names changed, missing or extra files (a Git checkout is reported as a development checkout), and `state-directory` names the state, configuration and results directories in effect and warns when an earlier name is in use or both names exist. Neither row changes the exit code of `doctor`.

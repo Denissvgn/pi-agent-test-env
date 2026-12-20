@@ -1,0 +1,188 @@
+"""Compare an installed skill package with the release manifest. Read only.
+
+`MANIFEST.sha256`, beside SKILL.md, lists the SHA-256 digest and the relative path of every file of a
+release package, one `<digest>  <path>` line each; export_skill.py writes it. `check(root)` recomputes
+the digests of `root` and reports what differs:
+
+    changed   the file is there, but its content is not the one the manifest records
+    unreadable the file is there, but it cannot be opened for reading
+    missing   the manifest names a file that is not there (or a directory is a file)
+    extra     a file that the manifest does not name (__pycache__, .pyc and .DS_Store are not package files)
+    link      a symbolic link inside the package; links are never followed
+
+The manifest is data. A path that is absolute, empty, or has a `.` or `..` part, or a backslash, is
+refused and never opened. A manifest that is a link, unreadable, not UTF-8, or whose lines do not have
+the form above, is reported as damaged. Mode bits are not compared, so an archive unpacked with another
+umask is not a difference. Names are compared without case where the file system does not tell them
+apart, so a file renamed only in case is not reported twice.
+
+A Git checkout is not compared: its manifest is regenerated only for a release, so its files are
+expected to differ. `check` never writes anything and never creates a file or a directory.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+
+import export_skill
+
+MANIFEST = 'MANIFEST.sha256'
+DIGEST_LINE = re.compile(r'([0-9a-f]{64})  (.+)')
+EXCLUDED_DIRS = export_skill.EXCLUDE_DIRS
+EXCLUDED_NAMES = export_skill.EXCLUDE_NAMES
+EXCLUDED_SUFFIXES = export_skill.EXCLUDE_EXTS
+SHOWN_PER_KIND = 5
+
+
+class Damaged(ValueError):
+    """The manifest cannot be used; the message says how."""
+
+
+def is_checkout(root: Path) -> bool:
+    """A Git checkout keeps the skill one level below the repository root, which holds `.git`."""
+    return os.path.lexists(Path(root).parent / '.git')
+
+
+def safe_relative(path: str) -> bool:
+    """True for a relative, normalised path inside the package: no absolute start, no `.`/`..`, no backslash."""
+    if not path or path.startswith('/') or '\\' in path or '\x00' in path:
+        return False
+    return all(part not in ('', '.', '..') for part in path.split('/'))
+
+
+def parse(data: bytes) -> tuple[dict[str, str], list[str]]:
+    """Return ({path: digest}, [refused paths]) from the manifest bytes. Refused paths are never opened."""
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        raise Damaged('it is not UTF-8 text') from None
+    lines = text.split('\n')
+    if lines and lines[-1] == '':
+        lines.pop()
+    entries: dict[str, str] = {}
+    refused: list[str] = []
+    for number, line in enumerate(lines, start=1):
+        match = DIGEST_LINE.fullmatch(line)
+        if match is None:
+            raise Damaged(f'line {number} is not a digest and a path')
+        digest, path = match.groups()
+        if safe_relative(path):
+            entries[path] = digest
+        else:
+            refused.append(path)
+    if not entries and not refused:
+        raise Damaged('it lists no files')
+    return entries, refused
+
+
+def _lstat_path(root: Path, relative: str):
+    """(kind, status): kind is 'file', 'missing', 'link' or 'other'; the parents are walked without following links."""
+    parts = relative.split('/')
+    current = root
+    for index, part in enumerate(parts):
+        current = current / part
+        try:
+            status = os.lstat(current)
+        except FileNotFoundError:
+            return 'missing', None
+        if stat.S_ISLNK(status.st_mode):
+            return 'link', None
+        if index < len(parts) - 1 and not stat.S_ISDIR(status.st_mode):
+            return 'missing', None
+    if stat.S_ISREG(status.st_mode):
+        return 'file', status
+    return 'other', None
+
+
+def _digest(path: Path) -> str:
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    digest = hashlib.sha256()
+    with os.fdopen(descriptor, 'rb') as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _walk_extras(root: Path, expected: set[str], problems: set[tuple[str, str]]) -> None:
+    for directory, dirnames, filenames in os.walk(root, followlinks=False):
+        here = Path(directory)
+        kept = []
+        for name in dirnames:
+            relative = (here / name).relative_to(root).as_posix()
+            if name in EXCLUDED_DIRS:
+                continue
+            if os.path.islink(here / name):
+                problems.add(('link', relative))
+            else:
+                kept.append(name)
+        dirnames[:] = kept
+        for name in filenames:
+            relative = (here / name).relative_to(root).as_posix()
+            if os.path.islink(here / name):
+                problems.add(('link', relative))
+                continue
+            if name in EXCLUDED_NAMES or Path(name).suffix in EXCLUDED_SUFFIXES or relative == MANIFEST:
+                continue
+            if relative.casefold() not in expected:
+                problems.add(('extra', relative))
+
+
+def check(root: Path) -> dict:
+    """Return {'state': ..., 'files': n, 'problems': [(kind, path), ...], 'reason': text}.
+
+    state is 'package' (compared), 'development-checkout' (not compared), 'no-manifest' or 'damaged-manifest'."""
+    root = Path(root)
+    if is_checkout(root):
+        return {'state': 'development-checkout', 'files': 0, 'problems': []}
+    manifest_path = root / MANIFEST
+    try:
+        status = os.lstat(manifest_path)
+    except FileNotFoundError:
+        return {'state': 'no-manifest', 'files': 0, 'problems': []}
+    try:
+        if not stat.S_ISREG(status.st_mode):
+            raise Damaged('it is a link or not a regular file')
+        descriptor = os.open(manifest_path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+        with os.fdopen(descriptor, 'rb') as handle:
+            entries, refused = parse(handle.read())
+    except (Damaged, OSError) as exc:
+        return {'state': 'damaged-manifest', 'files': 0, 'problems': [], 'reason': str(exc)}
+
+    problems: set[tuple[str, str]] = {('refused', path) for path in refused}
+    expected = set()
+    for path, digest in entries.items():
+        expected.add(path.casefold())
+        kind, found = _lstat_path(root, path)
+        if kind == 'file':
+            try:
+                if _digest(root / path) != digest:
+                    problems.add(('changed', path))
+            except OSError:
+                problems.add(('unreadable', path))
+        elif kind == 'link':
+            problems.add(('link', path))
+        elif kind == 'missing':
+            problems.add(('missing', path))
+        else:
+            problems.add(('changed', path))
+    _walk_extras(root, expected, problems)
+    return {'state': 'package', 'files': len(entries), 'problems': sorted(problems)}
+
+
+def describe(result: dict) -> str:
+    """One line per kind, naming up to a few paths. Names are escaped so that they print on one line."""
+    groups: dict[str, list[str]] = {}
+    for kind, path in result['problems']:
+        groups.setdefault(kind, []).append(path)
+    parts = []
+    for kind in ('changed', 'unreadable', 'missing', 'extra', 'link', 'refused'):
+        names = groups.get(kind)
+        if not names:
+            continue
+        shown = ', '.join(name.encode('unicode_escape').decode('ascii') for name in names[:SHOWN_PER_KIND])
+        more = f' and {len(names) - SHOWN_PER_KIND} more' if len(names) > SHOWN_PER_KIND else ''
+        parts.append(f'{len(names)} {kind}: {shown}{more}')
+    return '; '.join(parts)

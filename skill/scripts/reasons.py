@@ -669,6 +669,16 @@ TABLE = (
             'prune finishes it. If the same row fails again, fix the cause that it names, or remove the directory that '
             '`left` names yourself. A run that changed meanwhile is not an '
             'error: it is listed under skipped.')),
+    Reason('package-integrity', CONFIGURATION,
+           'The installed skill files differ from MANIFEST.sha256, or the manifest is missing or damaged.',
+           ('Reinstall the skill from a release archive, then re-run `doctor`. A source tree that is not a '
+            'release may differ from its manifest; files you changed on purpose are reported here and do not stop a run.')),
+    Reason('state-directory-earlier-name', CONFIGURATION,
+           'A per-user directory is the one with the earlier name, or both names exist, so runs or sessions may be out of sight.',
+           ('Keep using the directory the check names: set PI_LAB_STATE_DIR or PI_LAB_CONFIG_DIR to it, or pass '
+            '--results-dir for runs. Or move the earlier-named directory to the current name while no command is running. '
+            'When both exist, compare them and move entries by hand; delete neither, and do not create the current-name '
+            'directory by hand.')),
 )
 
 

@@ -219,15 +219,23 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', default=str(PROJECT_ROOT), help='Directory to write zip packages')
     parser.add_argument('--install', choices=[*HARNESS_PATHS, 'all'], help='Link skill into local project for specified harness')
+    parser.add_argument('--install-only', action='store_true',
+                        help='With --install: only link the skill; write no checksum manifest and no archive')
     parser.add_argument('--target-dir', default=str(PROJECT_ROOT), help='Project directory to install into')
     parser.add_argument('--manifest-only', action='store_true',
                         help='Write skill/MANIFEST.sha256 only: no archives and no installation')
     args = parser.parse_args()
 
+    if args.install_only and not args.install:
+        parser.error('--install-only requires --install')
     if args.manifest_only:
         if args.install:
             parser.error('--manifest-only cannot be combined with --install')
-        manifest = update_manifest(ROOT)
+        try:
+            manifest = update_manifest(ROOT)
+        except ValueError as exc:
+            print(f'error: {exc}', file=sys.stderr)
+            return 1
         print(f"Updated checksum manifest: {manifest}")
         return 0
 
@@ -238,20 +246,29 @@ def main() -> int:
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
 
-    # Step 1: Update SHA-256 Manifest
-    manifest = update_manifest(ROOT)
-    print(f"Updated checksum manifest: {manifest}")
+    if not args.install_only:
+        # Step 1: Update SHA-256 Manifest
+        try:
+            manifest = update_manifest(ROOT)
+            print(f"Updated checksum manifest: {manifest}")
 
-    # Step 2: Build precisely the documented release packages.
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for filename, prefix in archive_specs(ROOT).items():
-        archive = build_zip(ROOT, out_dir / filename, prefix,
-                            claude_command=filename == f'{SKILL_NAME}-claude.zip')
-        print(f"Exported package: {archive}")
+            # Step 2: Build precisely the documented release packages.
+            out_dir.mkdir(parents=True, exist_ok=True)
+            for filename, prefix in archive_specs(ROOT).items():
+                archive = build_zip(ROOT, out_dir / filename, prefix,
+                                    claude_command=filename == f'{SKILL_NAME}-claude.zip')
+                print(f"Exported package: {archive}")
+        except ValueError as exc:
+            print(f'error: {exc}', file=sys.stderr)
+            return 1
 
     # Step 3: Install/link if requested
     if args.install:
-        installed = install_harness(ROOT, target_dir, args.install)
+        try:
+            installed = install_harness(ROOT, target_dir, args.install)
+        except (OSError, ValueError) as exc:
+            print(f'error: {exc}', file=sys.stderr)
+            return 1
         for outcome in installed:
             print(json.dumps(outcome, sort_keys=True))
         if any(item['status'] not in ('created', 'already-correct') for item in installed):
