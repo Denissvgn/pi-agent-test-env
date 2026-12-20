@@ -456,7 +456,7 @@ def preflight(config, chat=False, request_timeout=120):
         nonce = uuid.uuid4().hex
         reply = request('/chat/completions', {'model': config['model'],
                         'messages': [{'role': 'user', 'content': 'Reply with this string only: ' + nonce}],
-                        config.get('compat', {}).get('maxTokensField', 'max_tokens'): min(128, config['max_tokens']), 'stream': False, 'tools': []})
+                        config.get('compat', {}).get('maxTokensField', 'max_tokens'): min(128, config['max_tokens']), 'stream': False})
         if not reply.get('choices'):
             raise RuntimeError('Chat endpoint returned no choices')
         report.update(http_chat_ok=True, response_id=reply.get('id'), usage=reply.get('usage'),

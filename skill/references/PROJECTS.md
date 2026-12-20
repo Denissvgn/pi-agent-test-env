@@ -243,6 +243,20 @@ after acceptance.
 
 Endpoint `base_url` remains the child serving route. Optional `host_base_url`
 defaults to it and is used by saved-environment health and host diagnostics.
+
+For a server on this host, save `--base-url http://host.docker.internal:8000/v1`.
+`env save` then checks it at `http://127.0.0.1:8000/v1`, unless `--host-base-url` names
+another address, for example because the server does not listen on 127.0.0.1 or its
+certificate does not cover it. On Linux add `--host-gateway`: Docker there knows the
+name only with that mapping, and the server has to listen on an address that
+containers reach, not only on 127.0.0.1. The flag is saved with the environment, not
+in the endpoint, and applies to every command that takes its endpoint from the saved
+environment; a command with `--endpoint FILE` needs the flag itself. With
+`--network container:ID` no mapping is added, because Docker refuses the combination.
+`env save` refuses a loopback address as `--base-url`, in every spelling, with the
+reason `base-url-loopback`. With `--network host` it would be right: describe such an
+endpoint in a file and pass it with `--endpoint`.
+
 For a model on a Docker network with a published host port, discover at
 `http://127.0.0.1:18080/v1`, then save with
 `--base-url http://model-server:8080/v1 --host-base-url http://127.0.0.1:18080/v1`.

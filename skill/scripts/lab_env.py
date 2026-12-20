@@ -3,7 +3,8 @@
 Two layers of state, both outside any project and never containing a secret:
 
 * the **saved environment** (config dir): `endpoint.json` in the runner's endpoint schema plus
-  `environment.json` metadata. It survives across sessions.
+  `environment.json` metadata (its name and whether containers need the Linux host mapping). It survives
+  across sessions. Only the endpoint is part of the fingerprint.
 * the **session record** (state dir): which saved environment, identified by fingerprint, the user
   confirmed in this agent session. A new session id therefore always starts unconfirmed, and editing the
   saved environment invalidates earlier confirmations.
@@ -27,14 +28,19 @@ import secret_store
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"runtime"))
 from context_contract import interpret_context, check_context
+import container_route
 import input_rules
 import key_rules
 import no_redirects
+import pi_contract
 
 SESSION_RE = re.compile(r'[A-Za-z0-9_.-]{1,64}')
 SESSION_TTL_SECONDS = 7 * 24 * 3600
 EXIT_NO_ENV, EXIT_NEEDS_CONFIRM, EXIT_BROKEN = 10, 11, 12
 DUMMY_KEY = 'local-no-auth'
+REPLY_CAP = 4096  # the largest reply cap that `env save` chooses by itself
+LOOPBACK_ADVICE = ('Inside Docker this address is the container. Use http://host.docker.internal:<port>/v1 as --base-url '
+                   'and keep this address as --host-base-url.')
 
 
 class EndpointResponseError(ValueError):
@@ -42,10 +48,12 @@ class EndpointResponseError(ValueError):
 
 
 class EnvError(RuntimeError):
-    def __init__(self, message, state='broken', reason=''):
+    """`advice` is fixed text, printed as `next`: unlike the message it holds no value, so it is not redacted."""
+    def __init__(self, message, state='broken', reason='', advice=''):
         super().__init__(message)
         self.state = state
         self.reason = reason
+        self.advice = advice
 
 
 # --------------------------------------------------------------------------- paths
@@ -129,8 +137,26 @@ def load_saved() -> tuple[dict, dict] | None:
     return endpoint, meta
 
 
-def save_environment(endpoint: dict, name: str = 'default') -> dict:
+def saved_host_gateway(meta: dict) -> bool:
+    return meta.get('host_gateway') is True
+
+
+def use_saved_host_gateway(args) -> None:
+    """Turn on --host-gateway for a command that takes its endpoint from the saved environment, if it was saved so.
+
+    Docker refuses a host mapping together with the network of another container, whose own mapping counts."""
+    try:
+        saved = load_saved()
+    except EnvError:
+        return  # the gate of the command reports it
+    if saved and saved_host_gateway(saved[1]) and not str(getattr(args, 'network', '')).startswith('container:'):
+        args.host_gateway = True
+
+
+def save_environment(endpoint: dict, name: str = 'default', host_gateway: bool = False) -> dict:
     meta = {'schema': 1, 'name': name, 'saved_at': int(time.time()), 'fingerprint': fingerprint_of(endpoint)}
+    if host_gateway:
+        meta['host_gateway'] = True  # outside the endpoint: the mapping changes no address, so no new confirmation
     _write_json(endpoint_path(), endpoint)
     _write_json(meta_path(), meta)
     return meta
@@ -399,7 +425,7 @@ def health_check(endpoint: dict, store=None, timeout: float = 15.0, chat: bool =
 # --------------------------------------------------------------------------- state machine
 
 def summary(endpoint: dict) -> dict:
-    return {k: endpoint.get(k) for k in ('base_url', 'host_base_url', 'model', 'api_key_env', 'context_window', 'max_tokens', 'input', 'reasoning','sampling','server_provenance')}
+    return {k: endpoint.get(k) for k in ('base_url', 'host_base_url', 'model', 'api_key_env', 'context_window', 'max_tokens', 'input', 'reasoning','sampling','server_provenance','transient_retries')}
 
 
 def evaluate(session: str | None, check: bool = True, store=None, chat: bool = False) -> dict:
@@ -416,7 +442,7 @@ def evaluate(session: str | None, check: bool = True, store=None, chat: bool = F
     endpoint, meta = saved
     fingerprint = fingerprint_of(endpoint)
     report = {'session': session, 'fingerprint': fingerprint, 'environment': summary(endpoint),
-              'saved_name': meta.get('name'), 'saved_at': meta.get('saved_at')}
+              'saved_name': meta.get('name'), 'saved_at': meta.get('saved_at'), 'host_gateway': saved_host_gateway(meta)}
     if read_session(session).get('confirmed_fingerprint') != fingerprint:
         report.update(state='needs-confirmation',
                       next='Show the environment to the user and ask: use it, or set up a new one? '
@@ -471,12 +497,22 @@ def add_parser(sub) -> None:
     ds.add_argument('--timeout', type=float, default=10.0, help='Set the discovery timeout in seconds (default: %(default)s)')
 
     sv = ops.add_parser('save', help='Save an environment and record approval')
-    sv.add_argument('--base-url', required=True, help='Set the server base URL used inside containers (required)')
-    sv.add_argument('--host-base-url', help='Set the host discovery and health-check URL (default: --base-url)')
+    sv.add_argument('--base-url', required=True,
+                    help='Set the server base URL used inside containers (required). There localhost is the container itself: '
+                         'a server on this host is host.docker.internal.')
+    sv.add_argument('--host-base-url', help='Set the host discovery and health-check URL (default: --base-url, with 127.0.0.1 '
+                                            'in place of host.docker.internal)')
+    sv.add_argument('--host-gateway', action='store_true',
+                    help='Map host.docker.internal to this host in every command that uses the saved environment; Docker on '
+                         'Linux needs it (default: no extra host mapping)')
     sv.add_argument('--model', required=True, help='Set the model ID listed by the server (required)')
     sv.add_argument('--api-key-env', default='PI_API_KEY', help='Look up the API key by this name (default: %(default)s)')
-    sv.add_argument('--context-window', type=int, required=True, help='Declare the model context window in tokens (required)')
-    sv.add_argument('--max-tokens', type=int, required=True, help='Declare the maximum output tokens per response (required)')
+    sv.add_argument('--context-window', type=int,
+                    help='Declare the model context window in tokens (default: the context that the server reports for the model). '
+                         'Required when the server reports none and with --no-verify.')
+    sv.add_argument('--max-tokens', type=int,
+                    help='Declare the maximum output tokens per response '
+                         f'(default: the smaller of {REPLY_CAP} and one eighth of the context window)')
     sv.add_argument('--image-input', action='store_true',
                     help='Declare support for text and image input across the full path (default: text only)')
     sv.add_argument('--reasoning', action='store_true',
@@ -484,8 +520,12 @@ def add_parser(sub) -> None:
     sv.add_argument('--reasoning-level', choices=['off', 'minimal', 'low', 'medium', 'high'],
                     help='Set the thinking level (default: no explicit level)')
     sv.add_argument('--reasoning-budget', type=int,
-                    help='Request a numeric reasoning budget in tokens (default: unset). '
+                    help='Refused, whatever the value (default: unset). '
                          'No reviewed Pi release accepts a numeric budget.')
+    sv.add_argument('--transient-retries', type=int, choices=range(pi_contract.TRANSIENT_RETRY_MAX + 1), metavar='N',
+                    help=f'Let Pi repeat a request that failed with a transient provider error up to N times, 0 to '
+                         f'{pi_contract.TRANSIENT_RETRY_MAX} (default: unset, no retry). '
+                         f'Reviewed for Pi {", ".join(pi_contract.TRANSIENT_RETRY_RELEASES)}; a run on another release refuses it.')
     sv.add_argument('--max-tokens-field', choices=['max_tokens', 'max_completion_tokens'], default='max_tokens',
                     help='Select the request field for the output token limit (default: %(default)s)')
     sv.add_argument('--sampling', help='Declare bounded qualified sampling controls as a JSON object (default: no overrides)')
@@ -554,8 +594,9 @@ def add_parser(sub) -> None:
                                  help='Require the existing entry to have this revision (required)')
 
 
-def run(args, validate_endpoint, store=None) -> int:
-    """`validate_endpoint(path) -> dict` is the runner's load_endpoint, injected to avoid a circular import."""
+def run(args, validate_endpoint, note, store=None) -> int:
+    """`validate_endpoint(path) -> dict` is the runner's load_endpoint and `note(text)` prints a line for people;
+    both are injected to avoid a circular import."""
     def out(value):
         print(json.dumps(value, indent=2))
 
@@ -596,52 +637,82 @@ def run(args, validate_endpoint, store=None) -> int:
             forgotten = forget_session(resolve_session(args.session)) if args.session else False
             out({'cleared': removed, 'session_forgotten': forgotten})
             return 0
-        return save(args, validate_endpoint, store, out)
+        return save(args, validate_endpoint, store, out, note)
     except EnvError as exc:
-        out({'state': exc.state, 'reason': exc.reason, 'detail': redacted(str(exc))})
+        out({'state': exc.state, 'reason': exc.reason, 'detail': redacted(str(exc)), **({'next': exc.advice} if exc.advice else {})})
         return EXIT_CODES.get(exc.state, 2)
     except secret_store.SecretError as exc:
         out({'state': 'broken', 'reason': 'secret-store-insecure', 'detail': redacted(str(exc))})
         return EXIT_BROKEN
 
 
-def save(args, validate_endpoint, store, out) -> int:
+def discovered_context(endpoint: dict, store) -> tuple[int | None, str]:
+    """The context that the server reports for the model, with the field that says so; asked over the host route."""
+    listed = discover(endpoint['host_base_url'], endpoint['api_key_env'], store=store)['models']
+    found = next((item for item in listed if item['id'] == endpoint['model']), None)
+    if found is None:
+        raise EnvError(f'Model {endpoint["model"]} is not listed; server offers {[item["id"] for item in listed[:8]]}', 'broken',
+                       'model-not-found')
+    return found['context_window_hint'], f'reported by the server as {found["context_hint_source"]}'
+
+
+def default_limits(args, endpoint: dict, store) -> dict:
+    """The limits that the command line leaves out: {field: {'value', 'source'}}."""
+    chosen, context = {}, args.context_window
+    if context is None:
+        # --no-verify promises that no request is sent, so nothing is discovered either.
+        context, source = (None, '') if args.no_verify else discovered_context(endpoint, store)
+        if context is None:
+            why = 'it is not asked with --no-verify' if args.no_verify else 'the server does not report it'
+            raise EnvError(f'The context window of the model {endpoint["model"]} is unknown: {why}. Declare it with --context-window, '
+                           'and the reply cap with --max-tokens', 'invalid-input', 'context-unknown')
+        chosen['context_window'] = {'value': context, 'source': source}
+    if args.max_tokens is None:
+        chosen['max_tokens'] = {'value': min(REPLY_CAP, context // 8),
+                                'source': f'the smaller of {REPLY_CAP} and one eighth of the context window'}
+    return chosen
+
+
+def save(args, validate_endpoint, store, out, note) -> int:
+    if args.reasoning_budget is not None:
+        raise EnvError('No reviewed Pi release accepts a numeric reasoning budget, so every run would refuse this environment. Leave '
+                       'out --reasoning-budget; --reasoning-level sets the thinking level', 'invalid-input', 'unsupported-pi-settings')
     base_url = normalize_base_url(args.base_url)
     name = secret_store.check_name(args.api_key_env)
+    # Values for limits that are left out, only to check everything else before a request is sent.
     endpoint = {'base_url': base_url, 'api_key_env': name, 'model': args.model,
-                'context_window': args.context_window, 'max_tokens': args.max_tokens,
+                'context_window': 2 ** 31 if args.context_window is None else args.context_window,
+                'max_tokens': 1 if args.max_tokens is None else args.max_tokens,
                 'input': ['text', 'image'] if args.image_input else ['text'],
                 'compat': {'maxTokensField': args.max_tokens_field}}
-    if getattr(args,'host_base_url',None):endpoint['host_base_url']=normalize_base_url(args.host_base_url)
-    if args.reasoning_level or args.reasoning_budget:
-        r = {}
-        if args.reasoning_level:
-            r['level'] = args.reasoning_level
-            r['enabled'] = args.reasoning_level != 'off'
-        else:
-            r['enabled'] = True
-            r['level'] = 'low'
-        if args.reasoning_budget:
-            r['budget_tokens'] = args.reasoning_budget
-        endpoint['reasoning'] = r
+    if args.host_base_url:endpoint['host_base_url']=normalize_base_url(args.host_base_url)
+    if args.reasoning_level:
+        endpoint['reasoning'] = {'level': args.reasoning_level, 'enabled': args.reasoning_level != 'off'}
     elif args.reasoning:
         endpoint['reasoning'] = True
+    if args.transient_retries is not None:
+        endpoint['transient_retries'] = args.transient_retries
     for field in ('sampling','server_provenance'):
         if getattr(args,field,None):
             try:endpoint[field]=json.loads(getattr(args,field))
             except ValueError:raise EnvError(f'{field} must be valid JSON','invalid-input','invalid-endpoint') from None
-    templates = input_rules.templates(endpoint)
-    candidate = config_dir() / '.candidate.json'
-    _write_json(candidate, endpoint)
-    try:
+
+    def validated(value):
+        candidate = config_dir() / '.candidate.json'
+        _write_json(candidate, value)
         try:
-            endpoint = validate_endpoint(candidate)
+            return validate_endpoint(candidate)
         except Exception as exc:  # noqa: BLE001 - the runner's validation message is the useful part
             raise EnvError(f'Invalid environment: {exc}', 'invalid-input', 'invalid-endpoint') from None
-    finally:
-        candidate.unlink(missing_ok=True)
+        finally:
+            candidate.unlink(missing_ok=True)
+    templates = input_rules.templates(endpoint)
+    endpoint = validated(endpoint)
+    if container_route.loops_back(endpoint['base_url']):
+        raise EnvError('The base URL is a loopback address, which a container cannot use to reach this host', 'invalid-input',
+                       'base-url-loopback', LOOPBACK_ADVICE)
     key, _ = secret_store.resolve_secret(name, store)
-    if not getattr(args, 'allow_short_key', False):
+    if not args.allow_short_key:
         try:
             secret_store.require_length(key or DUMMY_KEY)
         except secret_store.SecretError as exc:
@@ -650,13 +721,22 @@ def save(args, validate_endpoint, store, out) -> int:
         input_rules.refuse_expanded_secrets(templates, [key])
     except input_rules.LabError as exc:
         raise EnvError(f'Invalid environment: {exc}', 'invalid-input', 'invalid-endpoint') from None
+    defaults = {}
+    if not args.host_base_url and container_route.classify(endpoint['base_url']) == 'docker-host':
+        endpoint['host_base_url'] = container_route.host_route(endpoint['base_url'])
+        defaults['host_base_url'] = {'value': endpoint['host_base_url'], 'source': '--base-url, whose host is this host seen from a container'}
+    defaults.update(default_limits(args, endpoint, store))
+    for field, chosen in defaults.items():
+        note(f'--{field.replace("_", "-")} is not given: {chosen["value"]} ({chosen["source"]})')
+    if defaults:
+        endpoint = validated({**endpoint, **{field: chosen['value'] for field, chosen in defaults.items()}})
     if not key and args.no_auth:
         secret_store.write_secret(name, DUMMY_KEY, store)
     if not args.no_verify:
         health_check(endpoint, store, chat=True)
-    meta = save_environment(endpoint, args.name)
+    meta = save_environment(endpoint, args.name, args.host_gateway)
     result = {'saved': True, 'path': str(endpoint_path()), 'fingerprint': meta['fingerprint'],
-              'environment': summary(endpoint)}
+              'environment': summary(endpoint), 'host_gateway': saved_host_gateway(meta), **({'defaults': defaults} if defaults else {})}
     session = args.session or os.environ.get('PI_LAB_SESSION')
     if session:
         confirm_session(resolve_session(session), meta['fingerprint'])

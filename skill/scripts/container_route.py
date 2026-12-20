@@ -19,9 +19,15 @@ character is kept exactly; for 'loopback' and 'other' the URL is returned
 unchanged. URLs that classify rejects raise ValueError.
 
 The full specification is the header comment of tests/test_container_route.py.
+
+loops_back(url) answers the question that matters before a URL is used inside a
+container: does its host reach the machine that sends the request? It is true
+for the class 'loopback' and for the other spellings that resolvers accept.
 """
 
+import ipaddress
 import re
+import socket
 
 _SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://")
 _IPV4_RE = re.compile(r"[0-9]{1,3}(\.[0-9]{1,3}){3}")
@@ -101,6 +107,40 @@ def classify(url):
     if host in _DOCKER_HOSTS:
         return "docker-host"
     return "other"
+
+
+# Docker writes these two into /etc/hosts of every container, beside localhost.
+_LOOPBACK_ALIASES = frozenset(("localhost", "ip6-localhost", "ip6-loopback"))
+
+
+def loops_back(url):
+    """Return whether the host of url is the machine that sends the request.
+
+    Beside what classify calls 'loopback' these are the long and the mapped
+    forms of an IPv6 address, the unspecified address, the short, octal, hex and
+    one-number forms of an IPv4 address, a final dot, and characters that name
+    resolution maps onto ASCII. Raises ValueError as classify does. No name is
+    looked up.
+    """
+    if classify(url) == "loopback":
+        return True
+    host = _split_host(url)
+    try:
+        host = host.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        pass
+    host = host.removesuffix(".")
+    if host in _LOOPBACK_ALIASES:
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            address = ipaddress.IPv4Address(socket.inet_aton(host))
+        except (OSError, ValueError):
+            return False
+    address = getattr(address, "ipv4_mapped", None) or address
+    return address.is_loopback or address.is_unspecified
 
 
 def host_route(url):

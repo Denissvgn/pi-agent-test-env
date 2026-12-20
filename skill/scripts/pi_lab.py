@@ -1907,7 +1907,9 @@ def resolve_endpoint_path(args) -> Path:
     if getattr(args, 'endpoint', None):
         return checked_path(Path(args.endpoint))
     try:
-        return lab_env.require_ready(getattr(args, 'session', None), getattr(args, 'secrets_dir', None))
+        saved = lab_env.require_ready(getattr(args, 'session', None), getattr(args, 'secrets_dir', None))
+        lab_env.use_saved_host_gateway(args)
+        return saved
     except lab_env.EnvError as exc:
         steps = {'needs-session': 'Run `env new-session`, keep the id for this conversation, pass --session ID.',
                  'no-environment': 'Run the environment setup flow: `env discover`, user picks a model, `env save`.',
@@ -3688,7 +3690,7 @@ def main(argv=None):
             return indexed_broker.doctor(args,sys.modules[__name__])
         return cmd_doctor(args)
     if args.op == 'env':
-        return lab_env.run(args, lambda path: read_input(load_endpoint, 'invalid-endpoint', checked_path(path)))
+        return lab_env.run(args, lambda path: read_input(load_endpoint, 'invalid-endpoint', checked_path(path)), note)
     if args.op in ('run','smoke'):
         if args.op=='run':
             try:

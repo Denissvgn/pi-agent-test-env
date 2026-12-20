@@ -225,7 +225,8 @@ or `env save --sampling '{"temperature":0.5,"seed":123}'`.
 
 By default the runner disables every Pi retry layer, so one failed provider
 request fails the stage. A direct endpoint may opt in with integer
-`transient_retries` (0..3, default 0). For Pi 1.2.0 and 1.5.2, whose retry
+`transient_retries` (0..3, default 0), which `env save --transient-retries N` writes.
+A release without reviewed retries refuses the endpoint with `unsupported-pi-settings`. For Pi 1.2.0 and 1.5.2, whose retry
 settings were source-inspected, the runner then enables Pi's agent-level retry
 with that `maxRetries` and a 2-second base delay; SDK-level provider retries
 stay off. Pi retries only errors its own rule classifies as transient

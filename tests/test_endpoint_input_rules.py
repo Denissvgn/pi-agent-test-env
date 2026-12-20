@@ -210,7 +210,7 @@ class RunTests(CommandLine):
 
 class SavedEnvironmentTests(CommandLine):
     def save(self, *extra, **environment):
-        return self.command('env', 'save', '--base-url', 'http://127.0.0.1:9/v1', '--context-window', '8192', '--max-tokens', '1024',
+        return self.command('env', 'save', '--base-url', 'http://model-server:9/v1', '--context-window', '8192', '--max-tokens', '1024',
                             '--no-verify', *extra, **environment)
 
     def stored(self):

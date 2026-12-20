@@ -127,6 +127,13 @@ one that does would carry the key to the address in the answer. The reason is
 HTTP client, which this rule does not cover; the preflight stops a run whose endpoint
 redirects `/models` before Pi starts.
 
+Approval of a saved environment covers its endpoint: both routes, the model, the key's
+name and the settings. `env save --host-gateway` is stored beside it, so changing only
+that flag asks for no new approval; `env status` and the dry run show it. This is safe
+within the trust the files already have: they belong to you alone (mode `0600`), and the
+flag can only make the name `host.docker.internal` mean this host, which is what the
+name says. It changes no address, and a container gets no route that it did not have.
+
 The resolved inference key is redacted from captured stdout/stderr.
 A key of fewer than eight characters is not: it occurs inside ordinary words, and
 removing it there damages the trace. It stays readable in the local evidence, `run` and
