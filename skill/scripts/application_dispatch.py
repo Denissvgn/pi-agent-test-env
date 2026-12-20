@@ -135,6 +135,7 @@ def prepare(args,attempt,lab):
             report=lab_env.evaluate(args.session,check=False,store=args.secrets_dir);saved=lab_env.load_saved()
             if report['state']!='ready' or saved is None or any(lab.normalize_endpoint(saved[0])!=endpoint for endpoint in endpoints.values()):
                 raise ValueError('Frozen inference configuration requires its confirmed session')
+            lab_env.use_saved_host_gateway(args)
         else:lab_env.resolve_session(args.session)
         if remote is None:keys={name:lab.endpoint_secret(endpoint,args) for name,endpoint in endpoints.items()}
     args._application_endpoints=endpoints;args._application_keys=keys

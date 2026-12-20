@@ -177,7 +177,7 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" env status --session "$SESSION"
 - `ready` (exit 0): a saved environment was confirmed in this session and passed a live check; reuse it.
 - `needs-confirmation` (11): a saved environment exists, but this new session has not approved it. The agent
   shows it to you and asks whether to use it or set up a new one.
-- `no-environment` (10): the agent asks for the base URL only and uses `PI_API_KEY` from the environment/store for `env discover`. It asks for secure terminal key entry only if authentication requires it, then lets you choose a live-listed model and confirm context/max tokens before `env save`.
+- `no-environment` (10): the agent asks for the base URL only and uses `PI_API_KEY` from the environment/store for `env discover`. It asks for secure terminal key entry only if authentication requires it, then lets you choose a live-listed model and confirm context/max tokens before `env save`. A container route that is a loopback address is refused there: inside Docker it is the container.
 - `broken` (12): inspect the concrete failure and repair or replace the saved environment; preserve its chosen model/key variable unless you explicitly change it.
 
 The key never goes through chat. Store it in your own terminal (hidden prompt) or export it:
@@ -207,7 +207,8 @@ to test the agent separately from browser availability. Use browser profile when
 browser execution is part of the acceptance contract.
 
 On Docker Desktop a host-served endpoint may use `host.docker.internal`. On local
-Linux add `--host-gateway`. For a sibling server use a container DNS name and the
+Linux add `--host-gateway` once to `env save`, or to each command that takes
+`--endpoint FILE`. For a sibling server use a container DNS name and the
 same user-defined network with `--network`. Verify that the selected server exposes
 the model through its API.
 

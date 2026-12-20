@@ -42,7 +42,8 @@ class NameRuleTests(unittest.TestCase):
 
     def test_addresses_and_model_ids_are_expanded_in_every_field(self):
         for name in ('PI_MODEL', 'PI_BASE_HOST', 'PI_X', 'UNSLOTH_HOST', 'VLLM_MODEL', 'LLM_BASE_URL', 'LLM_PORT', 'PI_KEYCLOAK_HOST',
-                     'SECRET_HOST', 'PI_AUTH_BASE_URL', 'TOKEN_PORT', 'PI_TOKENIZER_MODEL', 'PI_TOKENIZER', 'PI_MONKEY', 'PI_PATH', 'PI_AUTHOR'):
+                     'SECRET_HOST', 'PI_AUTH_BASE_URL', 'TOKEN_PORT', 'PI_TOKENIZER_MODEL', 'PI_TOKENIZER', 'PI_MONKEY', 'PI_PATH', 'PI_AUTHOR',
+                     'PI_PRIVATE_HOST', 'SESSION_BASE_URL', 'PI_JWT_PORT', 'COOKIE_MODEL', 'PI_PRIVATEER'):
             for field in ('base_url', 'host_base_url', 'model'):
                 with self.subTest(name=name, field=field):
                     self.assertIn('some-value', self.expanded(field, name, 'some-value'))
@@ -58,6 +59,8 @@ class NameRuleTests(unittest.TestCase):
         for name in ('PI_API_KEY', 'OPENAI_API_KEY', 'PI_ACCESS_TOKEN', 'PI_AUTH_TOKEN', 'PI_PASSWORD', 'PI_CLIENT_SECRET', 'GITHUB_TOKEN',
                      'PI_HUB_TOKEN', 'PGPASSWORD', 'AWS_SECRET_ACCESS_KEY', 'PI_AWS_SECRET_ACCESS_KEY', 'GITHUB_PAT', 'PI_GITHUB_PAT',
                      'PI_PRIVATE_KEY', 'PI_OPENAI_KEY', 'PI_DB_PASSWD', 'PI_DB_PASS', 'PI_SECRET_VALUE', 'PI_CREDENTIALS', 'PI_LAB_SECRETS_DIR',
+                     'PI_DB_PWD', 'PI_KEY_PASSPHRASE', 'PI_OPENAI_APIKEY', 'PI_AWS_SECRETKEY', 'PI_TLS_PRIVATEKEY', 'PI_PRIVATE', 'PI_BEARER',
+                     'PI_USER_JWT', 'PI_COOKIE', 'PI_SESSION_ID', 'PI_LAB_SESSION',
                      *(f'{start}{word}{end}' for word in sorted(input_rules.CREDENTIAL_WORDS) for start in ('PI_', '') for end in ('', '_X'))):
             for field in ('base_url', 'host_base_url', 'model'):
                 with self.subTest(name=name, field=field):
@@ -68,14 +71,16 @@ class NameRuleTests(unittest.TestCase):
                     self.assertNotIn('rename', said.lower())  # advice to rename it would put the credential into the URL
                     self.assertNotIn('PI_', said.replace('${' + name + '}', ''))
 
-    def test_any_other_name_is_refused_with_the_rule_and_the_new_name(self):
+    def test_any_other_name_is_refused_with_the_rule_and_the_endings_that_say_what_it_holds(self):
         for name in ('HOME', 'DATABASE_URL', 'LLM_URL', 'MODEL', 'HOST', '_X'):
             with self.subTest(name=name):
                 said = refusal(self, self.expanded, 'base_url', name, CANARY)
                 self.assertIn('${' + name + '}', said)
                 self.assertIn(input_rules.EXPANSION_RULE, said)
                 self.assertIn('only if it is the address or the model id', said)
-                self.assertIn('PI_' + name.strip('_'), said)
+                advice = said.partition(input_rules.EXPANSION_RULE)[2]
+                self.assertIn('ending with _BASE_URL, _HOST, _PORT or _MODEL', advice)
+                self.assertNotIn('PI_', advice)  # that prefix would let any value through, whatever the variable holds
 
     def test_the_rule_comes_before_the_question_whether_the_variable_is_set(self):
         with mock.patch.dict(os.environ):
@@ -205,7 +210,7 @@ class RunTests(CommandLine):
 
 class SavedEnvironmentTests(CommandLine):
     def save(self, *extra, **environment):
-        return self.command('env', 'save', '--base-url', 'http://127.0.0.1:9/v1', '--context-window', '8192', '--max-tokens', '1024',
+        return self.command('env', 'save', '--base-url', 'http://model-server:9/v1', '--context-window', '8192', '--max-tokens', '1024',
                             '--no-verify', *extra, **environment)
 
     def stored(self):
@@ -250,6 +255,25 @@ class SavedEnvironmentTests(CommandLine):
                 self.assertIn(input_rules.KEY_NAME_RULE, said)
                 self.assertNotIn(CANARY, said)
         self.assertEqual(self.launched(), [])
+
+    def test_the_key_status_answers_for_an_old_key_name_and_says_what_to_change(self):
+        (self.root / 'config').mkdir()
+        path = self.root / 'config' / 'endpoint.json'
+        for name, environment, source, code in (('OLD_KEY', {'OLD_KEY': CANARY}, 'env', 3), ('OLD_KEY', {}, 'missing', 3),
+                                                ('FIXTURE_API_KEY', {}, 'env', 0)):
+            with self.subTest(name=name, source=source):
+                path.write_text(json.dumps({**ENDPOINT, 'api_key_env': name}))
+                done = self.command('secrets', 'status', **environment)
+                self.assertEqual(done.returncode, code, done.stderr)
+                row, = json.loads(done.stdout)
+                self.assertEqual((row['name'], row['active_source']), (name, source))
+                self.assertEqual('env save --api-key-env OLD_API_KEY' in row.get('refused', ''), name == 'OLD_KEY')
+                self.assertEqual('refused' in row, name == 'OLD_KEY')
+                self.assertNotIn(CANARY, done.stdout + done.stderr)
+        # An endpoint file that somebody hands over is still refused, and a key that is named is only looked up.
+        self.endpoint(api_key_env='OLD_KEY')
+        self.assertEqual(self.command('secrets', 'status', '--endpoint', self.root / 'endpoint.json', OLD_KEY=CANARY).returncode, 2)
+        self.assertEqual(self.command('secrets', 'status', 'OLD_KEY', OLD_KEY=CANARY).returncode, 0)
 
     def test_discovery_sends_no_variable_that_is_not_named_as_a_key(self):
         done = self.command('env', 'discover', '--base-url', 'http://127.0.0.1:9/v1', '--api-key-env', 'OLD_KEY', OLD_KEY=CANARY)
