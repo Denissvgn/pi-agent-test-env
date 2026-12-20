@@ -541,6 +541,30 @@ class Truth(Isolated):
         self.parsed('status', '--results-dir', elsewhere)
 
 
+class NoHome(Isolated):
+    """`defaults show` where no home directory can be found (the saved environment and the user file are then not there)."""
+
+    def test_defaults_show_goes_on_without_a_home_directory(self):
+        for name in ('HOME', 'XDG_CONFIG_HOME', 'PI_LAB_CONFIG_DIR', 'PI_LAB_STATE_DIR'):
+            os.environ.pop(name, None)
+        for output in ('text', 'json'):
+            with self.subTest(format=output), mock.patch.object(Path, 'home', side_effect=RuntimeError('no home')), \
+                    contextlib.redirect_stdout(io.StringIO()) as shown, contextlib.redirect_stderr(io.StringIO()):
+                pi_lab.OUTPUT.update(format=output, document=False)
+                self.assertEqual(cli_defaults.handler(types.SimpleNamespace(config=None)), 0)
+            text = shown.getvalue()
+            self.assertIn('host_gateway', text)
+            if output == 'json':
+                row = json.loads(text)['keys']['host_gateway']
+                self.assertEqual((row['value'], row['source']), (False, 'built-in'))
+        pi_lab.OUTPUT.update(format='text', document=False)
+
+    def test_the_hint_and_the_show_row_tolerate_an_unreadable_saved_environment(self):
+        for failure in (RuntimeError('no home'), OSError('denied'), KeyError('HOME'), lab_env.EnvError('broken')):
+            with self.subTest(failure=type(failure).__name__), mock.patch.object(lab_env, 'load_saved', side_effect=failure):
+                self.assertEqual(cli_defaults.mapping_hint(types.SimpleNamespace(endpoint=None, host_gateway=False), {}), '')
+
+
 class Documents(unittest.TestCase):
     def test_the_upgrade_note_names_the_abbreviations_that_became_ambiguous(self):
         text = (HERE.parent / 'changes' / 'default-image-name-upgrade.md').read_text()

@@ -374,7 +374,7 @@ It is null when the tree could not be measured.
 
 A run that took defaults from files or the environment records them under `cli_defaults` in `summary.json` and
 `result.json` (and in the report of `preflight` and `browser-check`): `keys` has, for each option that the command takes,
-its `value` and its `source` (`built-in`, `saved-environment` for a host mapping that `env save --host-gateway` stored,
+its `value` and its `source` (`built-in`, `saved-environment` for a host mapping that `env save --host-gateway` stored, `indexed-inference` for the mapping that a run of indexed inference gives itself,
 `user-file`, `project-file`, `config-file`, `environment` or `command-line`) and, as `origin`, the file, the variable or the option; `exclude` lists its patterns, each with the
 layer it came from; `resources` also has the `sha256` of the policy that was used when a layer named it (not for a typed `--resources`), and `session` says only `set` (true or
 false), never the id. `files` lists every file that was read with its path and SHA-256, `no_defaults` is true under

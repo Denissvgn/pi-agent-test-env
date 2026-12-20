@@ -326,6 +326,7 @@ def admission(lab,args,attempt,registry,smoke=False):
     with inference_broker.owner(lab,args,attempt.root,registry,pool,worker,config,args.image,contract_value['gateway']) as (inference,factory,cleanup):
         network=factory({'trial_id':attempt.record['run_id']})
         args.network=network;args.host_gateway=True
+        import cli_defaults;cli_defaults.host_mapping_forced(args,'indexed-inference')  # the record says what the launches have
         local={'base_url':'http://pi-inference:8080/v1','host_base_url':inference['host_base_url'],'activate':inference['activate'],'admit':inference['admit']}
         context=Session(catalog,bindings,args.session,local,tokens,credentials,all_keys,contract_value)
         secret_store.remember_secrets(context.redaction)

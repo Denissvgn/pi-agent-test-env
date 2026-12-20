@@ -127,6 +127,8 @@ class SavedMapping(CommandLine):
         row = show()
         self.assertEqual((row['value'], row['source'], row['origin']), (True, 'saved-environment', str(self.config / 'endpoint.json')))
         self.assertIn('env save --host-gateway', row['note'])
+        self.assertIn('A `false` in a file', row['note'])
+        self.assertNotIn('A value in a file', row['note'])
         row = show(PI_LAB_HOST_GATEWAY='0')
         self.assertEqual((row['value'], row['source']), (False, 'environment'))
         self.defaults(host_gateway=False)
@@ -201,6 +203,11 @@ class OnePlace(unittest.TestCase):
             self.assertEqual(cli_defaults.mapping_hint(args, endpoint), '')
             args.host_gateway, args._host_gateway_decided = False, False
             self.assertEqual(cli_defaults.mapping_hint(args, endpoint), '')
+            # an endpoint file was named: the saved environment is not in use and the hint does not speak of it
+            args._host_gateway_decided, args.endpoint = True, '/some/endpoint.json'
+            self.assertEqual(cli_defaults.mapping_hint(args, endpoint), '')
+            args.endpoint = None
+            self.assertIn('saved environment', cli_defaults.mapping_hint(args, endpoint))
         with mock.patch.object(lab_env, 'load_saved', return_value=(saved[0], {})):
             args._host_gateway_decided = True
             self.assertEqual(cli_defaults.mapping_hint(args, endpoint), '')

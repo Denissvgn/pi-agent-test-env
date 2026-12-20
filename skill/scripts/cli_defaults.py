@@ -88,6 +88,10 @@ DOCUMENT_KINDS = {'diff': 'run_diff', 'apply': 'run_apply'}
 RUNS_KINDS = {'list': 'run_list', 'show': 'run_show', 'prune': 'run_prune'}
 
 
+# What reading the saved environment may raise: a damaged file, or no home directory to find it in.
+SAVED_UNREADABLE = (lab_env.EnvError, RuntimeError, OSError, KeyError)
+
+
 def refusal(message, remedy=''):
     """The one place that builds the refusal of a defaults file, variable or option."""
     return LabError(message, 'invalid-defaults', remedy)
@@ -676,11 +680,20 @@ def saved_mapping_applied(args, origin):
         _lab().note(f'Defaults in effect: host_gateway ({LAYER_TEXT[SAVED]}: saved with `env save --host-gateway`)')
 
 
+def host_mapping_forced(args, source):
+    """A run that the program itself gives the mapping (indexed inference: its gateway network needs it): the record says so."""
+    row = ((getattr(args, '_cli_defaults', None) or {}).get('keys') or {}).get('host_gateway')
+    if row is not None:
+        row.update(value=True, source=source, origin=None)
+
+
 def mapping_hint(args, endpoint):
     """Why a saved endpoint may be unreachable: its mapping was saved but a default switched it off."""
+    if getattr(args, 'endpoint', None):
+        return ''  # an endpoint file was named: the saved environment is not in use
     try:
         saved = lab_env.load_saved()
-    except lab_env.EnvError:
+    except SAVED_UNREADABLE:
         return ''
     if not (getattr(args, '_host_gateway_decided', False) and not args.host_gateway and saved and lab_env.saved_host_gateway(saved[1])
             and 'host.docker.internal' in ' '.join(str(endpoint.get(key, '')) for key in ('base_url', 'host_base_url'))):
@@ -729,7 +742,7 @@ def reused_name(lab, args, contract):
 NOTES = {
     'host_gateway': 'An environment saved with `env save --host-gateway` switches it on for run, smoke and preflight when they take '
                     'their endpoint from it (not with --endpoint): the saved environment is above the built-in value and below the '
-                    'user file. A value in a file, or PI_LAB_HOST_GATEWAY=0, switches it off, also against the saved mapping; a '
+                    'user file. A `false` in a file, or PI_LAB_HOST_GATEWAY=0, switches it off, also against the saved mapping; a '
                     'flag cannot be switched off on a command line.',
     'exclude': 'Exclude patterns of every layer are added to each other, the built-in exclusions stay, and the project file '
                'may hide files from the copy: the pattern list says which layer each one came from.',
@@ -784,7 +797,7 @@ def show(lab, args, report):
     rows = describe(outcome, OPTIONS)
     try:
         saved = lab_env.load_saved()
-    except lab_env.EnvError:
+    except SAVED_UNREADABLE:
         saved = None
     if saved and lab_env.saved_host_gateway(saved[1]) and rows['host_gateway']['source'] == BUILT_IN:
         rows['host_gateway'].update(value=True, source=SAVED, origin=str(lab_env.endpoint_path()))
