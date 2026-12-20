@@ -58,6 +58,11 @@ def expected_fault_segments(kind):
     return 6 if kind=='recovery' else 4 if kind in FULL_FAULTS else 2
 
 
+def browser_gates(manifest):
+    """Sandboxed DOM gate label and browser image of each selected release."""
+    return [('dom-'+release,manifest['images']['browser-'+release]['id']) for release in pi_release.frozen_releases(manifest)]
+
+
 def primary_core_image(manifest):
     """Core image of the first selected release; a manifest without a selection keeps 0.87.1."""
     return manifest['images']['core-'+pi_release.frozen_releases(manifest)[0]]['id']
@@ -210,8 +215,8 @@ def infrastructure(root):
         infrastructure_overlap(root,manifest)
         infrastructure_cancel(root,manifest)
         infrastructure_owner_loss(root,manifest)
-        for release in pi_release.frozen_releases(manifest):
-            result=invoke(root,'dom-'+release,['browser-check','--image',manifest['images']['browser-'+release]['id'],
+        for label,image in browser_gates(manifest):
+            result=invoke(root,label,['browser-check','--image',image,
                 '--profile','browser','--platform','linux/arm64','--browser-sandbox-policy','chromium-userns',
                 '--resources',str(root/'worker.json'),'--results-dir',str(root/'dom')],240)
             if result['exit_code']:raise RuntimeError('Sandboxed DOM gate failed')

@@ -25,6 +25,11 @@ def selected_releases(value=None):
 def manifest_releases(manifest):return pi_release.frozen_releases(manifest)
 
 
+def browser_gates(manifest):
+    """Sandboxed DOM gate label and browser image of each selected release."""
+    return [('dom-'+release,manifest['images']['browser-'+release]['id']) for release in manifest_releases(manifest)]
+
+
 def matrix(releases=None):
     rows=[];releases=selected_releases(releases)
     for release in releases:
@@ -570,8 +575,8 @@ def infrastructure(root):
         infrastructure_routes(root,manifest)
         infrastructure_old_client(root)
         predecessor.infrastructure_overlap(root,manifest);predecessor.infrastructure_cancel(root,manifest);predecessor.infrastructure_owner_loss(root,manifest)
-        for release in manifest_releases(manifest):
-            result=predecessor.invoke(root,'dom-'+release,['browser-check','--image',manifest['images']['browser-'+release]['id'],'--profile','browser',
+        for label,image in browser_gates(manifest):
+            result=predecessor.invoke(root,label,['browser-check','--image',image,'--profile','browser',
                 '--platform','linux/arm64','--browser-sandbox-policy','chromium-userns','--resources',str(root/'worker.json'),'--results-dir',str(root/'dom')],
                 min(240,experiments.read_json(root/'budget.json')['phase_deadline']-time.monotonic()),qualification_environment(root,manifest,'infrastructure'))
             if result['exit_code']:raise RuntimeError('Sandboxed DOM admission failed')
@@ -703,8 +708,9 @@ def main():
     final=commands.add_parser('finish');final.add_argument('--root',required=True);final.add_argument('--inspection',required=True)
     args=parser.parse_args()
     if args.op=='freeze':
-        try:value=freeze(args.root,args.profiles,args.images,args.session,args.lock_file,args.release)
+        try:selected_releases(args.release)
         except ValueError as exc:freeze_parser.error(str(exc))
+        value=freeze(args.root,args.profiles,args.images,args.session,args.lock_file,args.release)
     elif args.op=='finish':value=finish(args.root,args.inspection)
     elif args.op=='inspect':
         root,manifest,state=verify(args.root);value={'phase':state['phase'],'cells':manifest['planned_cells'],'segments_ceiling':manifest['segments_ceiling'],'launches':manifest['launch_derivation']['whole'],'scope':manifest['scope']}

@@ -58,6 +58,11 @@ def selected_releases(value=None):
     return tuple(r for r in release_contracts.RELEASES if r in chosen)
 
 
+def core_image(manifest, state):
+    """Core image of the first selected release, the one the collection's services run on."""
+    return state['images']['core-'+frozen_releases(manifest)[0]]['id']
+
+
 def frozen_releases(manifest):
     """Releases a frozen manifest qualifies, read exactly as recorded.
 
@@ -718,7 +723,7 @@ def collect(root, session):
     endpoint = lab.load_endpoint(lab.resolve_endpoint_path(argparse.Namespace(endpoint=None, session=session)))
     if provenance.digest({k:v for k,v in endpoint.items() if k!='api_key_env'}) != manifest['endpoint_sha256']:
         raise ValueError('Confirmed endpoint changed after freeze')
-    service = Services(root, state['images']['core-'+frozen_releases(manifest)[0]]['id'], endpoint)
+    service = Services(root, core_image(manifest, state), endpoint)
     start = time.monotonic(); state['phase'] = 'collecting'; state['started_at'] = lab.now()
     atomic(root/'state.json', state)
     try:

@@ -3,7 +3,7 @@
 Planning only: no Docker, no model endpoint and no secret store is touched. Every
 command line runs with a temporary HOME and without PI_LAB_* variables.
 """
-import argparse,json,os,shutil,subprocess,sys,tempfile,unittest
+import argparse,hashlib,json,os,shutil,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
@@ -84,6 +84,55 @@ class RecordedFieldTests(unittest.TestCase):
                                     'unexpected direct read of the recorded selection')
 
 
+class RecordedSelectionUseTests(unittest.TestCase):
+    """Each place that uses the selection takes it from the frozen record, not from every reviewed release."""
+    def setUp(self):
+        self.tmp=tempfile.mkdtemp();self.addCleanup(shutil.rmtree,self.tmp,ignore_errors=True)
+        self.root=Path(self.tmp);self.endpoint=self.root/'endpoint.json'
+        self.endpoint.write_text(json.dumps({'base_url':'http://example.invalid/v1','model':'fixture','api_key_env':'MODEL_API_KEY',
+                                             'context_window':32768,'max_tokens':1024}))
+        self.images_file=self.root/'images.json'
+        self.images_file.write_text(json.dumps({p+'-'+r:{'id':'sha256:'+'a'*64} for p in ('core','browser') for r in ALL}))
+
+    def frozen_native(self):
+        with patch.object(pi_release.lab,'resolve_endpoint_path',return_value=self.endpoint):
+            pi_release.freeze(self.root/'native','synthetic-confirmed-session')
+        return self.root/'native'
+
+    def test_native_browser_admission_runs_only_for_the_selected_release(self):
+        root=self.frozen_native();labels=[]
+        def fake_invoke(root,label,arguments,*,timeout=800,control=None):
+            if label.startswith('N01-'):
+                receipt=Path(arguments[arguments.index('--receipt')+1])
+                pi_release.atomic(receipt,{'id':'sha256:'+'b'*64,'platform':'linux/arm64'},0o600)
+            labels.append(label);return {'exit_code':0}
+        with patch.object(pi_release,'invoke',side_effect=fake_invoke),patch.object(pi_release,'native',return_value={}),\
+             patch.object(pi_release.lab,'admit_image',return_value=None):
+            pi_release.images(root,'synthetic-confirmed-session')
+        self.assertEqual(sorted(l for l in labels if l.startswith('N02-')),['N02-'+NEWEST])
+        self.assertEqual(len([l for l in labels if l.startswith('N01-')]),2)
+
+    def test_recorded_reuse_identities_are_checked_against_the_selection_only(self):
+        root=self.frozen_native()
+        manifest=experiments.read_json(root/'manifest.json')
+        manifest['reusable_images']={'core-'+NEWEST:'sha256:'+'c'*64,'browser-'+NEWEST:'sha256:'+'d'*64}
+        pi_release.atomic(root/'manifest.json',manifest,0o600)
+        pi_release.atomic(root/'integrity.json',{'manifest_sha256':hashlib.sha256((root/'manifest.json').read_bytes()).hexdigest()},0o600)
+        pi_release.verify(root)
+
+    def test_collection_services_run_on_the_core_image_of_the_selected_release(self):
+        manifest={'releases':[NEWEST]};state={'images':{'core-'+NEWEST:{'id':'sha256:'+'e'*64},'core-0.87.1':{'id':'sha256:'+'f'*64}}}
+        self.assertEqual(pi_release.core_image(manifest,state),'sha256:'+'e'*64)
+        self.assertEqual(pi_release.core_image({},state),'sha256:'+'f'*64)
+
+    def test_parallel_and_indexed_browser_gates_follow_the_selection(self):
+        manifest={'releases':[NEWEST],'images':{'browser-'+NEWEST:{'id':'sha256:'+'1'*64}}}
+        self.assertEqual(parallel.browser_gates(manifest),[('dom-'+NEWEST,'sha256:'+'1'*64)])
+        self.assertEqual(indexed.browser_gates(manifest),[('dom-'+NEWEST,'sha256:'+'1'*64)])
+        every={'images':{'browser-'+r:{'id':'sha256:'+str(i)*64} for i,r in enumerate(ALL)}}
+        self.assertEqual([label for label,_ in parallel.browser_gates(every)],['dom-'+r for r in ALL])
+
+
 class CountTests(unittest.TestCase):
     def test_planned_counts_per_selection_are_computed_from_the_planners(self):
         self.assertEqual((len(pi_release.cells()),sum(c['segments_max'] for c in pi_release.cells())),(30,45))
@@ -147,6 +196,14 @@ class CommandLineTests(unittest.TestCase):
                 self.assertEqual(result.returncode,2,result.stderr)
                 self.assertIn('Select the newest reviewed Pi release',result.stderr)
                 self.assertFalse((Path(self.tmp)/'r').exists())
+
+    def test_only_a_selection_error_is_a_usage_error_for_indexed(self):
+        base=['indexed.py','freeze','--root','r','--profiles','p','--images','i','--session','s']
+        with patch.object(sys,'argv',[*base,'--release','9.9.9']),patch.object(indexed,'freeze',side_effect=AssertionError('not reached')):
+            with self.assertRaises(SystemExit) as refused:indexed.main()
+            self.assertEqual(refused.exception.code,2)
+        with patch.object(sys,'argv',base),patch.object(indexed,'freeze',side_effect=ValueError('Fresh qualification root required')):
+            with self.assertRaisesRegex(ValueError,'Fresh qualification root'):indexed.main()
 
     def test_release_is_a_freeze_input_for_pi_release(self):
         result=self.tool('pi_release.py','status','--evidence',str(Path(self.tmp)/'r'),'--release',NEWEST)
