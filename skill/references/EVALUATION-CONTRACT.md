@@ -471,7 +471,7 @@ subdomains, and a host of one word (`ollama`) only as an address (`http://ollama
 from which something else is removed. The path and prose rules do not run on names, so `app/[id]/page.tsx`,
 `app/(auth)/login/page.tsx`, names with spaces, `&`, `$`, `@`, `#` and `%` stay whole and readable. A table value over 300
 characters is cut with the number of characters left out and a digest of the whole name. Two names that would become the same
-row after a removal get a number (` #2`), so that every changed file has its own row.
+row after a removal get a number (` #2`), so that every changed file has its own row (a file that is itself named `x #2` can equal such a numbered row).
 
 **A limit of the names: a secret that is itself a file name, without a known shape or the form `NAME=value`, is shown. Look at
 the file names before you post a report.**
@@ -482,8 +482,9 @@ as removed; with `--agent-text` only what is shown counts (not the lines behind 
 
 **The filter for the optional text** (`report_filter.py`) runs these steps in this order: line breaks, odd spaces, ANSI sequences,
 invisible characters, full-width ASCII and curly quotes are made plain; web addresses go; a private-key block goes (also in
-removed diff lines and in quoted or numbered lines; a header that is only quoted in a sentence takes nothing but itself,
-and no line of prose behind it unless that starts with a word of 8 or more characters that holds a digit); user information in front of an `@` goes, before host names and
+removed diff lines and in quoted or numbered lines: `12: `, `12-`, the number and tab of `cat -n`; a header that is only quoted in a
+sentence takes nothing but itself, and no line of prose behind it unless that line starts with 8 or more base64 characters that
+hold a digit, `+`, `/` or `=` (a path can), or with a key header such as `Comment:`, `Version:` or `Hash:`, which then goes whole); user information in front of an `@` goes, before host names and
 addresses are replaced; Authorization and cookie lines, Basic and Bearer values, known token shapes, `curl -u`, `sshpass -p`,
 `docker login -p` and `mysql -pVALUE` go; then every position where a credential name can stand is looked at, whatever stands
 before it (also behind a dash, after a `.`, `]` or `)` as in `settings[0].password = "x"`, in typed code such as `api_key: str = "x"`,

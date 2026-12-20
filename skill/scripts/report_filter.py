@@ -48,12 +48,12 @@ ODD_SPACE = re.compile(r'[^\S\n\t ]')
 URL = re.compile(r'https?://[^\s]+', re.IGNORECASE)
 _KEY = r'PRIVATE KEY(?: BLOCK)?-----'
 # A key block is its header, the lines that look like key material, and the end line when it comes. A line may start with
-# a diff mark, a quote mark or a line number (`-`, `> `, `12: `). Key material is a line of 8 or more base64 characters
+# a diff mark, a quote mark or a line number (`-`, `> `, `12: `, `12-`, and the number and tab of `cat -n`). Key material is a line of 8 or more base64 characters
 # that holds a digit, + / or =, or 40 or more of them; or one of the headers of a key (Proc-Type, DEK-Info, Version,
 # Comment, ...), or any base64 line that the end line follows. A header that is only quoted in a sentence takes nothing but itself, and no line of prose behind it,
 # unless that line starts with a word of 8 or more characters that holds a digit. A key on one line (also with \n
 # written out) goes to its end line.
-_LEAD = r'[ \t]*(?:[-+>|]|\d{1,6}[:|])?[ \t]*'
+_LEAD = r'(?:[ \t]*(?:[-+>|]|\d{1,6}(?=[-:|\t ])[-:|]?)){0,4}[ \t]*'
 PEM = re.compile(r'-----BEGIN [A-Z0-9 ]*' + _KEY + r'(?:(?:(?!-----BEGIN)[^\n]){0,8192}?-----END [A-Z0-9 ]*' + _KEY
                  + r'|(?:[ \t]*\n(?:' + _LEAD + r'\n)?' + _LEAD + r'(?:(?=[A-Za-z0-9+/=]*[0-9+/=])[A-Za-z0-9+/=]{8,}|[A-Za-z0-9+/=]{40,}'
                  r'|[A-Za-z0-9+/=]+(?=[ \t]*\n' + _LEAD + r'-----END)'
@@ -105,7 +105,7 @@ PAIR = re.compile(r'[\w.-]{1,128}[ \t]{0,4}(?::=|==?|:)')
 WORKSPACE = re.compile(r'(?<![\w~.<>/-])/workspace((?:/[^\s\'"`<>|()\[\]{},;' + MARKS + r']*)?)(?![\w.-])')
 IPV4 = re.compile(r'(?<!\w)(?<!\w\.)\d{1,3}(?:\.\d{1,3}){3}(?!\w|\.\w)')
 IPV6 = re.compile(r'(?<![\w.])(?=[0-9A-Fa-f]{0,4}[:.])[0-9A-Fa-f:.]{2,45}(?!\w)')
-NAME_IPV4 = re.compile(r'(?<![A-Za-z0-9])(?<![A-Za-z0-9]\.)\d{1,3}(?:\.\d{1,3}){3}(?![A-Za-z0-9]|\.[A-Za-z0-9])')
+NAME_IPV4 = re.compile(r'(?<![A-Za-z0-9])(?<!\d\.)\d{1,3}(?:\.\d{1,3}){3}(?![A-Za-z0-9]|\.\d)')
 NAME_IPV6 = re.compile(r'(?<![A-Za-z0-9.])(?=[0-9A-Fa-f]{0,4}[:.])[0-9A-Fa-f:.]{2,45}(?![A-Za-z0-9])')
 # A slash that does not follow a word, so `and/or`, `a/b` and `1/2` stay. A path with up to three spaced words is taken
 # whole when a second slash comes after the spaces. The bounds keep the search linear.

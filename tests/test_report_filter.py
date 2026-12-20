@@ -85,6 +85,9 @@ ROWS = (
     ('> -----BEGIN PRIVATE KEY-----\n> MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n> -----END PRIVATE KEY-----\n> note', f'> {R}\n> note', ['MIIEv']),
     ('12: -----BEGIN PRIVATE KEY-----\n13: MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n14: -----END PRIVATE KEY-----\n15: text',
      f'12: {R}\n15: text', ['MIIEv']),
+    ('     1\t-----BEGIN PRIVATE KEY-----\n     2\tMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n     3\t-----END PRIVATE KEY-----\nafter', f'     1\t{R}\nafter', ['MIIEv']),
+    ('11:-----BEGIN PRIVATE KEY-----\n12-MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n13-AQAB9\n14-----END PRIVATE KEY-----', f'11:{R}', ['MIIEv', 'AQAB9']),
+    ('5 -----BEGIN PRIVATE KEY-----\n6 MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nx', f'5 {R}\nx', ['MIIEv']),
     ('| -----BEGIN PRIVATE KEY-----\n| MIIEvQIBADANBgkqhkiG9w0BAQEFAASC | trailing\nnext', f'| {R} | trailing\nnext', ['MIIEv']),
     ('-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\nnext1234abcd line',
      f'{R}\nnext1234abcd line', ['MIIEv']),
@@ -116,6 +119,7 @@ OTHER = (
     '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\n{v}', '-----BEGIN PRIVATE KEY-----\\n{v}\\n-----END PRIVATE KEY-----',
     'Cookie: sid={v}; other=1', 'ghp_{v}{v}{v}', 'AKIA{V16}', 'sk-{v}', 'eyJ{v}.eyJ{v}.{v}', 'password:\n  {v}',
     'password: |\n  {v}', 'env: {{PASSWORD: {v}}}', 'password={v}&user=x', '{{"user":"bob","password":"{v}"}}',
+    '     1\t-----BEGIN PRIVATE KEY-----\n     2\t{v}\n     3\t-----END PRIVATE KEY-----', '11:-----BEGIN PRIVATE KEY-----\n12-{v}',
     '- -----BEGIN PRIVATE KEY-----\n- {v}\n- -----END PRIVATE KEY-----', '> -----BEGIN PRIVATE KEY-----\n> {v}', '12: -----BEGIN PRIVATE KEY-----\n13: {v}',
     'settings[0].password = "{v}"', 'get().api_key = "{v}"', '[db]\npassword = {v}', 'PGPASSWORD={v} psql', '| API_KEY | {v} | notes |',
 )
@@ -216,6 +220,11 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(rule.name('dump_ghp_' + 'A' * 36 + '.txt'), f'dump_{R}.txt')
         self.assertEqual(rule.name('user_192.168.1.5_x.txt'), f'user_{A}_x.txt')
         self.assertEqual(rule.name('src/[token=uuid]/+page.svelte'), f'src/[token={R}]/+page.svelte')
+        # An address behind a dot goes (dump.10.0.0.5.log), a version does not (v1.2.3.4.5).
+        self.assertEqual([rule.name(text) for text in ('dump.10.0.0.5.log', 'access.192.168.1.5.txt', 'v1.2.3.4.5', 'pkg-1.2.3.4.5')],
+                         [f'dump.{A}.log', f'access.{A}.txt', 'v1.2.3.4.5', 'pkg-1.2.3.4.5'])
+        # A name is not cut together with the server name: no word characters are taken with it.
+        self.assertEqual([rule.name(text) for text in ('xmodelserver.lan', 'modelserver.lanX.txt')], [f'x{A}', f'{A}X.txt'])
         hosts = rf.Filter(['ollama', 'modelserver.lan'])
         self.assertEqual([hosts.name(text) for text in ('src/ollama_client.py', 'ollama:11434', 'a@ollama', 'build.modelserver.lan.txt')],
                          ['src/ollama_client.py', f'{A}:11434', f'a@{A}', f'{A}.txt'])
@@ -253,7 +262,8 @@ class TimeTests(unittest.TestCase):
                    'a=': lambda n: 'a=' * (n // 2), ' ': lambda n: ' ' * n, '/': lambda n: '/' * n, ':@': lambda n: ':@' * (n // 2),
                    'underscores': lambda n: 'password: **' + '_' * n + 'x', 'PASS=test': lambda n: 'PASS=' + 'test' * (n // 4) + '!',
                    'key block': lambda n: '-----BEGIN PRIVATE KEY-----' * (n // 27), '1.2.3.4 ': lambda n: '1.2.3.4 ' * (n // 8),
-                   'a.': lambda n: 'a.' * (n // 2), '1.2.3.4_': lambda n: '1.2.3.4_' * (n // 8), 'key block lines': lambda n: '- -----BEGIN PRIVATE KEY-----\n' * (n // 30)}
+                   'a.': lambda n: 'a.' * (n // 2), '1.2.3.4_': lambda n: '1.2.3.4_' * (n // 8), 'key block lines': lambda n: '- -----BEGIN PRIVATE KEY-----\n' * (n // 30),
+                   'key header then spaces': lambda n: '-----BEGIN PRIVATE KEY-----\n' + ' ' * n}
         for name, build in fillers.items():
             with self.subTest(filler=name):
                 small, large = self.measure(build(60000)), self.measure(build(240000))

@@ -368,10 +368,18 @@ class ReportTests(Base):
         code, markdown = self.render('--agent-text')
         self.assertIn('Removed from what this report shows: 202 passages (1 address, 201 credential).', markdown)  # 200 lines, the image, a cut line
 
+    def test_a_removal_behind_a_cut_line_is_not_counted_and_one_before_the_cut_is(self):
+        self.make()
+        logs = json.loads((self.run_dir / 'result.json').read_text())['agents'][0]['logs']
+        (self.run_dir / logs / 'final.txt').write_text(f'password={SECRET}1 ' + 'x' * 2100 + f' password={SECRET}2 and 10.1.2.3')
+        code, markdown = self.render('--agent-text')
+        self.assertIn('Removed from what this report shows: 1 passage (1 credential).', markdown)
+        self.assertIn('[line cut:', markdown)
+
     def test_a_secret_that_is_a_plain_file_name_is_said_to_stay_visible(self):
         self.make()
         code, markdown = self.render()
-        self.assertIn('A secret used as a plain file name stays visible.', markdown)
+        self.assertIn('A secret used as a file name stays visible.', markdown)
         contract = (ROOT / 'references' / 'EVALUATION-CONTRACT.md').read_text()
         self.assertIn('a secret that is itself a file name', contract)
 
