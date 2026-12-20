@@ -3128,6 +3128,9 @@ def _state_remedy(situation: str, home: Path) -> str:
     earlier, current = _tilde(home / '.local/state' / lab_env.EARLIER_NAME), _tilde(home / '.local/state' / lab_env.CURRENT_NAME)
     if situation == 'earlier-with-runs':
         return f'Nothing needs doing. Never rename, move or delete {earlier}.'
+    if situation == 'earlier-switch':
+        return (f'The results directory is inside {current}, which does not exist yet: the first run creates it, and the current '
+                f'name is in use from then on. Choose a results directory outside it. Never rename, move or delete {earlier}. See HARNESSES.md.')
     if situation == 'earlier-no-runs':
         return (f'Once, run: mkdir -m 700 {earlier}/runs. Otherwise the next command that creates a run directory creates '
                 f'{current}/runs, and the current name is in use from then on. Never rename, move or delete either directory. '
@@ -3159,6 +3162,33 @@ def _results_set_by(args):
     return outcome.values['results_dir'], where
 
 
+def _inside_current_state(directory, home: Path) -> bool:
+    """Is `directory` the current-name state directory or below it? By resolved path (letter case ignored where the file
+    system ignores it) and by identity of every folder that exists, not by the spelling that was typed."""
+    state = home / '.local/state' / lab_env.CURRENT_NAME
+    try:  # does the file system ignore letter case? asked of it: the same folder under a swapped spelling
+        parent, swapped = os.stat(state.parent), os.stat(str(state.parent).swapcase())
+        ignores_case = (parent.st_dev, parent.st_ino) == (swapped.st_dev, swapped.st_ino)
+    except OSError:
+        ignores_case = False
+    parts = lambda path: [part.casefold() if ignores_case else part for part in Path(os.path.realpath(path)).parts]
+    wanted, got = parts(state), parts(directory)
+    if got[:len(wanted)] == wanted:
+        return True
+    try:
+        info = os.stat(state)
+    except OSError:
+        return False
+    for ancestor in (Path(os.path.realpath(directory)), *Path(os.path.realpath(directory)).parents):
+        try:
+            here = os.stat(ancestor)
+        except OSError:
+            continue
+        if (here.st_dev, here.st_ino) == (info.st_dev, info.st_ino):
+            return True
+    return False
+
+
 def _state_directory_check(args=None) -> dict:
     """Name the per-user state, configuration and results directories in effect; warn about the earlier names."""
     item = {'check': 'state-directory', 'status': 'ok'}
@@ -3173,10 +3203,13 @@ def _state_directory_check(args=None) -> dict:
     set_by = _results_set_by(args) if args is not None else None
     if set_by:  # a variable or a file moves the results directory: the row says so, and the advice for it falls away
         runs_text = f'results: {_tilde(set_by[0])} (set by {set_by[1]})'
-        runs = 'earlier-with-runs' if runs in ('earlier-with-runs', 'earlier-no-runs') else 'both' if runs == 'both' else 'none'
+        if runs in ('earlier-with-runs', 'earlier-no-runs'):  # only the earlier name exists: is the set directory inside the current one?
+            runs = 'earlier-switch' if _inside_current_state(set_by[0], home) else 'earlier-with-runs'
+        else:
+            runs = 'both' if runs == 'both' else 'none'
     item['detail'] = '; '.join((state_text, config_text, runs_text))
     remedies = []
-    if runs in ('earlier-with-runs', 'earlier-no-runs', 'both'):
+    if runs in ('earlier-with-runs', 'earlier-no-runs', 'earlier-switch', 'both'):
         remedies.append(_state_remedy(runs, home))
     if config in ('earlier', 'both'):
         remedies.append(_config_remedy(config, config_where))
@@ -3209,7 +3242,7 @@ def cmd_doctor(args) -> int:
     add('python', python_status, python_detail, 'python-version' if python_status == 'fail' else '')
     refused = getattr(args, '_defaults_refusal', None)
     if refused is not None:  # refused before doctor started: the message and the remedy that every other command prints
-        add('defaults', 'fail', str(refused), refused.reason)
+        add('defaults', 'fail', f'{refused} The other checks use the built-in and typed values.', refused.reason)
         checks[-1]['remedy'] = refused.remedy or remedy(refused.reason)
     docker_ok = False
     old_engine = unknown_engine = ''
@@ -3418,7 +3451,7 @@ def default_runs_dir() -> str:
         return '~/.local/state/pi-agent-test-env/runs'
     new_dir = home / '.local/state/pi-agent-test-env/runs'
     old_dir = home / '.local/state/pi-agentic-development/runs'
-    if not lab_env.path_exists(new_dir) and lab_env.path_exists(old_dir):
+    if lab_env.certainly_missing(new_dir) and not lab_env.certainly_missing(old_dir):
         return str(old_dir)
     return str(new_dir)
 
@@ -3427,7 +3460,7 @@ def host_lock_file() -> str:
     """The shared per-user host lease used when no explicit lease is selected."""
     new_lock = Path.home() / '.local/state/pi-agent-test-env/operation.lock'
     old_lock = Path.home() / '.local/state/pi-agentic-development/operation.lock'
-    if not lab_env.path_exists(new_lock.parent) and lab_env.path_exists(old_lock.parent):
+    if lab_env.certainly_missing(new_lock.parent) and not lab_env.certainly_missing(old_lock.parent):
         return str(old_lock)
     return str(new_lock)
 

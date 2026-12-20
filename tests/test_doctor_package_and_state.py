@@ -235,6 +235,40 @@ class StateDirectoryDoctorTests(unittest.TestCase):
         self.current_state.mkdir(parents=True)  # both names: the older runs and sessions may still be out of sight
         self.assertIn('may hold older runs and sessions', self.runner.run(PI_LAB_RESULTS_DIR=str(named))[1]['state-directory']['remedy'])
 
+    def test_a_results_directory_inside_the_current_name_directory_is_not_nothing_to_do(self):
+        # Only the earlier name exists. A results directory set inside the (absent) current-name directory makes the first run
+        # create that directory, which switches the lease, the host registry and the sessions: the remedy says so.
+        self.earlier_state.mkdir(parents=True)
+        inside = self.home / '.local/state/pi-agent-test-env/runs'
+        outside = self.temp / 'outside-results'
+        (self.temp / 'dots').symlink_to(self.home / '.local/state/pi-agent-test-env')
+        spellings = {'the default path itself': str(inside), 'a folder below it': str(inside / 'deep/er'),
+                     'through ..': str(self.earlier_state / '..' / 'pi-agent-test-env' / 'runs'),
+                     'through a link': str(self.temp / 'dots' / 'runs')}
+        for name, value in spellings.items():
+            with self.subTest(results=name):
+                row = self.runner.run(PI_LAB_RESULTS_DIR=value)[1]['state-directory']
+                self.assertIn('Choose a results directory outside it', row['remedy'])
+                self.assertNotIn('Nothing needs doing', row['remedy'])
+                self.assertLessEqual(len(row['remedy']), 300)
+        self.assertIn('Nothing needs doing', self.runner.run(PI_LAB_RESULTS_DIR=str(outside))[1]['state-directory']['remedy'], 'control')
+        beside = str(self.home / '.local/state/pi-agent-test-env-other/runs')  # a longer name is not inside
+        self.assertIn('Nothing needs doing', self.runner.run(PI_LAB_RESULTS_DIR=beside)[1]['state-directory']['remedy'])
+        user_file = self.home / '.config/pi-agent-test-env/environment/defaults.json'
+        user_file.parent.mkdir(parents=True)
+        user_file.write_text(json.dumps({'schema': 1, 'results_dir': str(inside)}))
+        self.assertIn('Choose a results directory outside it', self.runner.run()[1]['state-directory']['remedy'])
+
+    def test_another_letter_case_of_the_current_name_is_inside_only_where_the_file_system_ignores_case(self):
+        self.earlier_state.mkdir(parents=True)
+        alias = self.home / '.local/state/PI-AGENT-TEST-ENV/runs'
+        same = os.path.exists(str(self.home / '.local/state').swapcase())
+        remedy = self.runner.run(PI_LAB_RESULTS_DIR=str(alias))[1]['state-directory']['remedy']
+        if same:
+            self.assertIn('Choose a results directory outside it', remedy)
+        else:
+            self.assertIn('Nothing needs doing', remedy)
+
     def test_the_new_rows_never_block_the_run(self):
         # The exit code is the same whether or not the earlier names are present.
         code_clean, rows_clean = self.runner.run()
@@ -264,7 +298,9 @@ class DoctorDefaultsTests(unittest.TestCase):
         code, rows = self.runner.run(**variables)
         row = rows['defaults']
         self.assertEqual((row['status'], row['reason']), ('fail', 'invalid-defaults'))
-        message = row['detail']
+        sentence = ' The other checks use the built-in and typed values.'
+        self.assertTrue(row['detail'].endswith(sentence), row['detail'])
+        message = row['detail'][:-len(sentence)]
         self.assertTrue(message and message in other.stderr, (message, other.stderr))
         self.assertTrue(row['remedy'] and row['remedy'] in other.stderr, (row['remedy'], other.stderr))
         self.assertEqual(code, 2, 'a failed check ends doctor like any other failed check')

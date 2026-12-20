@@ -62,18 +62,25 @@ EARLIER_NAME = 'pi-agentic-development'
 CURRENT_NAME = 'pi-agent-test-env'
 
 
-def path_exists(path: Path) -> bool:
-    """Path.exists(), the same on every Python: before 3.14 it raises PermissionError for a path below an unreadable
-    folder, from 3.14 on it says False. Here that is False, so that no command stops before it can report."""
+def certainly_missing(path) -> bool:
+    """True only when the path is certainly not there (FileNotFoundError, NotADirectoryError).
+
+    Anything else that keeps it from being looked at (no permission, a link loop, an I/O error) means it is there but
+    cannot be examined, and a name that is there must not be passed over for the other name: Path.exists() answers
+    False for that from Python 3.14 on and raises before. This is the one test that chooses between the earlier and
+    the current name, for the state, the configuration, the runs directory, the lease and the secrets."""
     try:
-        return path.exists()
+        os.stat(path)
+        return False
+    except (FileNotFoundError, NotADirectoryError):
+        return True
     except OSError:
         return False
 
 
 def _pick(current: Path, earlier: Path) -> tuple[Path, str]:
     """The earlier-named directory only while the current name does not exist and the earlier one does."""
-    if not path_exists(current) and path_exists(earlier):
+    if certainly_missing(current) and not certainly_missing(earlier):
         return earlier, 'earlier-name'
     return current, 'current-name'
 

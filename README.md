@@ -277,7 +277,8 @@ actual duration depends on your model and environment.
 ### 5. Inspect the result
 
 The command prints the run directory, normally under
-`~/.local/state/pi-agent-test-env/runs/`. Open `result.json`, the reviewer output,
+`~/.local/state/pi-agent-test-env/runs/` (a state directory that still has the earlier name
+`pi-agentic-development` keeps its runs in its own `runs/`; `doctor` shows which one is in use). Open `result.json`, the reviewer output,
 `check-*/` logs, `changes.json` and the resulting `workspace/` copy. Inspect a
 specific run from the terminal with:
 

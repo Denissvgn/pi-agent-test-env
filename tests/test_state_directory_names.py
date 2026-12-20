@@ -256,6 +256,16 @@ class StateDirectoryNameTests(unittest.TestCase):
         self.assertEqual(self.w.run_plan().returncode, 0)  # control: the default results directory switches
         self.assertTrue((self.w.current / 'runs').is_dir())
 
+    def test_a_results_directory_inside_the_current_name_directory_does_switch(self):
+        # The control of the remedy "choose a results directory outside it": the same variable, naming a place below the
+        # current-name directory, makes the first run create that directory and the session goes out of sight.
+        self.earlier_only_with_a_saved_session()
+        inside = self.w.current / 'chosen-results'
+        self.assertEqual(self.w.run_plan(PI_LAB_RESULTS_DIR=str(inside)).returncode, 0)
+        self.assertEqual(self.w.run_plan(PI_LAB_RESULTS_DIR=str(inside)).returncode, 0)
+        self.assertTrue(self.w.where()['current']['lease'])
+        self.assertNotEqual(self.w.environment_status(), self.baseline)
+
     def test_doctor_tells_the_two_earlier_name_situations_apart(self):
         self.w.earlier.mkdir(parents=True)
         without = self.w.doctor_row()
