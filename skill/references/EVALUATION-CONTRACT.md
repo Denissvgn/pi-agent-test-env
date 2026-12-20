@@ -457,28 +457,37 @@ all of them. The default report does not depend on it for what an agent wrote, b
 | Final text of each agent | the agent | anything | not read; with `--agent-text` the full filter |
 | Changed paths (`changes.json`) | the agent (file names) | any characters, also a key or a host | name filter: shown whole |
 | Stage names, check names, log labels | the plan | any text of the plan's author | name filter: shown whole |
-| Model id | the plan or the endpoint | a model name | name filter: shown whole |
+| Model id | the plan or the endpoint | a model name, or the path of the model file (vLLM and llama.cpp use it as the id) | name filter: shown whole; an absolute path, a `~` path or a Windows path shows only its last part, and the field says `(file name only)` |
 | Image reference | the runner | name, tag, digest, maybe a registry host | the registry host (and a scheme or user information) is dropped, then the name filter |
 | Scope | the plan | a sentence | full filter |
 | Status, verdict, reason, termination, times, platforms, release, image id, network mode, limits, counts | the runner | fixed words, numbers, times | full filter (so an error text with a path or an address loses it) |
 | Endpoint URL, check commands, environment values, project and run directory | the runner and the plan | any | never shown |
 
-The name filter removes from a name only: a known token shape, a `NAME=value` with a credential name, a web address, the run's
-own directories (shown as `.` and `~`), the endpoint's host names and private addresses; control and invisible characters
-are written out as escapes (`\u200b`), never dropped. The path and prose rules do not run on names, so `app/[id]/page.tsx`,
+The name filter removes from a name only: a known token shape and a private address (also behind or in front of an
+underscore: `dump_ghp_...txt`), a `NAME=value` with a credential name (the value ends at a `/` or `]`: `src/[token=x]/+page.svelte`),
+a web address, the run's own directories (shown as `.` and `~`), and the endpoint's host: a host with a dot, with its
+subdomains, and a host of one word (`ollama`) only as an address (`http://ollama`, `ollama:11434`, `user@ollama`), so
+`src/ollama_client.py` stays. Control and invisible characters are written out as escapes (`\u200b`), never dropped, also in a name
+from which something else is removed. The path and prose rules do not run on names, so `app/[id]/page.tsx`,
 `app/(auth)/login/page.tsx`, names with spaces, `&`, `$`, `@`, `#` and `%` stay whole and readable. A table value over 300
-characters is cut with the number of characters left out and a digest of the whole name, so two names are never one row. Two
-names that differ only in a removed value look alike.
+characters is cut with the number of characters left out and a digest of the whole name. Two names that would become the same
+row after a removal get a number (` #2`), so that every changed file has its own row.
+
+**A limit of the names: a secret that is itself a file name, without a known shape or the form `NAME=value`, is shown. Look at
+the file names before you post a report.**
 
 Nothing is removed without saying so: the notes at the end of the report give the number of removed passages (credential,
-address, path, web address), also when it is 0.
+address, path, web address), also when it is 0. A registry host, user information of an image and the path of a model id count
+as removed; with `--agent-text` only what is shown counts (not the lines behind the 200th, not what lies behind a cut line).
 
 **The filter for the optional text** (`report_filter.py`) runs these steps in this order: line breaks, odd spaces, ANSI sequences,
-invisible characters, full-width ASCII and curly quotes are made plain; web addresses go; a private-key block goes (a header
-that is only quoted in a sentence takes nothing but itself); user information in front of an `@` goes, before host names and
+invisible characters, full-width ASCII and curly quotes are made plain; web addresses go; a private-key block goes (also in
+removed diff lines and in quoted or numbered lines; a header that is only quoted in a sentence takes nothing but itself,
+and no line of prose behind it unless that starts with a word of 8 or more characters that holds a digit); user information in front of an `@` goes, before host names and
 addresses are replaced; Authorization and cookie lines, Basic and Bearer values, known token shapes, `curl -u`, `sshpass -p`,
 `docker login -p` and `mysql -pVALUE` go; then every position where a credential name can stand is looked at, whatever stands
-before it (also behind a dash, in typed code such as `api_key: str = "x"`, and in glued names such as `DBPASS`). A name counts
+before it (also behind a dash, after a `.`, `]` or `)` as in `settings[0].password = "x"`, in typed code such as `api_key: str = "x"`,
+and in glued names such as `DBPASS`). A name counts
 when one of its parts is a credential word. After a strong name (password, secret, cookie, API key and similar) every value
 goes, also a number; after a weak name (key, token, auth, jwt, bearer, session) a value goes after `=` unless it is a number,
 and after `:` when the name is compound, quoted or upper case, or the value looks like a secret; a bare PASS goes only when its
@@ -490,7 +499,8 @@ directories and every other absolute path go. A second pass changes nothing in t
 Not recognised in that text, so possibly still shown: a credential under a name with no credential word (a PIN, a code, a
 hash); a value after a space only (`password hunter2`, `passwd x`, `x is y`, a netrc line, `set NAME x`, a prompt), in prose
 away from its name, below a heading or a code fence, or one per line in a list under a name; a passphrase of several unquoted words; a value that starts with `;` `&` `,` `}` `)`
-`]` `|` or `<`; a name and its value as two arguments (`define("K", "v")`, `setdefault`), in XML or HTML, or in a table whose
+`]` `|` or `<`; a fallback after a call (`api_key = os.environ.get("K") or "x"`, `?? "x"`, `||= "x"`), a typed `let password: &str = "x"`
+or `apiKey?: string = "x"`, glued names such as `userpass` or `authkey`, several values in brackets; a name and its value as two arguments (`define("K", "v")`, `setdefault`), in XML or HTML, or in a table whose
 header names the credential; an echoed or encoded value, a key split over lines or written with look-alike characters, a
 name of more than 128 characters; the password option of a command that is not listed and combined short options (`curl -su`); a Basic or Bearer value of fewer
 than 8 characters; token shapes that are not listed; an address written as a number or in hexadecimal, the range

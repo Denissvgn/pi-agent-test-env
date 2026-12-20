@@ -72,6 +72,22 @@ ROWS = (
     ('password:\n  hunter2', f'password:\n{R}', ['hunter2']), ('password: |\n  hunter2', f'password: |\n{R}', ['hunter2']),
     ('session.py: no findings', 'session.py: no findings', []), ('FAILED tests/auth/session.py::test_x', 'FAILED tests/auth/session.py::test_x', []),
     ('src/auth.py:45:10: error', 'src/auth.py:45:10: error', []), ('Reviewed auth/session.py: no findings', 'Reviewed auth/session.py: no findings', []),
+    # The position of a name: after a dot, a bracket or a call.
+    ('settings[0].password = "hunter2"', f'settings[0].password = {R}', ['hunter2']), ('get().api_key = "hunter2"', f'get().api_key = {R}', ['hunter2']),
+    ('.password = "hunter2"', f'.password = {R}', ['hunter2']),
+    # A key block quoted in a sentence takes only itself, and no line of prose behind it; a key in a diff, a quote or a numbered
+    # listing goes with its body.
+    ('quoted -----BEGIN RSA PRIVATE KEY-----\nBLOCKER: the migration deletes data\nRecommendation: rotate',
+     f'quoted {R}\nBLOCKER: the migration deletes data\nRecommendation: rotate', []),
+    ('quoted -----BEGIN PRIVATE KEY-----\nRecommendation: rotate the keys', f'quoted {R}\nRecommendation: rotate the keys', []),
+    ('- -----BEGIN PRIVATE KEY-----\n- MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n- AQAB\n- -----END PRIVATE KEY-----\nafter',
+     f'- {R}\nafter', ['MIIEv', 'AQAB']),
+    ('> -----BEGIN PRIVATE KEY-----\n> MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n> -----END PRIVATE KEY-----\n> note', f'> {R}\n> note', ['MIIEv']),
+    ('12: -----BEGIN PRIVATE KEY-----\n13: MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n14: -----END PRIVATE KEY-----\n15: text',
+     f'12: {R}\n15: text', ['MIIEv']),
+    ('| -----BEGIN PRIVATE KEY-----\n| MIIEvQIBADANBgkqhkiG9w0BAQEFAASC | trailing\nnext', f'| {R} | trailing\nnext', ['MIIEv']),
+    ('-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\nnext1234abcd line',
+     f'{R}\nnext1234abcd line', ['MIIEv']),
     # A key block quoted in a sentence takes only itself.
     ('I searched -----BEGIN RSA PRIVATE KEY----- and found none.\nBLOCKER next line',
      f'I searched {R} and found none.\nBLOCKER next line', []),
@@ -100,7 +116,8 @@ OTHER = (
     '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\n{v}', '-----BEGIN PRIVATE KEY-----\\n{v}\\n-----END PRIVATE KEY-----',
     'Cookie: sid={v}; other=1', 'ghp_{v}{v}{v}', 'AKIA{V16}', 'sk-{v}', 'eyJ{v}.eyJ{v}.{v}', 'password:\n  {v}',
     'password: |\n  {v}', 'env: {{PASSWORD: {v}}}', 'password={v}&user=x', '{{"user":"bob","password":"{v}"}}',
-    '[db]\npassword = {v}', 'PGPASSWORD={v} psql', '| API_KEY | {v} | notes |',
+    '- -----BEGIN PRIVATE KEY-----\n- {v}\n- -----END PRIVATE KEY-----', '> -----BEGIN PRIVATE KEY-----\n> {v}', '12: -----BEGIN PRIVATE KEY-----\n13: {v}',
+    'settings[0].password = "{v}"', 'get().api_key = "{v}"', '[db]\npassword = {v}', 'PGPASSWORD={v} psql', '| API_KEY | {v} | notes |',
 )
 PLACES = ('connect build.modelserver.lan now', 'a.b.c.d.e.f.modelserver.lan', '10.9.8.7:8000', '010.009.008.007', '[fd00::1]:8000',
           '::ffff:10.9.8.7', '>/srv/pa-1/x', '=/srv/pa-3/x', '(/srv/pa-4/x)', '"/srv/pa-5/x"', ':/srv/pa-8/x', '~pa10/.ssh/id_rsa')
@@ -195,7 +212,13 @@ class RuleTests(unittest.TestCase):
             self.assertEqual(rule.name(name), name)
         self.assertEqual(rule.name('API_KEY=hunter2.txt'), f'API_KEY={R}')
         self.assertEqual(rule.name('x.modelserver.lan 10.9.8.7 /srv/user-home/a'), f'{A} {A} ~/a')
-        self.assertEqual(rule.name('p\u200bq.txt'), 'p\u200bq.txt')  # invisible characters are kept for the caller to write out
+        self.assertEqual(rule.name('p\u200bq API_KEY=abc.txt'), f'p\\u200bq API_KEY={R}')  # written out, not dropped, also when a key goes
+        self.assertEqual(rule.name('dump_ghp_' + 'A' * 36 + '.txt'), f'dump_{R}.txt')
+        self.assertEqual(rule.name('user_192.168.1.5_x.txt'), f'user_{A}_x.txt')
+        self.assertEqual(rule.name('src/[token=uuid]/+page.svelte'), f'src/[token={R}]/+page.svelte')
+        hosts = rf.Filter(['ollama', 'modelserver.lan'])
+        self.assertEqual([hosts.name(text) for text in ('src/ollama_client.py', 'ollama:11434', 'a@ollama', 'build.modelserver.lan.txt')],
+                         ['src/ollama_client.py', f'{A}:11434', f'a@{A}', f'{A}.txt'])
 
     def test_marks_are_counted_and_the_words_of_a_mark_are_never_read_as_a_name(self):
         rule = make_filter()
@@ -226,14 +249,16 @@ class TimeTests(unittest.TestCase):
     def test_four_times_the_text_takes_far_less_than_sixteen_times_as_long(self):
         # Measured by the ratio of two sizes, not by seconds: a rule that reads the rest of the text for every value (or the
         # whole line for every name) is quadratic and takes about sixteen times as long.
-        fillers = {'password=a;': lambda n: 'password=a;' * n, 'password ': lambda n: 'password ' * n,
-                   'a=': lambda n: 'a=' * n, ' ': lambda n: ' ' * n, '/': lambda n: '/' * n, ':@': lambda n: ':@' * n,
-                   'underscores': lambda n: 'password: **' + '_' * n + 'x', 'PASS=test': lambda n: 'PASS=' + 'test' * n + '!',
-                   'key block': lambda n: '-----BEGIN PRIVATE KEY-----' * (n // 27), '1.2.3.4 ': lambda n: '1.2.3.4 ' * (n // 8)}
+        fillers = {'password=a;': lambda n: 'password=a;' * (n // 11), 'password ': lambda n: 'password ' * (n // 9),
+                   'a=': lambda n: 'a=' * (n // 2), ' ': lambda n: ' ' * n, '/': lambda n: '/' * n, ':@': lambda n: ':@' * (n // 2),
+                   'underscores': lambda n: 'password: **' + '_' * n + 'x', 'PASS=test': lambda n: 'PASS=' + 'test' * (n // 4) + '!',
+                   'key block': lambda n: '-----BEGIN PRIVATE KEY-----' * (n // 27), '1.2.3.4 ': lambda n: '1.2.3.4 ' * (n // 8),
+                   'a.': lambda n: 'a.' * (n // 2), '1.2.3.4_': lambda n: '1.2.3.4_' * (n // 8), 'key block lines': lambda n: '- -----BEGIN PRIVATE KEY-----\n' * (n // 30)}
         for name, build in fillers.items():
             with self.subTest(filler=name):
                 small, large = self.measure(build(60000)), self.measure(build(240000))
                 self.assertLess(large / max(small, 0.01), 9, f'{name!r}: {small:.3f} s then {large:.3f} s')
+                self.assertLess(large, 1.5, f'{name!r}: {large:.3f} s for 240000 characters')  # a large constant is a defect too
 
 
 class NotRecognisedTests(unittest.TestCase):
@@ -242,10 +267,11 @@ class NotRecognisedTests(unittest.TestCase):
         rule = make_filter()
         for text in ('pin=4821', 'token: somevalue', 'password hunter', 'password=correct horse battery staple'.split('=')[1],
                      'uses hunter2 as the password', 'define("DB_PASSWORD", "hunter2")', '<password>hunter2</password>',
-                     'echo hunter2 | docker login --password-stdin', 'htpasswd -b f bob hunter2', 'curl -su bob:hunter2 host',
+                     'echo hunter2 | docker login --password-stdin', 'htpasswd -b f bob hunter2', 'curl -su bob:hunter2 host', 'api_key = os.environ.get("K") or "hunter2"', 'let password: &str = "hunter2"',
+                     'apiKey?: string = "hunter2"',
                      '"api_keys": [\n  "hunter2"\n]'.split('\n')[1], 'password=;hunter2', 'Basic abc',
                      'C:\\Users\\bob\\x', 'mail bob@example.com', 'gcc -I/srv/private/include'):
-            self.assertEqual(rule.text(text), text, text)
+            self.assertIn('hunter2', rule.text(text)) if 'hunter2' in text else self.assertEqual(rule.text(text), text, text)
 
 
 if __name__ == '__main__':

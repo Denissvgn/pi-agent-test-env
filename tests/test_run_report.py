@@ -199,7 +199,7 @@ class ReportTests(Base):
         url = f'http://user:{SECRET}@{HOST}:8443/v1'
         result_path = self.run_dir / 'result.json'
         result = json.loads(result_path.read_text())
-        result['endpoint']['model'] = f'model-{KEY}-@someone'
+        result['endpoint']['model'] = f'/srv/gpuuser/models/model-{KEY}-@someone.gguf'
         result['endpoint']['routes']['base_url']['url'] = url
         result['endpoint']['routes']['host_base_url']['url'] = f'http://[{IPV6}]:8000/v1'
         result['agents'][0]['name'] = f'dev [link](https://{ADDRESS}/x) @{HOST}'
@@ -226,7 +226,7 @@ class ReportTests(Base):
         (self.run_dir / result['agents'][0]['logs'] / 'final.txt').write_text('\n'.join(agent_text))
         return result
 
-    FORBIDDEN = (SECRET, KEY, ADDRESS, '10.1.2.3', IPV6, HOST, 'user:', 'https://', 'http://', 'registry.example',
+    FORBIDDEN = ('/srv/gpuuser', SECRET, KEY, ADDRESS, '10.1.2.3', IPV6, HOST, 'user:', 'https://', 'http://', 'registry.example',
                  '\x1b', '\x07', '\u202e', 'n' * 301)
 
     def test_the_default_report_holds_no_credential_host_or_home_path_and_none_of_the_agents_text(self):
@@ -294,6 +294,108 @@ class ReportTests(Base):
         self.assertNotIn('ghp_' + 'A' * 36, markdown)
         self.assertNotIn(HOST, markdown)
         self.assertIn('p\\u200bq.txt', markdown)  # an invisible character is written out, not dropped
+
+    def changed_names(self, names, endpoint=f'http://{HOST}:8443/v1'):
+        """A sealed run whose changes.json holds these names and whose endpoint is `endpoint`; the rows of its path table."""
+        self.make()
+        changes_path = self.run_dir / 'changes.json'
+        entry = next(iter(json.loads(changes_path.read_text()).values()))
+        changes_path.write_text(json.dumps({name: entry for name in names}))
+        result_path = self.run_dir / 'result.json'
+        result = json.loads(result_path.read_text())
+        result['endpoint']['routes']['base_url']['url'] = endpoint
+        result['changes'].update(added=len(names), modified=0, deleted=0, mode_only=0, type_changed=0)
+        result_path.write_text(json.dumps(result))
+        code, markdown = self.render()
+        self.assertEqual(code, 0, self.err)
+        return [bare(row[0]) for row in next(rows for rows in tables(markdown) if rows[0][0] == 'Path')[1:]], markdown
+
+    def test_a_key_or_an_address_behind_an_underscore_goes_from_a_name_and_a_host_of_one_word_goes_only_as_an_address(self):
+        token = 'ghp_' + 'B' * 36
+        names = [f'dump_{token}.txt', f'backup_sk-ant-{"c" * 20}.txt', 'x_AKIA' + 'D' * 16 + '.txt', 'user_192.168.1.5_x.txt',
+                 'src/ollama_client.py', 'src/ollama_server.py', 'src/[token=uuid]/+page.svelte', 'src/[token=uuid2]/+layout.svelte']
+        rows, markdown = self.changed_names(names, 'http://ollama:11434/v1')
+        self.assertEqual(sorted(rows), sorted(['dump_<credential removed>.txt', 'backup_<credential removed>.txt', 'x_<credential removed>.txt',
+                                               'user_<address removed>_x.txt', 'src/ollama_client.py', 'src/ollama_server.py',
+                                               'src/[token=<credential removed>]/+page.svelte', 'src/[token=<credential removed>]/+layout.svelte']))
+        self.assertNotIn(token, markdown)
+        self.assertNotIn('192.168.1.5', markdown)
+
+    def test_two_names_that_would_become_the_same_row_get_a_number(self):
+        rows, _ = self.changed_names(['a/API_KEY=one.txt', 'a/API_KEY=two.txt', 'a/API_KEY=three.txt', 'b.txt'])
+        self.assertEqual(sorted(rows), sorted(['a/API_KEY=<credential removed>', 'a/API_KEY=<credential removed> #2',
+                                               'a/API_KEY=<credential removed> #3', 'b.txt']))
+
+    def test_invisible_characters_are_written_out_of_a_name_also_when_something_else_is_removed(self):
+        rows, _ = self.changed_names(['p\u200bq API_KEY=abc.txt', 'p\u200cq API_KEY=abc.txt'])
+        self.assertEqual(sorted(rows), ['p\\u200bq API_KEY=<credential removed>', 'p\\u200cq API_KEY=<credential removed>'])
+
+    def test_the_model_id_that_is_a_path_shows_its_last_part_everywhere_and_the_field_says_so(self):
+        self.make()
+        result_path = self.run_dir / 'result.json'
+        original = result_path.read_text()
+        for model, shown in (('/srv/gpuuser/models/Qwen3.gguf', 'Qwen3.gguf'), ('/opt/alice/lmstudio/models/x.gguf', 'x.gguf'),
+                             ('~/models/y.gguf', 'y.gguf'), ('C:\\Users\\bob\\models\\z.gguf', 'z.gguf'),
+                             ('file:///srv/u/m.gguf', 'm.gguf')):
+            with self.subTest(model=model):
+                result = json.loads(original)
+                result['endpoint']['model'] = model
+                result_path.write_text(json.dumps(result))
+                code, markdown = self.render()
+                self.assertEqual(code, 0, self.err)
+                self.assertEqual(markdown.count(f'`{shown}` (file name only)'), 2, markdown)  # the stage table and the environment
+                for left in ('/srv/', '/opt/', 'C:', 'models/', 'alice', 'gpuuser'):
+                    self.assertNotIn(left, markdown)
+                self.assertIn('(2 path)', markdown)  # the id is shown twice
+        result = json.loads(original)
+        result['endpoint']['model'] = 'org/model-7b'
+        result_path.write_text(json.dumps(result))
+        code, markdown = self.render()
+        self.assertEqual(markdown.count('`org/model-7b`'), 2)
+        self.assertNotIn('file name only', markdown)
+
+    def test_the_count_includes_the_registry_host_and_user_information_of_the_image_and_only_what_is_shown_of_the_text(self):
+        self.make()
+        result_path = self.run_dir / 'result.json'
+        result = json.loads(result_path.read_text())
+        result['image']['reference'] = f'bob:{SECRET}@registry.example:5000/team/img:1@sha256:abc'
+        result_path.write_text(json.dumps(result))
+        code, markdown = self.render()
+        self.assertIn('Removed from what this report shows: 2 passages (1 address, 1 credential).', markdown)
+        self.assertIn('`team/img:1@sha256:abc`', markdown)
+        (self.run_dir / result['agents'][0]['logs'] / 'final.txt').write_text(
+            '\n'.join(f'password={SECRET}{number}' for number in range(500)) + '\n' + 'x' * 1990 + f' password={SECRET}9 and 10.1.2.3 ' + 'y' * 100)
+        code, markdown = self.render('--agent-text')
+        self.assertIn('Removed from what this report shows: 202 passages (1 address, 201 credential).', markdown)  # 200 lines, the image, a cut line
+
+    def test_a_secret_that_is_a_plain_file_name_is_said_to_stay_visible(self):
+        self.make()
+        code, markdown = self.render()
+        self.assertIn('A secret used as a plain file name stays visible.', markdown)
+        contract = (ROOT / 'references' / 'EVALUATION-CONTRACT.md').read_text()
+        self.assertIn('a secret that is itself a file name', contract)
+
+    def test_what_was_cut_says_how_much_was_left_out(self):
+        self.make()
+        logs = json.loads((self.run_dir / 'result.json').read_text())['agents'][0]['logs']
+        final = self.run_dir / logs / 'final.txt'
+        # 260 lines: the first 200 are quoted, the rest is named by its path; a line of 5000 characters is cut at 2000.
+        final.write_text('\n'.join(['z' * 5000] + [f'row {number}' for number in range(259)]))
+        code, markdown = self.render('--agent-text')
+        self.assertEqual(code, 0, self.err)
+        self.assertIn('Only the first 200 of the 260 lines read are quoted; the rest is in `agent-1-dev/final.txt`.', markdown)
+        self.assertIn('z' * 2000 + ' [line cut: 3000 more characters]', markdown)
+        self.assertIn('row 198', markdown)
+        self.assertNotIn('row 199', markdown)
+        # More than the limit: the rest is counted, not read.
+        with mock.patch.object(run_report, 'TEXT_LIMIT', 1000):
+            final.write_text('a' * 1000 + 'b' * 234)
+            code, markdown = self.render('--agent-text')
+        self.assertIn('The text was cut at 1000 bytes: 234 bytes of it were not read.', markdown)
+        self.assertNotIn('b' * 5, markdown)
+        final.write_text('a' * (run_report.TEXT_LIMIT + 7))
+        with mock.patch.object(run_report, 'TEXT_LIMIT', run_report.TEXT_LIMIT):
+            self.assertEqual(run_report.size_text(run_report.TEXT_LIMIT), '16 MiB')
 
     def test_the_last_section_of_the_default_report_is_short_and_says_nothing_of_the_filter(self):
         self.make()
