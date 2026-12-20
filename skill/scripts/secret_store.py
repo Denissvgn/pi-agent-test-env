@@ -16,6 +16,9 @@ import re
 import stat
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'runtime'))
+import key_rules
+
 NAME_RE = re.compile(r'[A-Z_][A-Z0-9_]*')
 MAX_LEN = 4096
 _diagnostic_values = ContextVar('diagnostic_values', default=None)
@@ -86,6 +89,14 @@ def clean_value(raw: str) -> str:
         raise SecretError('Secret contains whitespace or control characters; paste only the key itself', 'invalid-secret')
     remember_secrets([value])
     return value
+
+
+def require_length(value: str) -> None:
+    """Refuse a key that is too short to be removed from output. The message never holds the key."""
+    if not key_rules.redactable(value):
+        raise SecretError(f'The key has fewer than {key_rules.MINIMUM_KEY_LENGTH} characters. A key this short is not removed from '
+                          'output, because that would damage ordinary words, so it would stay readable in local evidence. Use a '
+                          'longer key, or pass --allow-short-key to accept this', 'invalid-secret')
 
 
 def fingerprint(value: str) -> str:

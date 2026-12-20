@@ -376,6 +376,11 @@ TABLE = (
            'The model server could not be reached.',
            ('Check the model server is running and listens on the LAN interface, the firewall allows the '
             'port, and the base_url host/port are right. ' + _NETWORK_SANDBOX_HINT)),
+    Reason('endpoint-redirected', ENDPOINT,
+           'The model server answered with a redirect, which is never followed because the key would go with it.',
+           ('Put the final address of the server into base_url, and into host_base_url when it is set. A '
+            'redirect to another host or to a login page often means that the address belongs to a web '
+            'interface or a gateway and not to the API.')),
     Reason('endpoint-auth-failed', ENDPOINT,
            'The model server rejected the key.',
            ('The server rejected the key. Store the correct one: `python3 '
@@ -395,7 +400,8 @@ TABLE = (
     Reason('invalid-endpoint', CONFIGURATION,
            'The endpoint definition is not valid.',
            ('Fix the field named in the message in the endpoint file; see PROJECTS.md for the '
-            'accepted fields.')),
+            'accepted fields. The variable of the key (api_key_env, or the credential name of a catalog '
+            'entry) is PI_API_KEY or a name that ends with _API_KEY or _TOKEN.')),
     Reason('invalid-base-url', CONFIGURATION,
            ('The base URL is not an http(s) URL that ends in /v1 without credentials, query or '
             'fragment.'),

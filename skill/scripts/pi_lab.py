@@ -7,6 +7,7 @@ See SKILL.md and references/SECURITY.md before use.
 from __future__ import annotations
 import argparse
 import collections
+import contextlib
 import copy
 import datetime as dt
 import errno
@@ -49,6 +50,7 @@ import browser_security
 import pr_review_gate
 import lab_env
 import stage_control as controls
+import input_rules
 import workspace_patch
 import outcomes
 import reasons
@@ -60,6 +62,8 @@ import provenance
 import egress
 from usage_contract import combine as combine_usage, summarize as summarize_usage
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'runtime'))
+import key_rules
+import no_redirects
 import pi_contract
 import release_contracts
 from diagnostics import ENVIRONMENT_STATE_CODES, LabError, classify_docker_error, failure_text, first_line, remedy
@@ -407,7 +411,8 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
         launch,argv=registry.intent(argv,name,binding={'stage_id':stage[1]['stage_id'],'segment_id':controls.read(stage[0]/'stages'/stage[1]['stage_id']/'state.json').get('segment_id')} if stage else None)
     save(logdir / 'command.json', {'argv': argv, 'api_key_inherited': bool(secret), 'started_at': now()})
     application_secrets = application_secrets or {}
-    redactor = application_credentials.Redactor([secret, *application_secrets.values(), *redaction_secrets])
+    held_secrets = [secret, *application_secrets.values(), *redaction_secrets]
+    redactor = application_credentials.Redactor(held_secrets)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PI_APP_')}
     env.update(application_secrets)
     if secret:
@@ -423,6 +428,8 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
     grace = max(0.1, min(30,timeout-stage[1]['original_limits']['timeout_seconds'])) if stage else 10
     p = None
     result = {'exit_code': 2, 'started':False, 'timed_out': False, 'log_limit_exceeded': False}
+    if key_rules.skips_redaction(held_secrets):
+        result['redaction'] = key_rules.SKIPPED
     def drain(pipe, path):
         total = 0
         pending = b''
@@ -626,7 +633,7 @@ def image_info(image: str, selected_platform: str) -> dict:
         name, _, content = value.partition('=')
         if name.startswith('PI_APP_'):
             raise LabError('Image declares the reserved application-credential namespace; use a clean image', 'image-unsafe')
-        if content and re.search(r'(API_KEY|ACCESS_TOKEN|AUTH_TOKEN|PASSWORD|SECRET)$', name):
+        if content and input_rules.CREDENTIAL_NAME.search(name):
             raise LabError(f'Image contains potential baked credential variable {name}; use a clean image', 'image-unsafe')
     return {'id': data['Id'], 'reference': image, 'platform': actual,
             'repo_digests': data.get('RepoDigests', []), 'created': data.get('Created')}
@@ -770,18 +777,6 @@ def ensure_image(args) -> dict:
     return receipt
 
 
-def expand_parameter(value: str) -> str:
-    if not isinstance(value, str):
-        raise LabError('Expected a string parameter', 'invalid-endpoint')
-    def replace(match):
-        name = match.group(1)
-        found = os.environ.get(name, '')
-        if not found:
-            raise LabError(f'Export {name} or replace the template value before running', 'invalid-endpoint')
-        return found
-    return re.sub(r'\$\{([A-Z_][A-Z0-9_]*)\}', replace, value)
-
-
 def read_input(loader, code, *arguments, **options):
     """Run a loader of an input file; an unreadable, undecodable or malformed file becomes a blocker with `code`."""
     try:
@@ -795,11 +790,18 @@ def load_endpoint_document(path: Path) -> dict:
     return json.loads(path.expanduser().read_text())
 
 
-def load_endpoint(path: Path) -> dict:
-    return normalize_endpoint(load_endpoint_document(path))
+def load_endpoint(path: Path, recorded=False, templates=None) -> dict:
+    """The validated endpoint of a file. The names of its `${NAME}` templates are added to the list `templates`."""
+    document = load_endpoint_document(path)
+    endpoint = normalize_endpoint(document, recorded)
+    if templates is not None:
+        templates += input_rules.templates(document)
+    return endpoint
 
 
-def normalize_endpoint(value: dict) -> dict:
+def normalize_endpoint(value: dict, recorded=False) -> dict:
+    """The validated endpoint. `recorded` admits the key name of a record that an earlier version wrote or that
+    the runner named itself, for reading only: `endpoint_secret` applies the rule before a key is resolved."""
     c = copy.deepcopy(value)
     required = {'base_url', 'model', 'context_window', 'max_tokens', 'api_key_env'}
     allowed = required | {'input', 'compat', 'reasoning','host_base_url','sampling','server_provenance','transient_retries'}
@@ -808,16 +810,18 @@ def normalize_endpoint(value: dict) -> dict:
     for route in ('base_url','host_base_url'):
         value=c.get(route,c['base_url'])
         if not isinstance(value,str):raise LabError(f'{route} must be a URL string', 'invalid-endpoint')
-        c[route]=expand_parameter(value).rstrip('/')
+        c[route]=input_rules.expand(value).rstrip('/')
         u=urlsplit(c[route])
         if u.scheme not in ('http','https') or not u.hostname or u.username or u.password or u.query or u.fragment:
             raise LabError(f'Invalid {route}: use trusted http(s), without URL credentials/query/fragment', 'invalid-endpoint')
         try:u.port
         except ValueError:raise LabError(f'Invalid {route} port', 'invalid-endpoint') from None
         if not u.path.rstrip('/').endswith('/v1'):raise LabError(f'{route} requires a Chat Completions URL ending in /v1', 'invalid-endpoint')
-    c['model'] = expand_parameter(c['model'])
+    c['model'] = input_rules.expand(c['model'])
     if not isinstance(c['api_key_env'], str) or not re.fullmatch(r'[A-Z_][A-Z0-9_]*', c['api_key_env']):
         raise LabError('api_key_env must name an environment variable, not contain a secret', 'invalid-endpoint')
+    if not recorded:
+        input_rules.require_key_name(c['api_key_env'])
     if not c['model'].strip() or c['model'].startswith('REPLACE_'):
         raise LabError('Exact model ID is required; replace the example placeholder', 'invalid-endpoint')
     if not all(type(c[k]) is int for k in ('context_window', 'max_tokens')) or not (0 < c['max_tokens'] < c['context_window']):
@@ -1026,14 +1030,8 @@ def validate_plan(value: dict, base: Path, agent_profile=None,external_bindings=
             raise LabError('Each agent needs exactly one of prompt or prompt_file', 'invalid-plan')
         if 'prompt_file' in t:
             selected = t.pop('prompt_file')
-            if not isinstance(selected, str):
-                raise LabError('Prompt file must be a string path', 'invalid-plan')
             if dependency_reader is None:
-                try:  # A path with a NUL is a ValueError of resolve(), text that is not UTF-8 one of read_text().
-                    t['prompt'] = (base / selected).resolve().read_text()
-                except (OSError, ValueError) as exc:
-                    raise LabError(f'The prompt file of agent {t.get("name", "?")} cannot be read as UTF-8 text: '
-                                   f'{type(exc).__name__}', 'invalid-plan') from None
+                t['prompt'] = input_rules.read_prompt(base, selected, t.get('name', '?'))
             else:
                 source = base / safe_relative(selected)
                 body = dependency_reader(source, 128 * 1024)
@@ -1849,6 +1847,7 @@ def endpoint_secret(endpoint: dict, args) -> str:
     if getattr(args,'_indexed_session',None):return args._indexed_session.token
     if getattr(args,'_parallel_session',None):return args._parallel_inference_key
     name = endpoint['api_key_env']
+    input_rules.require_key_name(name)
     store = getattr(args, 'secrets_dir', None)
     try:
         value, source = secret_store.resolve_secret(name, store)
@@ -1868,7 +1867,29 @@ def endpoint_secret(endpoint: dict, args) -> str:
         raise LabError(f'The endpoint key {name} is not set in the environment or the secret store '
                        f'({secret_store.secret_path(name, store)}).', 'missing-secret', remedy('missing-secret', name=name))
     args.secret_source = source
+    input_rules.refuse_expanded_secrets(getattr(args, '_endpoint_templates', None), [value])
+    if key_rules.skips_redaction([value]):
+        note_short_key()
     return value
+
+
+def refuse_stored_key_in_templates(endpoint: dict, templates, store) -> None:
+    """For a command that shows or stores an endpoint before it needs the key: no template may have brought the key
+    into it. An unusable store is reported where the key is needed."""
+    if templates:
+        try:
+            value, _ = secret_store.resolve_secret(endpoint['api_key_env'], store)
+        except secret_store.SecretError:
+            return
+        input_rules.refuse_expanded_secrets(templates, [value])
+
+
+def note_short_key() -> None:
+    """One line for a command whose inference key is too short to be removed from its output."""
+    if not OUTPUT['short_key']:
+        OUTPUT['short_key'] = True
+        note(f'Warning: the key of the model endpoint has fewer than {key_rules.MINIMUM_KEY_LENGTH} characters. It is not removed '
+             'from output, so it stays readable in the local evidence of this run; use a longer key to have it removed.')
 
 
 def secret_store_outside(project: Path | None, args) -> None:
@@ -1919,7 +1940,8 @@ def endpoint_for_run(args) -> dict:
     handed = getattr(args, '_checked_endpoint', None)
     if handed is not None:
         return copy.deepcopy(handed)
-    return read_input(load_endpoint, 'invalid-endpoint', resolve_endpoint_path(args))
+    args._endpoint_templates = []
+    return read_input(load_endpoint, 'invalid-endpoint', resolve_endpoint_path(args), templates=args._endpoint_templates)
 
 
 def environment_for_run(args) -> dict:
@@ -2088,6 +2110,19 @@ def _observe_last_process(attempt):
     except (OSError,ValueError,controls.ControlError):pass
 
 
+@contextlib.contextmanager
+def _without_expanded_secrets(record, unknown=()):
+    """The record names the endpoint before its key is resolved. When a template turns out to hold a secret, the
+    endpoint leaves the record again before anything is written; so it does when a failure leaves that open for
+    the templates `unknown`."""
+    try:
+        yield
+    except Exception as exc:
+        if unknown or isinstance(exc, LabError) and exc.reason == 'invalid-endpoint':
+            record.pop('endpoint', None)
+        raise
+
+
 def _execute_suite(args,attempt,smoke=False):
     if getattr(args,'compiled_plan',None):
         import application_dispatch
@@ -2123,7 +2158,8 @@ def _execute_suite(args,attempt,smoke=False):
     summary['endpoint']={k:v for k,v in endpoint.items() if k not in ('base_url','host_base_url')}
     summary['endpoint']['routes']={name:{'url':endpoint.get(name,endpoint['base_url']),'digest':hashlib.sha256(endpoint.get(name,endpoint['base_url']).encode()).hexdigest()} for name in ('base_url','host_base_url')}
     summary['infrastructure']['phase']='secret'
-    secret = endpoint_secret(endpoint, args)
+    with _without_expanded_secrets(summary):
+        secret = endpoint_secret(endpoint, args)
     secret_store.remember_secrets([secret])
     # Admit every reference before image probes, setup or any worker dispatch.
     project = checked_path(Path(args.project)) if args.project else None
@@ -2139,10 +2175,14 @@ def _execute_suite(args,attempt,smoke=False):
         elif getattr(args,'_parallel_session',None):
             from parallel_dispatch import private_credentials
             stage_credentials=private_credentials(admitted_plan,args._parallel_session.bootstrap.get('credentials',{}))
-        else:stage_credentials = application_credentials.resolve(admitted_plan, endpoint, secret,
-            getattr(args, 'secrets_dir', None) or secret_store.default_store(), project, runroot, args.in_place,
-            forbidden_roots=[ROOT, getattr(args, '_experiment_root', None)])
+        else:
+            with _without_expanded_secrets(summary, getattr(args, '_endpoint_templates', None)):
+                stage_credentials = application_credentials.resolve(admitted_plan, endpoint, secret,
+                    getattr(args, 'secrets_dir', None) or secret_store.default_store(), project, runroot, args.in_place,
+                    forbidden_roots=[ROOT, getattr(args, '_experiment_root', None)])
     redaction_secrets = [value for assigned in stage_credentials.values() for value in assigned.values()]
+    with _without_expanded_secrets(summary):
+        input_rules.refuse_expanded_secrets(getattr(args, '_endpoint_templates', None), redaction_secrets)
     if indexed:redaction_secrets+=indexed.redaction
     secret_store.remember_secrets(redaction_secrets)
     summary['infrastructure']['phase']='host'
@@ -2257,6 +2297,7 @@ def _execute_suite(args,attempt,smoke=False):
                         endpoint=endpoint, secret=secret, timeout=preflight_timeout, redaction_secrets=redaction_secrets)
         attempt.process(api)
         if api['exit_code'] or api.get('cleanup_confirmed') is not True:
+            refuse_redirect(runroot, 'preflight')
             raise LabError('Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.', 'preflight-failed')
         if args.profile == 'browser':
             browser_result = run_stage(args, image['id'], runroot, workspace, 'browser',
@@ -2284,7 +2325,9 @@ def _execute_suite(args,attempt,smoke=False):
                     ['preflight','--request-timeout',str(limits['request_timeout_seconds'])],endpoint=endpoint,secret=secret,
                     timeout=limits['container_timeout_seconds'],redaction_secrets=redaction_secrets)
                 attempt.process(preflight)
-                if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:raise LabError('Indexed stage preflight failed', 'preflight-failed')
+                if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:
+                    refuse_redirect(runroot,'preflight-'+str(i+1))
+                    raise LabError('Indexed stage preflight failed', 'preflight-failed')
             if indexed:
                 pi_contract.model_configuration(endpoint,args.observed_pi_version)
             label = f'agent-{i+1}-{task["name"]}'
@@ -2426,9 +2469,23 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
     summary['scoring'],summary['task_result']=scoring.aggregate(results)
 
 
+def redirect_line(runroot: Path, label: str) -> str:
+    """What a preflight stage reported about a redirect of the model endpoint, or ''."""
+    path = runroot / label / 'stderr.log'
+    lines = path.read_text(errors='replace').splitlines() if path.exists() else []
+    first = next((line for line in lines if line.startswith('PI_LAB_ERROR: ')), '').removeprefix('PI_LAB_ERROR: ')
+    return printable(first.removeprefix(no_redirects.MARK))[:400] if first.startswith(no_redirects.MARK) else ''
+
+
+def refuse_redirect(runroot: Path, label: str) -> None:
+    redirected = redirect_line(runroot, label)
+    if redirected:
+        raise LabError(f'The model endpoint was not used: {redirected}', 'endpoint-redirected', remedy('endpoint-redirected'))
+
+
 def preflight_only(args):
     indexed=getattr(args,'_indexed_session',None)
-    c = indexed.endpoint() if indexed else read_input(load_endpoint, 'invalid-endpoint', resolve_endpoint_path(args))
+    c = indexed.endpoint() if indexed else endpoint_for_run(args)
     key = endpoint_secret(c, args)
     host = require_host(args)
     network = egress.admit(sys.modules[__name__], args, c)
@@ -2460,11 +2517,16 @@ def preflight_only(args):
     report = {'schema': 1, 'document_type': 'preflight_report', 'run_dir': str(runroot), 'host': host, 'image': image,
               'endpoint': c, 'network': network,
               'key_source': getattr(args, 'secret_source', ''), 'process': result}
+    if 'redaction' in result:
+        report['redaction'] = result['redaction']
     if result['exit_code']:
         tail = (runroot / 'preflight' / 'stderr.log').read_text(errors='replace')[-2000:] if (runroot / 'preflight' / 'stderr.log').exists() else ''
         report['stderr_tail'] = tail
         low = tail.lower()
-        if 'http 401' in low or 'http 403' in low:
+        redirected = redirect_line(runroot, 'preflight')
+        if redirected:
+            report.update(reason='endpoint-redirected', remedy=remedy('endpoint-redirected'))
+        elif 'http 401' in low or 'http 403' in low:
             report.update(reason='endpoint-auth-failed', remedy=remedy('endpoint-auth-failed', name=c['api_key_env']))
         elif 'cannot reach api' in low:
             report.update(reason='endpoint-unreachable', remedy=remedy('endpoint-unreachable'))
@@ -2828,12 +2890,14 @@ def host_endpoint_check(endpoint: dict, key: str, timeout: float = 10.0) -> tupl
     """GET /models from the host. Returns (status, detail, reason). Container reachability is
     confirmed separately by `preflight`; a host pass does not prove the child can connect."""
     from urllib.error import HTTPError, URLError
-    from urllib.request import ProxyHandler, Request, build_opener
+    from urllib.request import ProxyHandler, Request
     base=endpoint.get('host_base_url',endpoint['base_url'])
-    req = Request(base.rstrip('/') + '/models', headers={'Authorization': 'Bearer ' + key})
     try:
-        with build_opener(ProxyHandler({})).open(req, timeout=timeout) as response:
+        req = Request(base.rstrip('/') + '/models', headers={'Authorization': key_rules.authorization(key)})
+        with no_redirects.opener(ProxyHandler({})).open(req, timeout=timeout) as response:
             listing = json.loads(response.read(4 * 1024 * 1024))
+    except no_redirects.EndpointRedirected as exc:
+        return 'fail', f'/models: {exc.reason}', 'endpoint-redirected'
     except HTTPError as exc:
         reason = 'endpoint-auth-failed' if exc.code in (401, 403) else 'endpoint-unreachable'
         return 'fail', f'HTTP {exc.code} from /models', reason
@@ -3009,10 +3073,13 @@ def cmd_doctor(args) -> int:
     endpoint = None
     if endpoint_path:
         try:
-            endpoint = load_endpoint(checked_path(Path(endpoint_path)))
+            templates = []
+            endpoint = load_endpoint(checked_path(Path(endpoint_path)), templates=templates)
+            refuse_stored_key_in_templates(endpoint, templates, getattr(args, 'secrets_dir', None))
             add('endpoint-file', 'ok', f'{endpoint_path}: {endpoint["model"]} at host {endpoint.get("host_base_url",endpoint["base_url"])}; child {endpoint["base_url"]}')
         except (LabError, controls.ControlError, ValueError, OSError) as exc:
-            add('endpoint-file', 'fail', f'{endpoint_path}: {exc}')
+            endpoint = None
+            add('endpoint-file', 'fail', f'{endpoint_path}: {exc}', exc.reason if isinstance(exc, LabError) else '')
     else:
         add('endpoint-file', 'skip', 'No --endpoint given and no saved environment')
     if endpoint:
@@ -3023,8 +3090,10 @@ def cmd_doctor(args) -> int:
         elif st['active_source'] == 'missing':
             add('endpoint-key', 'fail', f'{name} not in environment or {st["store_path"]}', 'missing-secret', name=name)
         else:
-            add('endpoint-key', 'ok', f'{name} from {st["active_source"]} ({st["fingerprint"]})')
             key = secret_store.resolve_secret(name, getattr(args, 'secrets_dir', None))[0]
+            short = key_rules.skips_redaction([key])
+            add('endpoint-key', 'warn' if short else 'ok', f'{name} from {st["active_source"]} ({st["fingerprint"]})' + (
+                f'; fewer than {key_rules.MINIMUM_KEY_LENGTH} characters, so it is not removed from output' if short else ''))
         if key and not args.skip_network:
             status_, detail, reason = host_endpoint_check(endpoint, key)
             add('endpoint-host-reachability', status_, detail, reason, name=name)
@@ -3098,6 +3167,11 @@ def cmd_secrets(args) -> int:
                 value = secret_store.read_stdin_secret()
             else:
                 value = secret_store.prompt_secret(args.name)
+            if not getattr(args, 'allow_short_key', False):
+                try:
+                    secret_store.require_length(value)
+                except secret_store.SecretError as exc:
+                    raise LabError(str(exc), 'invalid-secret', remedy('invalid-secret')) from None
             path = secret_store.write_secret(args.name, value, store)
             print(json.dumps({'stored': args.name, 'path': str(path), 'mode': '0600',
                               'fingerprint': secret_store.fingerprint(value),
@@ -3456,6 +3530,9 @@ def parser():
     sec_set.add_argument('--stdin', action='store_true',
                          help='Read the key from standard input (default: hidden terminal prompt unless --from-file is set)')
     sec_set.add_argument('--from-file', help='Read the key from a local file (default: hidden terminal prompt unless --stdin is set)')
+    sec_set.add_argument('--allow-short-key', action='store_true',
+                         help=f'Accept a key of fewer than {key_rules.MINIMUM_KEY_LENGTH} characters, which is not removed from output '
+                              'and stays readable in local evidence (default: disabled)')
     sec_set.add_argument('--secrets-dir', help='Use this secret store (default: PI_LAB_SECRETS_DIR or per-user store)')
     sec_clear = sec_sub.add_parser('clear', help='Remove a stored key')
     sec_clear.add_argument('name', nargs='?', default='PI_API_KEY', help='Name the key to remove (default: %(default)s)')
@@ -3804,7 +3881,7 @@ def cli_failure(exc, phase=None):
 
 @secret_store.diagnostic_scope()
 def cli(argv=None):
-    OUTPUT.update(format='text', op=None, document=False)
+    OUTPUT.update(format='text', op=None, document=False, short_key=False)
     try:
         return main(argv)
     except KeyboardInterrupt:

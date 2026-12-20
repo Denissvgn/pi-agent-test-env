@@ -237,7 +237,7 @@ Requested/ingested values do not prove server enforcement, deterministic seeds,
 weights identity or inference timing. Text smoke does not qualify image input.
 
 Environment/config/session/secret state lives outside projects, with owner-only
-permissions and the key variable name in endpoint JSON, never its value. Exported
+permissions and the key variable name in endpoint JSON (`PI_API_KEY`, `*_API_KEY` or `*_TOKEN`), never its value. Exported
 credentials take precedence over the secure store. Check nonsecret status with
 `secrets status PI_API_KEY`. Keep keys out of prompts/plans/build contexts/receipts.
 Explicit `--endpoint FILE` bypasses session confirmation because that endpoint is

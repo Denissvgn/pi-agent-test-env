@@ -25,8 +25,10 @@ import sys
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, ProxyHandler, build_opener
+from urllib.request import Request, ProxyHandler
 import uuid
+import key_rules
+import no_redirects
 from pi_contract import model_configuration
 import release_contracts
 from context_contract import interpret_context, check_context
@@ -416,8 +418,8 @@ def preflight(config, chat=False, request_timeout=120):
     key = os.environ.get('PI_LAB_API_KEY', '')
     if not key:
         raise RuntimeError('PI_LAB_API_KEY is empty')
-    client = build_opener(ProxyHandler({}))
-    headers = {'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'}
+    client = no_redirects.opener(ProxyHandler({}))
+    headers = {'Authorization': key_rules.authorization(key), 'Content-Type': 'application/json'}
     def request(route, payload=None, server_root=False):
         data = None if payload is None else json.dumps(payload).encode()
         req = Request((base[:-3] if server_root else base) + route, data=data, headers=headers,
@@ -429,8 +431,14 @@ def preflight(config, chat=False, request_timeout=120):
                     raise RuntimeError('API response exceeded 4 MiB')
                 return json.loads(raw)
         except HTTPError as exc:
-            detail = exc.read(2000).decode(errors='replace').replace(key, '<REDACTED>')
+            detail = exc.read(2000).decode(errors='replace')
+            if key_rules.redactable(key):
+                detail = detail.replace(key, '<REDACTED>')
+            elif key in detail:  # servers quote the key that they reject
+                detail = 'the text of the response is withheld: it contains the key, which is too short to be removed'
             raise RuntimeError(f'HTTP {exc.code} from {route}: {detail}') from None
+        except no_redirects.EndpointRedirected as exc:
+            raise RuntimeError(f'{no_redirects.MARK}{route}: {exc.reason}') from None
         except URLError as exc:
             raise RuntimeError(f'Cannot reach API from the Pi container: {exc.reason}') from None
     t0 = time.monotonic()

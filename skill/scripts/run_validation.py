@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from diagnostics import LabError
+import input_rules
 import release_contracts
 
 
@@ -100,6 +101,7 @@ def _plan(lab, args, project) -> Admitted:
         document = lab.read_input(lab.load_endpoint_document, 'invalid-endpoint', lab.checked_path(Path(args.endpoint)))
         endpoint = lab.read_input(lab.normalize_endpoint, 'invalid-endpoint', document)
         args._checked_endpoint = copy.deepcopy(endpoint)
+        args._endpoint_templates = input_rules.templates(document)
         if args.network == egress.MODE:
             egress.admit(lab, args, endpoint, plan)
     _some_release(lab, args, profile, endpoint)

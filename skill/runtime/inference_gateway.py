@@ -14,6 +14,8 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+import key_rules
+
 MAX_BODY=2*1024*1024
 MAX_REPLY=64*1024*1024
 # A host atomic replacement can briefly hide the activation file inside the
@@ -184,7 +186,7 @@ class Scrubber:
         self.tokens=re.compile(token_prefix.encode()+b'[a-f0-9]{32}') if token_prefix else None
         self.patterns=set()
         for value in values:
-            if not value:continue
+            if not key_rules.redactable(value):continue
             self.patterns.add(value.encode());current={value}
             for unused in range(3):
                 current={json.dumps(text,ensure_ascii=ascii_only)[1:-1] for text in current for ascii_only in (True,False)}

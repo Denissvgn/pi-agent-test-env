@@ -81,11 +81,11 @@ class Host(unittest.TestCase):
         self.write('plan.json', PLAN)
         self.write('budgeted.json', BUDGETED)
         self.write('endpoint.json', {'base_url': 'http://example.invalid/v1', 'model': 'fixture-model', 'context_window': 8192,
-                                     'max_tokens': 1024, 'api_key_env': 'FIXTURE_ENDPOINT_KEY'})
+                                     'max_tokens': 1024, 'api_key_env': 'FIXTURE_ENDPOINT_API_KEY'})
         self.environment = {key: value for key, value in os.environ.items()
                             if not key.startswith(('PI_APP_', 'PI_LAB_', 'DOCKER_'))}
         self.environment.update(HOME=str(self.root / 'home'), PATH=f'{binary.parent}:/usr/bin:/bin', PYTHONDONTWRITEBYTECODE='1',
-                                PI_LAB_SECRETS_DIR=str(self.root / 'secrets'), FIXTURE_ENDPOINT_KEY='fixture-key-value')
+                                PI_LAB_SECRETS_DIR=str(self.root / 'secrets'), FIXTURE_ENDPOINT_API_KEY='fixture-key-value')
         self.engine()
 
     def write(self, name, value):

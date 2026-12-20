@@ -82,12 +82,12 @@ class CommandFailureRedactionTests(unittest.TestCase):
         endpoint = root / 'endpoint.json'
         endpoint.write_text(json.dumps({'base_url': ENDPOINT_URL.replace('/private/path', '/v1'),
                                         'model': 'fixture-model', 'context_window': 8192, 'max_tokens': 1024,
-                                        'api_key_env': 'FIXTURE_INFERENCE_KEY'}))
+                                        'api_key_env': 'FIXTURE_INFERENCE_API_KEY'}))
         environment = {'PI_LAB_DEBUG': debug, 'PI_LAB_SECRETS_DIR': str(root / 'secrets')}
         if source == 'env':
-            environment['FIXTURE_INFERENCE_KEY'] = INFERENCE_KEY
+            environment['FIXTURE_INFERENCE_API_KEY'] = INFERENCE_KEY
         else:
-            lab.secret_store.write_secret('FIXTURE_INFERENCE_KEY', INFERENCE_KEY, root / 'secrets')
+            lab.secret_store.write_secret('FIXTURE_INFERENCE_API_KEY', INFERENCE_KEY, root / 'secrets')
         errors = io.StringIO()
         with mock.patch.dict(os.environ, environment), mock.patch.object(lab, 'require_host', side_effect=failure), \
                 contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
@@ -141,14 +141,14 @@ class ReportedFailureRedactionTests(unittest.TestCase):
 
     def run_command(self, root, argv, source, listing_error=None, docker_error=None):
         endpoint = {'base_url': self.BASE_URL, 'model': 'fixture-model', 'context_window': 8192,
-                    'max_tokens': 1024, 'api_key_env': 'FIXTURE_INFERENCE_KEY'}
+                    'max_tokens': 1024, 'api_key_env': 'FIXTURE_INFERENCE_API_KEY'}
         path = root / 'endpoint.json'
         path.write_text(json.dumps(endpoint))
         environment = {'PI_LAB_SECRETS_DIR': str(root / 'secrets'), 'PI_LAB_DEBUG': '0'}
         if source == 'env':
-            environment['FIXTURE_INFERENCE_KEY'] = INFERENCE_KEY
+            environment['FIXTURE_INFERENCE_API_KEY'] = INFERENCE_KEY
         else:
-            lab.secret_store.write_secret('FIXTURE_INFERENCE_KEY', INFERENCE_KEY, root / 'secrets')
+            lab.secret_store.write_secret('FIXTURE_INFERENCE_API_KEY', INFERENCE_KEY, root / 'secrets')
         out, err = io.StringIO(), io.StringIO()
         echo = f'echo {INFERENCE_KEY} from {self.BASE_URL}'
         with contextlib.ExitStack() as stack:
@@ -157,7 +157,7 @@ class ReportedFailureRedactionTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(lab.lab_env, 'read_session', return_value={
                 'confirmed_fingerprint': lab.lab_env.fingerprint_of(endpoint)}))
             stack.enter_context(mock.patch.object(lab.lab_env, 'http_json', side_effect=ValueError(echo)))
-            stack.enter_context(mock.patch('urllib.request.build_opener', side_effect=OSError(echo)))
+            stack.enter_context(mock.patch('no_redirects.build_opener', side_effect=OSError(echo)))
             stack.enter_context(mock.patch.object(lab, 'docker_info', side_effect=lab.LabError(echo)))
             stack.enter_context(contextlib.redirect_stdout(out))
             stack.enter_context(contextlib.redirect_stderr(err))
@@ -167,7 +167,7 @@ class ReportedFailureRedactionTests(unittest.TestCase):
     def test_environment_reports_hide_the_resolved_key_and_endpoint_url(self):
         cases = (('check', 'env check --no-chat', 12, ('state', 'reason', 'detail')),
                  ('status', 'env status --session fixture', 12, None),
-                 ('discover', f'env discover --base-url {self.BASE_URL} --api-key-env FIXTURE_INFERENCE_KEY', 12,
+                 ('discover', f'env discover --base-url {self.BASE_URL} --api-key-env FIXTURE_INFERENCE_API_KEY', 12,
                   ('state', 'reason', 'detail')))
         for source in ('env', 'store'):
             for name, argv, expected, keys in cases:
@@ -202,13 +202,13 @@ class ReportedFailureRedactionTests(unittest.TestCase):
     def run_doctor(self, root, key, argv, patches, project_files=()):
         """doctor with a made-up key in the environment; returns its exit code, stdout and stderr."""
         endpoint = {'base_url': self.BASE_URL, 'model': 'fixture-model', 'context_window': 8192,
-                    'max_tokens': 1024, 'api_key_env': 'FIXTURE_INFERENCE_KEY'}
+                    'max_tokens': 1024, 'api_key_env': 'FIXTURE_INFERENCE_API_KEY'}
         (root / 'endpoint.json').write_text(json.dumps(endpoint))
         project = root / 'project'
         project.mkdir()
         for name in project_files:
             (project / name).write_text('synthetic')
-        environment = {'PI_LAB_SECRETS_DIR': str(root / 'secrets'), 'PI_LAB_DEBUG': '0', 'FIXTURE_INFERENCE_KEY': key}
+        environment = {'PI_LAB_SECRETS_DIR': str(root / 'secrets'), 'PI_LAB_DEBUG': '0', 'FIXTURE_INFERENCE_API_KEY': key}
         info = {'ServerVersion': '27.0.0', 'OSType': 'linux', 'Architecture': 'aarch64'}
 
         def docker(command, **named):
@@ -277,7 +277,7 @@ class ReportedFailureRedactionTests(unittest.TestCase):
         echo = f'echo {INFERENCE_KEY} from {self.BASE_URL}'
 
         def unreadable(*args, **named):
-            lab.secret_store.resolve_secret('FIXTURE_INFERENCE_KEY')  # an earlier step of the command resolved the key
+            lab.secret_store.resolve_secret('FIXTURE_INFERENCE_API_KEY')  # an earlier step of the command resolved the key
             raise lab.lab_env.EnvError('Saved environment is unreadable: ' + echo, 'broken', 'environment-corrupt')
 
         def refused(*args, **named):
@@ -288,10 +288,10 @@ class ReportedFailureRedactionTests(unittest.TestCase):
             with self.subTest(command=name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 endpoint = {'base_url': self.BASE_URL, 'model': 'fixture-model', 'context_window': 8192,
-                            'max_tokens': 1024, 'api_key_env': 'FIXTURE_INFERENCE_KEY'}
+                            'max_tokens': 1024, 'api_key_env': 'FIXTURE_INFERENCE_API_KEY'}
                 out, err = io.StringIO(), io.StringIO()
                 with contextlib.ExitStack() as stack:
-                    stack.enter_context(mock.patch.dict(os.environ, {'FIXTURE_INFERENCE_KEY': INFERENCE_KEY,
+                    stack.enter_context(mock.patch.dict(os.environ, {'FIXTURE_INFERENCE_API_KEY': INFERENCE_KEY,
                                                                      'PI_LAB_SECRETS_DIR': str(root / 'secrets')}))
                     if name == 'check':
                         stack.enter_context(mock.patch.object(lab.lab_env, 'load_saved', return_value=(endpoint, {})))

@@ -12,7 +12,9 @@ import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import ProxyHandler, build_opener
+from urllib.request import ProxyHandler
+
+import no_redirects
 
 
 def main():
@@ -34,9 +36,10 @@ def main():
         parser.error('Bound readiness to 1..600s and tests to 1..3600s')
     env = dict(os.environ)
     env['TEST_BASE_URL'] = f'{url.scheme}://{url.netloc}'
-    client = build_opener(ProxyHandler({}))
+    client = no_redirects.opener(ProxyHandler({}))
     service = subprocess.Popen(start, stdout=sys.stderr, stderr=sys.stderr, start_new_session=True, env=env)
     tester = None
+    redirected = None
     try:
         deadline = time.monotonic() + args.ready_timeout
         while True:
@@ -46,10 +49,14 @@ def main():
                 with client.open(args.ready_url, timeout=1) as response:
                     if 200 <= response.status < 300:
                         break
+                redirected = None
+            except no_redirects.EndpointRedirected as exc:
+                redirected = exc.reason  # not ready: name the address that answers itself
             except (HTTPError, URLError, TimeoutError, OSError):
-                pass
+                redirected = None
             if time.monotonic() >= deadline:
-                raise RuntimeError('Service did not become ready before the deadline')
+                raise RuntimeError('Service did not become ready before the deadline'
+                                   + (f': {redirected}; name the final address in --ready-url' if redirected else ''))
             time.sleep(0.1)
         tester = subprocess.Popen(tests, env=env, start_new_session=True)
         deadline = time.monotonic() + args.test_timeout

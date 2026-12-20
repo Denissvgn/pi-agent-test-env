@@ -111,7 +111,7 @@ class AuthenticatedExampleTests(unittest.TestCase):
             if operation['effect']=='publication':operation['max_request_seconds']=1
         (inputs/'source.json').write_bytes(c.canonical(source))
         for asset in ('content_scorer.py','expected.json'):(inputs/asset).write_bytes((HERE/asset).read_bytes())
-        endpoint={'base_url':'http://explicit-model.invalid/v1','model':'explicit-fixture-model','api_key_env':'MODEL_REFERENCE','context_window':1000000,'max_tokens':4096}
+        endpoint={'base_url':'http://explicit-model.invalid/v1','model':'explicit-fixture-model','api_key_env':'MODEL_API_KEY','context_window':1000000,'max_tokens':4096}
         (inputs/'endpoint.json').write_bytes(c.canonical(endpoint))
         compiled=preparation.compile_artifact(inputs/'source.json',self.root/'compiled',inputs/'runtime.json',endpoint_path=inputs/'endpoint.json')
         self.plan=compiled['plan'];(self.runroot/'plan.json').write_bytes(c.canonical(self.plan));self.stage=self.plan['stages'][0]

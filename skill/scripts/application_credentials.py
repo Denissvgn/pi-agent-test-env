@@ -6,7 +6,8 @@ import re
 import shutil
 import stat
 
-import secret_store
+import secret_store  # first: it makes runtime/ importable
+import key_rules
 import stage_control as controls
 import registry_diagnostics
 
@@ -101,11 +102,14 @@ def resolve(plan, endpoint, inference_key, store, project, runroot, in_place=Fal
 
 
 class Redactor:
-    """Exact values and up to three JSON-string escape layers, including overlaps."""
-    def __init__(self, values):
+    """Exact values and up to three JSON-string escape layers, including overlaps.
+
+    An inference key that is too short to be told from ordinary text is left out (key_rules.redactable). A caller
+    that promises to remove exactly the values it was given passes `short=True`."""
+    def __init__(self, values, short=False):
         patterns = set()
         for value in values:
-            if value:
+            if value and (short or key_rules.redactable(value)):
                 patterns.add(value.encode())
                 current = {value}
                 # Tool JSON may wrap a client's JSON-encoded value again. Bound

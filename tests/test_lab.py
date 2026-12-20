@@ -210,7 +210,7 @@ class FilesystemTests(unittest.TestCase):
 
 class EndpointTests(unittest.TestCase):
     def load(self, updates=None):
-        c = {'base_url': 'http://model-server:8000/v1', 'model': 'test-model', 'api_key_env': 'LOCAL_KEY', 'context_window': 32768, 'max_tokens': 4096}; c.update(updates or {})
+        c = {'base_url': 'http://model-server:8000/v1', 'model': 'test-model', 'api_key_env': 'LOCAL_API_KEY', 'context_window': 32768, 'max_tokens': 4096}; c.update(updates or {})
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'e'; p.write_text(json.dumps(c)); return lab.load_endpoint(p)
     def test_valid(self): self.assertEqual(self.load()['context_window'], 32768)

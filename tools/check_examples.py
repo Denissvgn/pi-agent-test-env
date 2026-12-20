@@ -123,7 +123,7 @@ def collect(source):
     with tempfile.TemporaryDirectory(prefix='pi-offline-definition-') as temporary:
         endpoint = Path(temporary) / 'endpoint.json'
         endpoint.write_text(json.dumps({'base_url': 'http://fixture.invalid/v1', 'model': 'synthetic-not-contacted',
-            'api_key_env': 'FIXTURE_KEY', 'context_window': 32768, 'max_tokens': 4096}))
+            'api_key_env': 'FIXTURE_API_KEY', 'context_window': 32768, 'max_tokens': 4096}))
         for name in ('application-baseline', 'integration-baseline'):
             spec = importlib.util.spec_from_file_location(name, source / 'examples' / name / 'configure.py')
             module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
@@ -154,7 +154,7 @@ def collect(source):
         folder = Path(temporary).resolve()
         endpoint = folder / 'endpoint.json'
         endpoint.write_text(json.dumps({'base_url':'http://synthetic-model.invalid/v1',
-            'model':'synthetic-not-contacted','api_key_env':'FIXTURE_REFERENCE',
+            'model':'synthetic-not-contacted','api_key_env':'FIXTURE_API_KEY',
             'context_window':262144,'max_tokens':8192}))
         spec = importlib.util.spec_from_file_location('checked_authenticated_configure',
             source/'examples/authenticated-application/configure.py')

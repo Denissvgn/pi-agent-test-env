@@ -33,7 +33,7 @@ class VariantArtifactTests(unittest.TestCase):
         source['stages'].append(second);self.fixture.write('source.json',source)
         first=pi_lab.normalize_endpoint(self.fixture.endpoint)
         second=pi_lab.normalize_endpoint({**self.fixture.endpoint,'model':'heterogeneous-review-model',
-            'api_key_env':'REVIEW_MODEL_REFERENCE','context_window':900000,'max_tokens':2048})
+            'api_key_env':'REVIEW_MODEL_API_KEY','context_window':900000,'max_tokens':2048})
         self.bindings={'participant':{'kind':'legacy','endpoint':first},'reviewer':{'kind':'legacy','endpoint':second}}
 
     def compile(self,name='variant',**changes):
@@ -118,7 +118,7 @@ class VariantArtifactTests(unittest.TestCase):
         result={}
         for name in self.bindings:
             config=indexed_fixture.config();config['endpoint'].update(context_window=1000000,max_tokens=4096,model=name+'-model')
-            config['credential']['name']='REFERENCE_'+name.upper()
+            config['credential']['name']='REFERENCE_'+name.upper()+'_API_KEY'
             selected.register(name,config)
             entry=selected.select(name);entry['authority_id']=str(uuid.uuid4())
             result[name]={'kind':'indexed','entry':entry}
@@ -184,7 +184,7 @@ class VariantArtifactTests(unittest.TestCase):
         for number,change in enumerate(('configuration','ir')):
             result=self.compile('tampered-'+str(number));root=result['root']
             if change=='configuration':
-                inference=self.json(root,'inference.json');inference['stages']['reviewer']['configuration']['api_key_env']='DIFFERENT_REFERENCE'
+                inference=self.json(root,'inference.json');inference['stages']['reviewer']['configuration']['api_key_env']='DIFFERENT_API_KEY'
                 self.rehash(root,{'inference.json':inference})
             else:
                 plan=copy.deepcopy(result['plan']);prompt=plan['stages'][0]['effective_prompt']

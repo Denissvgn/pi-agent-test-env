@@ -72,7 +72,7 @@ class ContextTests(unittest.TestCase):
             def __enter__(self):return self
             def __exit__(self,*a):pass
             def read(self,*a):return json.dumps(listing).encode()
-        with mock.patch.dict(os.environ,{'PI_LAB_API_KEY':'test-key'}),mock.patch.object(worker,'build_opener') as opener:
+        with mock.patch.dict(os.environ,{'PI_LAB_API_KEY':'test-key'}),mock.patch.object(worker.no_redirects,'opener') as opener:
             opener.return_value.open.return_value=Reply()
             with self.assertRaisesRegex(ValueError,'2048'):worker.preflight(config)
 
@@ -106,7 +106,7 @@ class RouteTests(unittest.TestCase):
             def __enter__(self):return self
             def __exit__(self,*a):pass
             def read(self,*a):return json.dumps(listing).encode()
-        with mock.patch.dict(os.environ,{'PI_LAB_API_KEY':'test-key'}),mock.patch.object(worker,'build_opener') as opener,mock.patch.object(worker,'emit'):
+        with mock.patch.dict(os.environ,{'PI_LAB_API_KEY':'test-key'}),mock.patch.object(worker.no_redirects,'opener') as opener,mock.patch.object(worker,'emit'):
             opener.return_value.open.return_value=Reply();worker.preflight(config)
             self.assertEqual(opener.return_value.open.call_args_list[0].args[0].full_url,config['base_url']+'/models')
 

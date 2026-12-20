@@ -55,7 +55,7 @@ class LatestRunPointerTests(unittest.TestCase):
         plan.write_text(json.dumps({'schema': 1, 'agents': [{'name': 'dev', 'prompt': 'Synthetic task', 'require_tools': []}],
                                     'checks': [{'name': 'oracle', 'argv': ['true']}]}))
         endpoint.write_text(json.dumps({'base_url': 'http://example.invalid/v1', 'model': 'fixture-model',
-                                        'context_window': 8192, 'max_tokens': 1024, 'api_key_env': 'FIXTURE_KEY'}))
+                                        'context_window': 8192, 'max_tokens': 1024, 'api_key_env': 'FIXTURE_API_KEY'}))
         return [operation, '--project', str(project), '--endpoint', str(endpoint),
                 *(['--plan', str(plan)] if operation == 'run' else []),
                 '--results-dir', str(results or self.results), '--platform', 'linux/arm64',

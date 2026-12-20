@@ -23,7 +23,7 @@ PLAN = {'schema': 1, 'required_paths': ['SPEC.md'],
         'agents': [{'name': 'dev', 'prompt': 'Read the specification', 'require_tools': ['read']}],
         'checks': [{'name': 'oracle', 'argv': ['true']}]}
 ENDPOINT = {'base_url': 'http://example.invalid/v1', 'model': 'fixture-model', 'context_window': 8192,
-            'max_tokens': 1024, 'api_key_env': 'FIXTURE_ENDPOINT_KEY'}
+            'max_tokens': 1024, 'api_key_env': 'FIXTURE_ENDPOINT_API_KEY'}
 ENVIRONMENT = {'schema': 1, 'required_commands': [], 'probes': []}
 LIMIT = 40
 COUNT = '''
@@ -33,7 +33,8 @@ counts = {}
 def hook(event, args):
     if event == 'open' and isinstance(args[0], str):
         for name, path in watch.items():
-            if os.path.realpath(args[0]) == path:
+            # A prompt file is opened through the descriptor of its directory, so by its last component.
+            if os.path.realpath(args[0]) == path or args[0] == os.path.basename(path):
                 counts[name] = counts.get(name, 0) + 1
 sys.addaudithook(hook)
 atexit.register(lambda: open(os.environ['COUNTS'], 'w').write(json.dumps(counts)))
@@ -57,7 +58,7 @@ class Fixture(unittest.TestCase):
         self.project.mkdir()
         (self.project / 'SPEC.md').write_text('specification')
         _, self.state, self.environment = fake_docker.install(self.root)
-        self.environment['FIXTURE_ENDPOINT_KEY'] = 'fixture-key-0123456789abcdef'
+        self.environment['FIXTURE_ENDPOINT_API_KEY'] = 'fixture-key-0123456789abcdef'
         self.plan, self.endpoint = self.root / 'plan.json', self.root / 'endpoint.json'
         self.plan.write_text(json.dumps(PLAN))
         self.endpoint.write_text(json.dumps(ENDPOINT))
@@ -144,19 +145,13 @@ class OnePassInputTests(Fixture):
             os.close(reader)
         self.assertLaunchedEverything(result)
 
-    def test_a_prompt_file_from_standard_input_as_a_pipe(self):
+    def test_a_prompt_file_is_no_such_input(self):
+        """A plan names a regular file in its own directory: standard input is refused and not waited for."""
         self.plan.write_text(json.dumps({**PLAN, 'agents': [{'name': 'dev', 'prompt_file': '/dev/stdin', 'require_tools': ['read']}]}))
-        resolvable = resolves('/dev/stdin', input='')
         result = self.run_cli(input='Read the specification')
-        self.assertAsTheBaseDid(result, resolvable, 'invalid-plan', 'FileNotFoundError')
-
-    def test_a_prompt_file_from_standard_input_as_a_file(self):
-        self.plan.write_text(json.dumps({**PLAN, 'agents': [{'name': 'dev', 'prompt_file': '/dev/stdin', 'require_tools': ['read']}]}))
-        prompt = self.root / 'prompt.md'
-        prompt.write_text('Read the specification')
-        with open(prompt) as redirected:
-            result = self.run_cli(stdin=redirected)
-        self.assertLaunchedEverything(result)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('BLOCKED [invalid-plan]', result.stderr)
+        self.assertEqual(self.launched(), [])
 
     def test_each_input_is_opened_as_often_as_before_the_check_existed(self):
         """The counts that the same command line had at the base of the offline check."""

@@ -55,12 +55,12 @@ class EnvironmentContractTests(unittest.TestCase):
 
 class GenericEndpointTests(unittest.TestCase):
     def load(self,update=None):
-        obj={'base_url':'${TEST_BASE}', 'model':'${TEST_MODEL}', 'context_window':16384,
-             'max_tokens':2048, 'api_key_env':'TEST_KEY'}
+        obj={'base_url':'${TEST_BASE_URL}', 'model':'${TEST_MODEL}', 'context_window':16384,
+             'max_tokens':2048, 'api_key_env':'TEST_API_KEY'}
         obj.update(update or {})
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)/'e.json';p.write_text(json.dumps(obj))
-            with mock.patch.dict(os.environ,{'TEST_BASE':'http://model-server:9000/v1','TEST_MODEL':'custom-served-id'}):
+            with mock.patch.dict(os.environ,{'TEST_BASE_URL':'http://model-server:9000/v1','TEST_MODEL':'custom-served-id'}):
                 return lab.load_endpoint(p)
 
     def test_model_not_tied_to_unsloth(self):

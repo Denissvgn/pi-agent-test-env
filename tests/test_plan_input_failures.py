@@ -33,9 +33,9 @@ class PlanInputFailureTests(unittest.TestCase):
             (root / 'link').symlink_to(root / 'valid')
             (root / 'endpoint.json').write_text(json.dumps({
                 'base_url': 'http://example.invalid/v1', 'model': 'fixture-model', 'context_window': 8192,
-                'max_tokens': 1024, 'api_key_env': 'FIXTURE_INFERENCE_KEY'}))
+                'max_tokens': 1024, 'api_key_env': 'FIXTURE_INFERENCE_API_KEY'}))
             env = {**os.environ, 'PYTHONPATH': str(SCRIPTS), 'PI_LAB_DEBUG': '0',
-                   'PI_LAB_SECRETS_DIR': str(root / 'secrets'), 'FIXTURE_INFERENCE_KEY': 'synthetic-inference'}
+                   'PI_LAB_SECRETS_DIR': str(root / 'secrets'), 'FIXTURE_INFERENCE_API_KEY': 'synthetic-inference'}
             # The offline check of a run validates the plan before any phase starts, so no phase is named.
             numeric = f'BLOCKED [invalid-plan]: {NAME_MESSAGE}'
             rows = [

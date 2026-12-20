@@ -22,12 +22,12 @@ import io, sys
 from unittest.mock import patch
 import pi_lab as lab
 
-endpoint = {'model': 'fixture', 'api_key_env': 'TEST_KEY', 'base_url': 'https://example.invalid/v1'}
+endpoint = {'model': 'fixture', 'api_key_env': 'TEST_API_KEY', 'base_url': 'https://example.invalid/v1'}
 with patch.object(lab, 'docker_info', side_effect=lab.LabError('offline', 'docker-error')), \\
      patch.object(lab, 'load_endpoint', return_value=endpoint), \\
      patch.object(lab.lab_env, 'load_saved', return_value=(endpoint, {})), \\
      patch.object(lab.lab_env, 'http_json', return_value=[]), \\
-     patch('urllib.request.build_opener') as opener:
+     patch('no_redirects.build_opener') as opener:
     opener.return_value.open.return_value = io.BytesIO(b'[]')
     sys.exit(lab.cli())
 """
@@ -46,7 +46,7 @@ class CommandFailureTests(unittest.TestCase):
             (root / 'link').symlink_to(plan)
             (root / 'encoding').write_bytes(b'\xff')
             scripts = Path(lab.__file__).parent
-            env = {**os.environ, 'PYTHONPATH': str(scripts), 'TEST_KEY': 'synthetic-inference',
+            env = {**os.environ, 'PYTHONPATH': str(scripts), 'TEST_API_KEY': 'synthetic-inference',
                    'PI_LAB_DEBUG': '0', 'PI_LAB_SECRETS_DIR': str(root / 'secrets')}
             direct = [sys.executable, str(scripts / 'pi_lab.py')]
             models = [sys.executable, '-c', MODEL_FIXTURE]

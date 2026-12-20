@@ -152,7 +152,7 @@ class Catalog:
         return value
 
     def register(self,identifier,config,expected_revision=None,default=False):
-        identifier=contract.identifier(identifier);normalized=contract.configuration(config,self.normalize)
+        identifier=contract.identifier(identifier);normalized=contract.configuration(config,self.normalize);contract.require_key_name(normalized)
         if expected_revision is not None:contract.integer(expected_revision)
         with self.locked():
             document=self._load();old=next((e for e in document['entries'] if e['id']==identifier),None)
@@ -225,7 +225,7 @@ class Catalog:
     def confirm(self,identifier,session):
         session=lab_env.resolve_session(session)
         with self.locked():
-            e=self._selected(self._load(),identifier);secret=self._secret(e['configuration']);contract.secret_free(e,[secret]);record=self._approvals()
+            e=self._selected(self._load(),identifier);contract.require_key_name(e['configuration']);secret=self._secret(e['configuration']);contract.secret_free(e,[secret]);record=self._approvals()
             bindings=record['sessions'].setdefault(session,{})
             existing=bindings.get(e['incarnation']);tag=self._tag(e,secret,self._authority_key(create=True))
             if (not existing or existing.get('fingerprint')!=e['fingerprint'] or existing.get('tag')!=tag):
@@ -243,7 +243,7 @@ class Catalog:
         if approval is None:raise IndexedError('environment-unconfirmed')
         if time.time()-approval['confirmed_at']>lab_env.SESSION_TTL_SECONDS:raise IndexedError('environment-unconfirmed')
         if approval.get('fingerprint')!=entry['fingerprint']:raise IndexedError('environment-configuration-changed')
-        secret=self._secret(current['configuration'])
+        contract.require_key_name(current['configuration']);secret=self._secret(current['configuration'])
         contract.secret_free(current,[secret])
         if not hmac.compare_digest(approval.get('tag',''),self._tag(current,secret,self._authority_key())):
             raise IndexedError('inference-authority-changed')

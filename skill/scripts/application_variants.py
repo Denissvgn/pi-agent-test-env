@@ -43,7 +43,7 @@ def _binding(kind,binding):
             configuration=canonical['configuration'];endpoint=configuration['endpoint']
         elif kind=='legacy':
             configuration=copy.deepcopy(binding)
-            if pi_lab.normalize_endpoint(configuration)!=configuration:raise VariantError()
+            if pi_lab.normalize_endpoint(configuration,recorded=True)!=configuration:raise VariantError()
             canonical=configuration;endpoint=configuration
             for field,limit in (('base_url',4096),('host_base_url',4096),('model',512),('api_key_env',128)):
                 c.text(endpoint[field],'/variant/binding/'+field,limit)

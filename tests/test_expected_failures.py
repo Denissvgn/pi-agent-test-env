@@ -132,9 +132,9 @@ class RunCases(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
             root = Path(td)
             (root / 'endpoint.json').write_text(json.dumps({'base_url': 'http://example.invalid/v1', 'model': 'fixture-model',
-                                                           'context_window': 8192, 'max_tokens': 1024, 'api_key_env': 'FIXTURE_KEY'}))
+                                                           'context_window': 8192, 'max_tokens': 1024, 'api_key_env': 'FIXTURE_API_KEY'}))
             (root / 'project').mkdir()
-            stack.enter_context(mock.patch.dict(os.environ, {'PI_LAB_SECRETS_DIR': str(root / 'secrets'), 'FIXTURE_KEY': 'k' * 20}))
+            stack.enter_context(mock.patch.dict(os.environ, {'PI_LAB_SECRETS_DIR': str(root / 'secrets'), 'FIXTURE_API_KEY': 'k' * 20}))
             stack.enter_context(mock.patch.object(lab, 'docker_info', return_value=info))
             stack.enter_context(mock.patch.object(lab, 'command', side_effect=docker))
             stack.enter_context(mock.patch.object(lab, 'require_host', return_value={}))

@@ -43,7 +43,7 @@ PLAN = {'schema': 1, 'name': 'fixture',
         'agents': [{'name': 'dev', 'prompt': 'Synthetic task', 'require_tools': []}],
         'checks': [{'name': 'oracle', 'argv': ['true']}]}
 ENDPOINT = {'base_url': 'http://example.invalid/v1', 'model': 'fixture-model', 'context_window': 8192,
-            'max_tokens': 1024, 'api_key_env': 'FIXTURE_ENDPOINT_KEY'}
+            'max_tokens': 1024, 'api_key_env': 'FIXTURE_ENDPOINT_API_KEY'}
 MISSING = 'run needs '
 
 
@@ -85,7 +85,7 @@ class Fixture(unittest.TestCase):
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith(('PI_APP_', 'PI_LAB_')) and key not in ('PI_API_KEY', 'DOCKER_HOST')}
         environment.update(HOME=str(self.home), PI_LAB_SECRETS_DIR=str(self.secrets), PI_API_KEY=CANARY,
-                           FIXTURE_ENDPOINT_KEY=ENDPOINT_CANARY, PI_LAB_ENVIRONMENT_CANARY=ENV_CANARY)
+                           FIXTURE_ENDPOINT_API_KEY=ENDPOINT_CANARY, PI_LAB_ENVIRONMENT_CANARY=ENV_CANARY)
         patcher = mock.patch.dict(os.environ, environment, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -216,7 +216,7 @@ class RefusalTests(Fixture):
         (self.root / 'needs-path.json').write_text(json.dumps({**PLAN, 'required_paths': ['SPEC.md', 'missing.txt']}))
         (self.root / 'bad-cwd.json').write_text(json.dumps(
             {**PLAN, 'checks': [{'name': 'oracle', 'argv': ['true'], 'cwd': 'nowhere'}]}))
-        for name, reference in (('credentials', 'APP_TOKEN'), ('credentials-key', 'FIXTURE_ENDPOINT_KEY')):
+        for name, reference in (('credentials', 'APP_TOKEN'), ('credentials-key', 'FIXTURE_ENDPOINT_API_KEY')):
             (self.root / (name + '.json')).write_text(json.dumps({**PLAN, 'agents': [
                 {**PLAN['agents'][0], 'application_secrets': {'PI_APP_TOKEN': reference}}]}))
         inside = self.project / 'secrets'
@@ -659,12 +659,12 @@ class DryRunTests(Fixture):
                 for canary in (CANARY, ENDPOINT_CANARY, APPLICATION_CANARY, ENV_CANARY):
                     self.assertNotIn(canary, out)
                     self.assertNotIn(canary, err)
-                self.assertEqual(document['secrets']['inference_key_variable'], 'FIXTURE_ENDPOINT_KEY')
+                self.assertEqual(document['secrets']['inference_key_variable'], 'FIXTURE_ENDPOINT_API_KEY')
                 self.assertEqual(document['secrets']['application_credentials'], {'dev': ['PI_APP_TOKEN']})
                 agent = next(stage for stage in document['stages'] if stage['kind'] == 'agent')
                 self.assertIn('PI_APP_TOKEN', agent['docker_arguments'])
                 self.assertIn('PI_LAB_API_KEY', agent['docker_arguments'])
-                self.assertEqual(document['endpoint']['api_key_env'], 'FIXTURE_ENDPOINT_KEY')
+                self.assertEqual(document['endpoint']['api_key_env'], 'FIXTURE_ENDPOINT_API_KEY')
 
     def test_the_document_says_what_only_a_real_run_checks_about_the_host(self):
         document, _, _ = self.dry()
@@ -673,9 +673,9 @@ class DryRunTests(Fixture):
             self.assertIn(what, text)
 
     def test_a_template_of_the_endpoint_file_is_shown_as_written(self):
-        # The key variable inside a URL template: the value must not reach the document.
-        template = 'http://example.invalid/${FIXTURE_ENDPOINT_KEY}/v1'
-        self.endpoint.write_text(json.dumps({**ENDPOINT, 'base_url': template, 'model': 'model-${FIXTURE_ENDPOINT_KEY}'}))
+        # A variable with a canary value inside a URL template: the value must not reach the document.
+        template = 'http://example.invalid/${PI_LAB_ENVIRONMENT_CANARY}/v1'
+        self.endpoint.write_text(json.dumps({**ENDPOINT, 'base_url': template, 'model': 'model-${PI_LAB_ENVIRONMENT_CANARY}'}))
         for fmt in ('text', 'json'):
             with self.subTest(format=fmt):
                 document, out, err = self.dry(fmt=fmt)
@@ -683,7 +683,7 @@ class DryRunTests(Fixture):
                     self.assertNotIn(canary, out + err)
                 view = document['endpoint']
                 self.assertEqual((view['base_url'], view['host_base_url'], view['model']),
-                                 (template, template, 'model-${FIXTURE_ENDPOINT_KEY}'))
+                                 (template, template, 'model-${PI_LAB_ENVIRONMENT_CANARY}'))
                 self.assertEqual(view['templates']['fields'], ['base_url', 'host_base_url', 'model'])
 
     def test_a_plain_endpoint_has_no_template_note(self):

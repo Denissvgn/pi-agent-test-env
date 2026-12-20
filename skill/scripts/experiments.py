@@ -83,7 +83,7 @@ def scorer_identity(plan):
     return identities
 
 
-def validate(path,lab,endpoint_path=None,catalog=None,*,secrets_dir=None):
+def validate(path,lab,endpoint_path=None,catalog=None,*,secrets_dir=None,recorded_endpoints=False):
     path=Path(path).absolute();value=read_json(path);base=path.parent
     if value.get('document_type')=='application_experiment_source':
         import application_experiments
@@ -147,11 +147,11 @@ def validate(path,lab,endpoint_path=None,catalog=None,*,secrets_dir=None):
         if name in seen:raise ExperimentError('Duplicate variant label')
         seen.add(name)
         selected=input_path(base,variant['endpoint']) if variant.get('endpoint') else Path(endpoint_path or lab_env.endpoint_path())
-        endpoint=lab.load_endpoint(selected)
+        templates=[];endpoint=lab.load_endpoint(selected,recorded=recorded_endpoints,templates=templates)
         suffix=variant.get('prompt_suffix','')
         if not isinstance(suffix,str) or len(suffix.encode())>8192:raise ExperimentError('Variant prompt_suffix must be at most 8 KiB')
         profile=agent_profiles.load(input_path(base,variant['agent_profile'])) if variant.get('agent_profile') else agent_profiles.builtin()
-        variants.append({'name':name,'endpoint':endpoint,'prompt_suffix':suffix,'agent_profile':profile,'profile_explicit':bool(variant.get('agent_profile')),
+        variants.append({'name':name,'endpoint':endpoint,'endpoint_templates':templates,'prompt_suffix':suffix,'agent_profile':profile,'profile_explicit':bool(variant.get('agent_profile')),
                          'endpoint_origin':'explicit' if variant.get('endpoint') or endpoint_path else 'saved_environment'})
     if value['baseline'] not in seen:raise ExperimentError('Declared baseline is absent')
     result={'schema':value['schema'],'name':value['name'],'baseline':value['baseline'],'repetitions':value['repetitions'],
@@ -179,7 +179,7 @@ def plan_path_map(experiment_id,pairs):
     return paths
 
 
-def prepare(path,destination,lab,endpoint_path=None,session=None,catalog=None,*,secrets_dir=None):
+def prepare(path,destination,lab,endpoint_path=None,session=None,catalog=None,*,secrets_dir=None,recorded_endpoints=False):
     if read_json(path).get('document_type')=='application_experiment_source':
         import application_experiments
         return application_experiments.prepare(path,destination,lab,endpoint_path,session,catalog,secrets_dir=secrets_dir)
@@ -187,7 +187,8 @@ def prepare(path,destination,lab,endpoint_path=None,session=None,catalog=None,*,
         if endpoint_path is not None:raise ExperimentError('Indexed experiment cannot accept an endpoint override')
         import indexed_experiments
         return indexed_experiments.prepare(path,destination,lab,session,catalog)
-    definition=validate(path,lab,endpoint_path)
+    definition=validate(path,lab,endpoint_path,recorded_endpoints=recorded_endpoints)
+    for variant in definition['variants']:lab.refuse_stored_key_in_templates(variant['endpoint'],variant['endpoint_templates'],secrets_dir)
     lexical=Path(destination).expanduser().absolute();root=lexical.resolve()
     for case in definition['cases']:
         project=Path(case['project'])
@@ -629,7 +630,7 @@ def execute(root,lab,session=None,runner=None,resume=False,retry_trial=None,clea
             for cell in work:
                 if cell['endpoint_origin']=='saved_environment':
                     approved=lab.load_endpoint(lab_env.require_ready(session))
-                    frozen=lab.load_endpoint(root/cell['endpoint'])
+                    frozen=lab.load_endpoint(root/cell['endpoint'],recorded=True)
                     if lab_env.fingerprint_of(approved)!=lab_env.fingerprint_of(frozen):raise ExperimentError('Confirmed saved environment differs from frozen configuration; prepare a new experiment')
             if work:
                 admission_args = trial_args(root, metadata, work[0], lab, session)
@@ -642,7 +643,7 @@ def execute(root,lab,session=None,runner=None,resume=False,retry_trial=None,clea
                     for cell in work:
                         profile = agent_profiles.load(root / cell['agent_profile'])
                         agent_profiles.admit(profile, selected['release'])
-                        lab.pi_contract.model_configuration(lab.load_endpoint(root / cell['endpoint']), selected['release'])
+                        lab.pi_contract.model_configuration(lab.load_endpoint(root / cell['endpoint'], recorded=True), selected['release'])
                 # Admission is complete before any trial attempt can be reserved.
                 controls.atomic(root/'admission.json', {
                     'schema': 1, 'image': image['id'], 'release_contract': selected,

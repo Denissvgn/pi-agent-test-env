@@ -37,7 +37,7 @@ class InPlaceAdmissionTests(unittest.TestCase):
         self.endpoint = self.root / 'endpoint.json'
         self.endpoint.write_text(json.dumps({
             'base_url': 'http://fixture.invalid/v1', 'model': 'synthetic',
-            'api_key_env': 'FIXTURE_KEY', 'context_window': 4096, 'max_tokens': 64}))
+            'api_key_env': 'FIXTURE_API_KEY', 'context_window': 4096, 'max_tokens': 64}))
         self.plan = self.root / 'plan.json'
         self.plan.write_text(json.dumps({'schema': 1,
             'agents': [{'prompt': 'Synthetic boundary fixture.', 'tools': ['read'], 'require_tools': ['read']}],

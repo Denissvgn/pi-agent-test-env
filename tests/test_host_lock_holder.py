@@ -75,7 +75,7 @@ class HostLockHolderTests(unittest.TestCase):
         plan.write_text(json.dumps({'schema': 1, 'agents': [{'name': 'dev', 'prompt': 'Synthetic task', 'require_tools': []}],
                                     'checks': [{'name': 'oracle', 'argv': ['true']}]}))
         endpoint.write_text(json.dumps({'base_url': 'http://example.invalid/v1', 'model': 'fixture-model',
-                                        'context_window': 8192, 'max_tokens': 1024, 'api_key_env': 'FIXTURE_KEY'}))
+                                        'context_window': 8192, 'max_tokens': 1024, 'api_key_env': 'FIXTURE_API_KEY'}))
         argv = ['run', '--project', str(project), '--plan', str(plan), '--endpoint', str(endpoint),
                 '--results-dir', str(self.root/(name+'-results')), '--platform', 'linux/arm64']
         return argv + (['--lock-file', str(lease)] if lease else [])

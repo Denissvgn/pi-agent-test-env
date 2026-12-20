@@ -4,7 +4,7 @@ Read site by site: what went wrong, whose fault it is (the caller's input is con
 runner itself is infrastructure) and so which code the site carries. '<computed>' marks a code that the site
 computes; those are checked where they are computed."""
 
-FILES = ('application_dispatch.py', 'builder.py', 'egress.py', 'experiments.py', 'pi_lab.py', 'run_preview.py', 'run_validation.py', 'segments.py', 'stage_control.py')
+FILES = ('application_dispatch.py', 'builder.py', 'egress.py', 'experiments.py', 'input_rules.py', 'pi_lab.py', 'run_preview.py', 'run_validation.py', 'segments.py', 'stage_control.py')
 
 SITES = {
     ('application_dispatch.py', '_reserved_outputs', "'Declared output already exists'"): (('invalid-plan',), ('configuration',)),
@@ -150,6 +150,14 @@ SITES = {
     ('experiments.py', 'verify_plan_ownership', "'Missing frozen plan path'"): (('experiment-state-unsafe',), ('infrastructure',)),
     ('experiments.py', 'verify_plan_ownership', "'Missing frozen plan: ' + path"): (('experiment-state-unsafe',), ('infrastructure',)),
     ('experiments.py', 'verify_plan_ownership', "'Unsafe frozen profile path'"): (('experiment-state-unsafe',), ('infrastructure',)),
+    ('input_rules.py', 'expand', "'Expected a string parameter'"): (('invalid-endpoint',), ('configuration',)),
+    ('input_rules.py', 'read_prompt', "'Prompt file must be a string path'"): (('invalid-plan',), ('configuration',)),
+    ('input_rules.py', 'refuse', "f'The prompt file of agent {agent} {rule}'"): (('invalid-plan',), ('configuration',)),
+    ('input_rules.py', 'refuse_expanded_secrets', "f'${{{name}}} is not expanded: its value is the key of this endpoint o"): (('invalid-endpoint',), ('configuration',)),
+    ('input_rules.py', 'replace', 'f"${{{name}}} is not expanded: {EXPANSION_RULE}. Rename the variable t'): (('invalid-endpoint',), ('configuration',)),
+    ('input_rules.py', 'replace', "f'${{{name}}} is not expanded: the name says that the variable holds a"): (('invalid-endpoint',), ('configuration',)),
+    ('input_rules.py', 'replace', "f'Export {name} or replace the template value before running'"): (('invalid-endpoint',), ('configuration',)),
+    ('input_rules.py', 'require_key_name', 'key_name_refusal(name)'): (('invalid-endpoint',), ('configuration',)),
     ('pi_lab.py', 'require_lease_outside_project', "'The host admission lock must remain outside the project'"): (('path-inside-project',), ('configuration',)),
     ('pi_lab.py', '_cmd_extend_budget', "'wait-seconds must be finite and 0..10'"): (('invalid-arguments',), ('configuration',)),
     ('pi_lab.py', '_cmd_patch_session', "'No safe host writer lease recorded; patching unsupported'"): (('unsafe-workspace-patch',), ('configuration',)),
@@ -198,6 +206,7 @@ SITES = {
     ('pi_lab.py', 'check_project_contract', "f'Required/protected project path is missing: {name}; adapt the plan b"): (('project-missing',), ('configuration',)),
     ('pi_lab.py', 'checked_path', "'Docker bind source paths containing commas or newlines are not suppor"): (('path-unsupported',), ('configuration',)),
     ('pi_lab.py', 'cmd_secrets', 'str(exc) <- secret_store.write_secret'): (('missing-secret',), ('configuration',)),
+    ('pi_lab.py', 'cmd_secrets', 'str(exc) <- secret_store.require_length'): (('invalid-secret',), ('configuration',)),
     ('pi_lab.py', 'status_view', "'Unknown/ambiguous stage'"): (('invalid-stage-control',), ('configuration',)),
     ('pi_lab.py', 'command', "f'{argv[0]}: {exc}'"): (('command-failed',), ('infrastructure',)),
     ('pi_lab.py', 'command', "result.stderr.strip() or result.stdout.strip() or f'Command exited {re"): (('command-failed',), ('infrastructure',)),
@@ -217,7 +226,6 @@ SITES = {
     ('pi_lab.py', 'ensure_image', "f'Invalid apt package spec: {package}'"): (('invalid-build-input',), ('configuration',)),
     ('pi_lab.py', 'ensure_image', 'str(exc) <- release_contracts.contract'): (('unsupported-pi-release',), ('configuration',)),
     ('pi_lab.py', 'ensure_image', 'str(exc) <- resolve_base'): (('invalid-build-input',), ('configuration',)),
-    ('pi_lab.py', 'expand_parameter', "'Expected a string parameter'"): (('invalid-endpoint',), ('configuration',)),
     ('pi_lab.py', 'find_run_dir', "f'No runs found in {results}'"): (('run-not-found',), ('configuration',)),
     ('pi_lab.py', 'require_run_directory', "'No run directory to watch: pass the run directory status printed'"): (('run-not-found',), ('configuration',)),
     ('pi_lab.py', 'image_info', "'Image declares VOLUME entries; implicit writable mounts violate this "): (('image-unsafe',), ('configuration',)),
@@ -257,7 +265,7 @@ SITES = {
     ('pi_lab.py', 'normalize_endpoint', "f'{route} must be a URL string'"): (('invalid-endpoint',), ('configuration',)),
     ('pi_lab.py', 'normalize_endpoint', "f'{route} requires a Chat Completions URL ending in /v1'"): (('invalid-endpoint',), ('configuration',)),
     ('pi_lab.py', 'normalize_endpoint', 'str(exc) <- pi_contract.sampling_settings'): (('invalid-endpoint',), ('configuration',)),
-    ('pi_lab.py', 'preflight_only', 'load_endpoint'): (('invalid-endpoint',), ('configuration',)),
+    ('pi_lab.py', 'refuse_redirect', "f'The model endpoint was not used: {redirected}'"): (('endpoint-redirected',), ('endpoint',)),
     ('pi_lab.py', 'preflight_only', 'str(exc) <- pi_contract.model_configuration'): (('unsupported-pi-settings',), ('configuration',)),
     ('pi_lab.py', 'probe_image', "'Image probe did not produce valid JSON'"): (('image-probe-failed',), ('configuration',)),
     ('pi_lab.py', 'probe_image', "f'Image capability probe failed: {detail}'"): (('image-probe-failed',), ('configuration',)),
@@ -266,7 +274,6 @@ SITES = {
     ('pi_lab.py', 'project_hashes', "f'Project file cannot be hashed: {printable(name)} ({exc.strerror or t"): (('project-unreadable',), ('configuration',)),
     ('pi_lab.py', 'read_input', 'str(exc) <- loader'): (('<computed>',), ('',)),
     ('pi_lab.py', 'register_command_modules', "f'command module {name!r} cannot be registered: its register is a {typ"): (('internal-error',), ('infrastructure',)),
-    ('pi_lab.py', 'replace', "f'Export {name} or replace the template value before running'"): (('invalid-endpoint',), ('configuration',)),
     ('pi_lab.py', 'require_engine', 'PODMAN_MESSAGE'): (('unsupported-engine', 'unsupported-engine'), ('infrastructure', 'infrastructure')),
     ('pi_lab.py', 'require_engine', "f'Docker Engine {shown} is older than {host_support.MINIMUM_ENGINE_TEX"): (('docker-too-old',), ('infrastructure',)),
     ('pi_lab.py', 'require_platform_features', "f'A native linux/arm64 Docker daemon is needed for {host_support.descr"): (('feature-requires-arm64',), ('configuration',)),
@@ -320,12 +327,10 @@ SITES = {
     ('pi_lab.py', 'validate_plan', "'Plan schema must be 1'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'validate_plan', "'Prompt dependency exceeds its bound'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'validate_plan', "'Prompt dependency is not UTF-8'"): (('invalid-plan',), ('configuration',)),
-    ('pi_lab.py', 'validate_plan', "'Prompt file must be a string path'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'validate_plan', "'Scorers are independent checks only'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'validate_plan', "'Tool allowlists must be string arrays'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'validate_plan', "'Unknown plan field'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'validate_plan', "'access must be ro or rw'"): (('invalid-plan',), ('configuration',)),
-    ('pi_lab.py', 'validate_plan', 'f"The prompt file of agent {t.get(\'name\', \'?\')} cannot be read as UTF-'): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'validate_plan', "f'Invalid {name}'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'validate_plan', "f'Plan {field} must be an array'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'validate_plan', "f'Unknown field in agent {i}'"): (('invalid-plan',), ('configuration',)),

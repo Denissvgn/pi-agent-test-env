@@ -20,7 +20,7 @@ class CatalogTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
         self.catalog=inference_catalog.Catalog(pi_lab.normalize_endpoint,self.root/'catalog',self.root/'store')
-        secret_store.write_secret('SYNTHETIC_REFERENCE','synthetic-authority-one',self.root/'store')
+        secret_store.write_secret('SYNTHETIC_REFERENCE_API_KEY','synthetic-authority-one',self.root/'store')
         self.catalog.register('alpha',config())
     def test_listing_is_metadata_only_and_does_not_resolve_keys(self):
         with patch.object(secret_store,'read_secret',side_effect=AssertionError('must not resolve')):
@@ -30,19 +30,19 @@ class CatalogTests(unittest.TestCase):
         self.catalog.confirm('alpha','fixture');binding=self.catalog.freeze('alpha','fixture')
         self.assertEqual(self.catalog.admit(binding,'fixture'),'synthetic-authority-one')
         self.assertNotIn('synthetic-authority-one',json.dumps(binding))
-        secret_store.write_secret('SYNTHETIC_REFERENCE','synthetic-authority-two',self.root/'store')
+        secret_store.write_secret('SYNTHETIC_REFERENCE_API_KEY','synthetic-authority-two',self.root/'store')
         with self.assertRaisesRegex(contract.IndexedError,'Reauthorize'):self.catalog.admit(binding,'fixture')
         self.catalog.confirm('alpha','fixture')
         with self.assertRaises(contract.IndexedError):self.catalog.admit(binding,'fixture')
         self.assertEqual(self.catalog.admit(self.catalog.freeze('alpha','fixture'),'fixture'),'synthetic-authority-two')
     def test_store_binding_does_not_accept_ambient_override(self):
-        with patch.dict(os.environ,{'SYNTHETIC_REFERENCE':'synthetic-other-env-value'}):
+        with patch.dict(os.environ,{'SYNTHETIC_REFERENCE_API_KEY':'synthetic-other-env-value'}):
             self.catalog.confirm('alpha','fixture');self.assertEqual(self.catalog.admit(self.catalog.freeze('alpha','fixture'),'fixture'),'synthetic-authority-one')
     def test_env_binding_does_not_fallback_to_store(self):
         changed=config();changed['credential']['source']='env';self.catalog.register('alpha',changed,1)
         with patch.dict(os.environ,{},clear=True):
             with self.assertRaises(contract.IndexedError):self.catalog.confirm('alpha','fixture')
-        with patch.dict(os.environ,{'SYNTHETIC_REFERENCE':'synthetic-env-only'}):
+        with patch.dict(os.environ,{'SYNTHETIC_REFERENCE_API_KEY':'synthetic-env-only'}):
             self.catalog.confirm('alpha','fixture');binding=self.catalog.freeze('alpha','fixture')
         with patch.dict(os.environ,{},clear=True):
             with self.assertRaises(contract.IndexedError):self.catalog.admit(binding,'fixture')
@@ -94,7 +94,7 @@ class CatalogTests(unittest.TestCase):
         os.chmod(self.catalog.root,0o755)
         with self.assertRaises(contract.IndexedError):self.catalog.list()
         os.chmod(self.catalog.root,0o700)
-        path=secret_store.secret_path('SYNTHETIC_REFERENCE',self.root/'store');os.link(path,self.root/'duplicate-secret')
+        path=secret_store.secret_path('SYNTHETIC_REFERENCE_API_KEY',self.root/'store');os.link(path,self.root/'duplicate-secret')
         with self.assertRaises(contract.IndexedError):self.catalog.confirm('alpha','fixture')
 
     def test_unchanged_expired_confirmation_renews_without_rebinding(self):
@@ -128,13 +128,13 @@ class CatalogTests(unittest.TestCase):
 
     def test_store_source_preserves_existing_character_limit_for_utf8_values(self):
         value='é'*secret_store.MAX_LEN
-        secret_store.write_secret('SYNTHETIC_REFERENCE',value,self.root/'store')
+        secret_store.write_secret('SYNTHETIC_REFERENCE_API_KEY',value,self.root/'store')
         self.catalog.confirm('alpha','fixture');binding=self.catalog.freeze('alpha','fixture')
         self.assertEqual(self.catalog.admit(binding,'fixture'),value)
 
     def test_changed_store_location_requires_reauthorization_even_for_same_value(self):
         self.catalog.confirm('alpha','fixture');binding=self.catalog.freeze('alpha','fixture')
-        secret_store.write_secret('SYNTHETIC_REFERENCE','synthetic-authority-one',self.root/'other-store')
+        secret_store.write_secret('SYNTHETIC_REFERENCE_API_KEY','synthetic-authority-one',self.root/'other-store')
         other=inference_catalog.Catalog(pi_lab.normalize_endpoint,self.catalog.root,self.root/'other-store')
         with self.assertRaises(contract.IndexedError) as caught:other.admit(binding,'fixture')
         self.assertEqual(caught.exception.reason,'inference-authority-changed')

@@ -29,7 +29,7 @@ PLAN = {'schema': 1, 'required_paths': ['SPEC.md'],
         'checks': [{'name': 'oracle', 'argv': ['true'], 'timeout_seconds': 55},
                    {'name': 'second', 'argv': ['true'], 'timeout_seconds': 66}]}
 ENDPOINT = {'base_url': 'http://example.invalid/v1', 'model': 'fixture-model', 'context_window': 8192,
-            'max_tokens': 1024, 'api_key_env': 'FIXTURE_ENDPOINT_KEY'}
+            'max_tokens': 1024, 'api_key_env': 'FIXTURE_ENDPOINT_API_KEY'}
 UUID = r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 DAEMON_PLATFORM = 'linux/arm64'
 REPORTED_CHROMIUM = '/opt/reported/chromium'
@@ -60,7 +60,7 @@ class Case(unittest.TestCase):
     def both(self, *extra, expect=None):
         """The dry run, then the run; returns (document, launches, timeouts, run directory)."""
         _, state, environment = fake_docker.install(self.root, **self.options)
-        environment['FIXTURE_ENDPOINT_KEY'] = 'fixture-key-0123456789abcdef'
+        environment['FIXTURE_ENDPOINT_API_KEY'] = 'fixture-key-0123456789abcdef'
         environment['PI_API_KEY'] = 'ambient-key-fedcba9876543210'
         dry = fake_docker.run_command_line(self.command(*extra, '--dry-run', '--format', 'json'),
                                            home=self.home, environment=environment)

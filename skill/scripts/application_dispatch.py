@@ -276,7 +276,9 @@ def execute(args,attempt,lab):
     key=lab.endpoint_secret(endpoint,args) if indexed or remote else args._application_key
     preflight=lab.run_stage(args,image['id'],runroot,workspace,'preflight',['preflight'],endpoint=endpoint,secret=key,timeout=150,redaction_secrets=values)
     attempt.process(preflight)
-    if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:raise lab.LabError('Application inference admission failed; inspect preflight/stderr.log','preflight-failed')
+    if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:
+        lab.refuse_redirect(runroot,'preflight')
+        raise lab.LabError('Application inference admission failed; inspect preflight/stderr.log','preflight-failed')
     summary['infrastructure'].update(status='ready',phase='agents')
     completed={};projections={};sealed_inputs={};any_failed=False;any_recovered=False
     incoming={(item['stage_id'],item['artifact_id']) for stage in plan['stages'] for item in stage['input_artifacts']}

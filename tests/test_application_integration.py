@@ -25,7 +25,7 @@ class ApplicationIntegrationTests(unittest.TestCase):
             definition=configure.definitions('sha256:'+'a'*64)['baseline.experiment.json']
             for case in definition['cases']:case['project']=str(project)
             path=base/'definition.json';path.write_text(json.dumps(definition))
-            endpoint=base/'endpoint.json';endpoint.write_text(json.dumps({'base_url':'http://example.invalid/v1','model':'test-model','api_key_env':'TEST_KEY','context_window':32768,'max_tokens':4096}))
+            endpoint=base/'endpoint.json';endpoint.write_text(json.dumps({'base_url':'http://example.invalid/v1','model':'test-model','api_key_env':'TEST_API_KEY','context_window':32768,'max_tokens':4096}))
             root=base/'experiment';experiments.prepare(path,root,lab,endpoint)
             observations=[]
             def runner(args,initial_record):

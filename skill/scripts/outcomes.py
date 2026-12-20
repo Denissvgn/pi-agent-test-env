@@ -15,6 +15,7 @@ import lab_env
 import secret_store
 from resources import admission_diagnostic
 from application_credentials import CredentialError, Redactor
+import key_rules
 
 
 def _budget_cause(exc):
@@ -40,7 +41,7 @@ CLASS_NAME=re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
 
 
 # The output state of the running command, shared with pi_lab (which reads and updates this object).
-OUTPUT = {'format': 'text', 'op': None, 'document': False}
+OUTPUT = {'format': 'text', 'op': None, 'document': False, 'short_key': False}
 
 
 def reason_of(exc):
@@ -158,7 +159,8 @@ BLOCKED_CONFIGURATION=reasons.codes_with(reasons.CONFIGURATION)|{'LabError','Sco
 BLOCKED_INFRASTRUCTURE=reasons.codes_with(reasons.INFRASTRUCTURE)
 # Reason codes that name the model endpoint; either spelling of the separator is read.
 ENDPOINT_REASONS={'endpoint-unreachable':'endpoint_unreachable','endpoint-auth-failed':'endpoint_auth_failed',
-                  'endpoint-error':'endpoint_error','chat-failed':'endpoint_error'}
+                  'endpoint-error':'endpoint_error','chat-failed':'endpoint_error',
+                  'endpoint-redirected':'endpoint_error'}
 LIMIT_OUTCOMES={'turn_limit':'turn_limit','token_limit':'token_limit','repeated_tool_call':'repeated_tool_call',
                 'timeout':'agent_timeout','log_limit':'log_limit'}
 INFRASTRUCTURE_PHASES={'image':'image','preflight':'preflight','setup':'setup','agents':'agent','finished':'check'}
@@ -540,6 +542,7 @@ class Attempt:
                 self.sealed=saved
                 return copy.deepcopy(self.sealed)
             self.record['assistance']=controls.assistance(self.root)
+            if key_rules.skips_redaction(secret_store.diagnostic_secrets()):self.record['redaction']=key_rules.SKIPPED
             self.record['status'],self.record['exit_code']=status(self.record)
             # Neither addition may stop the one-way seal; both are total over malformed sections.
             try:self.record['usage_summary']=usage_summary(self.record,stage_observations(self.root))

@@ -9,7 +9,6 @@ import secrets
 import shutil
 import tempfile
 import time
-from urllib.request import urlopen
 import uuid
 
 import agent_profiles

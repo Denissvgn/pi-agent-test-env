@@ -241,7 +241,9 @@ def validate(path,lab,endpoint_path=None,catalog=None,*,secrets_dir=None):
                 raise ApplicationExperimentError()
         definition.update(pairs=pairs,runner=runner,parallel=parallel)
         return definition
-    except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError,lab.LabError,lab_env.EnvError):raise ApplicationExperimentError() from None
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError,lab.LabError,lab_env.EnvError) as exc:
+        if getattr(exc,'key_name',False):raise
+        raise ApplicationExperimentError() from None
 
 
 def _private_admit(rows,root,store,lab,session,catalog=None):

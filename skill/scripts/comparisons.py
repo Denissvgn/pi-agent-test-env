@@ -213,7 +213,7 @@ def expected_contracts(root,metadata,rows,lab):
             oracle={'scorer_id':contract['id'],'scorer_version':contract['version'],
                 'scorer_sha256':hashlib.sha256(json.dumps(hashes,sort_keys=True).encode()).hexdigest(),
                 'score_domain':contract['score_domain']}
-            endpoint=lab.load_endpoint(Path(root)/row['endpoint']);names=[stage['id'] for stage in plan['stages']]
+            endpoint=lab.load_endpoint(Path(root)/row['endpoint'],recorded=True);names=[stage['id'] for stage in plan['stages']]
             expected[row['trial_id']]={'scorer':oracle,
                 'endpoint_sha256':provenance.digest({k:v for k,v in endpoint.items() if k!='api_key_env'}),
                 'snapshot_sha256':metadata['source_receipts'][row['case']]['snapshot_sha256'],
@@ -231,7 +231,7 @@ def expected_contracts(root,metadata,rows,lab):
         plan=lab.validate_plan(json.loads(path.read_text()),path.parent,profile,external_bindings=metadata['schema']==3)
         contract=plan['checks'][0]['scorer'];hashes={x['target']:hashlib.sha256(Path(x['source']).read_bytes()).hexdigest() for x in contract['assets']}
         oracle={'scorer_id':contract['id'],'scorer_version':contract['version'],'scorer_sha256':hashlib.sha256(json.dumps(hashes,sort_keys=True).encode()).hexdigest(),'score_domain':contract['score_domain']}
-        endpoint=lab.load_endpoint(Path(root)/row['endpoint'])
+        endpoint=lab.load_endpoint(Path(root)/row['endpoint'],recorded=True)
         expected[row['trial_id']]={'scorer':oracle,'endpoint_sha256':provenance.digest({k:v for k,v in endpoint.items() if k!='api_key_env'}),
                                   'snapshot_sha256':metadata['source_receipts'][row['case']]['snapshot_sha256'],
                                   'plan_sha256':row['plan_sha256'],'runner_content_sha256':metadata['runner_content_sha256'],

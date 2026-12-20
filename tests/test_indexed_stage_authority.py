@@ -28,7 +28,7 @@ class StageTests(unittest.TestCase):
         self.assertNotEqual(self.args._indexed_binding['environment_incarnation'],identity['environment_incarnation'])
     def test_rotation_and_revocation_stop_continuation_before_activation(self):
         self.session.stage('implementer',self.args);count=len(self.active)
-        secret_store.write_secret('SYNTHETIC_REFERENCE','synthetic-rotated-authority',self.root/'store')
+        secret_store.write_secret('SYNTHETIC_REFERENCE_API_KEY','synthetic-rotated-authority',self.root/'store')
         with self.assertRaises(indexed_contract.IndexedError):self.session.continuation(renew=True)
         self.assertEqual(len(self.active),count)
         self.catalog.revoke('alpha',1)

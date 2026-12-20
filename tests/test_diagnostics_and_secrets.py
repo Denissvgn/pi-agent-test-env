@@ -50,7 +50,7 @@ class SecretStoreTests(unittest.TestCase):
     def test_write_and_read_secret(self):
         with tempfile.TemporaryDirectory() as td:
             store = Path(td) / 'secrets'
-            written = secret_store.write_secret('TEST_KEY', 'super-secret-123', store)
+            written = secret_store.write_secret('TEST_API_KEY', 'super-secret-123', store)
             self.assertTrue(written.exists())
             # Directory should be 0700
             dir_mode = stat.S_IMODE(store.stat().st_mode)
@@ -59,7 +59,7 @@ class SecretStoreTests(unittest.TestCase):
             file_mode = stat.S_IMODE(written.stat().st_mode)
             self.assertEqual(file_mode, 0o600)
             # Read secret
-            val = secret_store.read_secret('TEST_KEY', store)
+            val = secret_store.read_secret('TEST_API_KEY', store)
             self.assertEqual(val, 'super-secret-123')
 
     def test_read_secret_nonexistent_returns_empty(self):
@@ -71,26 +71,26 @@ class SecretStoreTests(unittest.TestCase):
             store = Path(td)
             real_file = store / 'real'
             real_file.write_text('token', encoding='utf-8')
-            sym_file = store / 'TEST_KEY'
+            sym_file = store / 'TEST_API_KEY'
             sym_file.symlink_to(real_file)
             with self.assertRaises(secret_store.SecretError):
-                secret_store.read_secret('TEST_KEY', store)
+                secret_store.read_secret('TEST_API_KEY', store)
 
     def test_read_secret_rejects_insecure_permissions(self):
         with tempfile.TemporaryDirectory() as td:
             store = Path(td)
-            sec_file = store / 'TEST_KEY'
+            sec_file = store / 'TEST_API_KEY'
             sec_file.write_text('token', encoding='utf-8')
             sec_file.chmod(0o644)
             with self.assertRaises(secret_store.SecretError):
-                secret_store.read_secret('TEST_KEY', store)
+                secret_store.read_secret('TEST_API_KEY', store)
 
     def test_delete_secret(self):
         with tempfile.TemporaryDirectory() as td:
             store = Path(td)
-            secret_store.write_secret('TEST_KEY', 'val', store)
-            self.assertTrue(secret_store.delete_secret('TEST_KEY', store))
-            self.assertFalse(secret_store.delete_secret('TEST_KEY', store))
+            secret_store.write_secret('TEST_API_KEY', 'val', store)
+            self.assertTrue(secret_store.delete_secret('TEST_API_KEY', store))
+            self.assertFalse(secret_store.delete_secret('TEST_API_KEY', store))
 
     def test_resolve_secret_precedence(self):
         with tempfile.TemporaryDirectory() as td:
@@ -130,19 +130,19 @@ class SecretStoreTests(unittest.TestCase):
     def test_prompt_secret(self):
         with mock.patch('secret_store.has_terminal', return_value=True), \
              mock.patch('getpass.getpass', side_effect=['secret123', 'secret123']):
-            val = secret_store.prompt_secret('TEST_KEY')
+            val = secret_store.prompt_secret('TEST_API_KEY')
             self.assertEqual(val, 'secret123')
 
         # Mismatch raises
         with mock.patch('secret_store.has_terminal', return_value=True), \
              mock.patch('getpass.getpass', side_effect=['secret123', 'mismatch']):
             with self.assertRaises(secret_store.SecretError):
-                secret_store.prompt_secret('TEST_KEY')
+                secret_store.prompt_secret('TEST_API_KEY')
 
         # No terminal raises
         with mock.patch('secret_store.has_terminal', return_value=False):
             with self.assertRaises(secret_store.SecretError):
-                secret_store.prompt_secret('TEST_KEY')
+                secret_store.prompt_secret('TEST_API_KEY')
 
     def test_read_stdin_secret(self):
         with mock.patch('sys.stdin.isatty', return_value=True):
