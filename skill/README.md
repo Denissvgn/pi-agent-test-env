@@ -324,6 +324,10 @@ the child's mount. The output reports the exact directory. Inspect:
 - `check-*/` outputs and `process.json` including OOM/applied limits when available;
 - `changes.json`, protected-file snapshots, and the resulting `workspace/` copy.
 
+`diff --project DIR` prints the change of the latest run as a patch and
+`apply --project DIR` brings it into the project, or refuses and writes nothing. See
+[Showing and applying a change](references/EVALUATION-CONTRACT.md#showing-and-applying-a-change).
+
 An invocation is structurally verified only with matching model/provider,
 completed message/agent lifecycles, required successful tool calls, and exit 0.
 Every reviewed release requires `agent_settled`; 1.2.0 and 1.5.2 also require a

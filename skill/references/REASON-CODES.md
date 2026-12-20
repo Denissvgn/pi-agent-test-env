@@ -50,6 +50,9 @@ its `document_type` names it (`run_result`, `preflight_report`, `doctor_report`,
 `run` checks its command line before it takes the host lease and refuses a mistake with
 exit code 2 and the code of its cause, without a run directory; the stdout document is
 then the failure document of a `run_result`. `status --watch` ends with the exit code of the sealed run.
+`diff` and `apply` take `--format json` too: stdout is then one document (`run_diff`,
+`run_apply`), also when the command fails after its options were accepted. In text
+format they print text only.
 A command line that argparse rejects under `--format json` is the same failure
 object, with reason `invalid-arguments` and exit code 2, and no usage text.
 On native Windows, where the runner cannot load, every command prints only its failure
@@ -64,6 +67,7 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `admission-lock-insecure` | infrastructure | Refusing a symlinked admission-lock file | Use the reviewed same-user admission lock outside the project. Resolve the unsafe lock path with its owner before retrying; do not delete an active lock or substitute a bypass lock. |
 | `admission-lock-unavailable` | infrastructure | The admission lock could not be accessed | Check access to the reviewed admission-lock directory and file on the parent host. Preserve existing lock ownership and do not bypass the lease. |
 | `application-credentials` | configuration | An application credential could not be resolved or would be visible to a stage that must not hold it. | Map each PI_APP_* variable to a name in the host secret store, assign it to an agent stage, and keep credential values out of the project and the plan. |
+| `apply-failed` | infrastructure | The change could not be written completely. | Read apply.json in the run directory: it lists what was applied and what was not. Fix the cause in the message and restore the project with your version control before you try again. |
 | `browser-admission-failed` | infrastructure | The browser admission stage ended without a verified browser and sandbox. | Read browser/stderr.log in the evidence directory and repeat `browser-check` on the selected native image; do not disable the Chromium sandbox. |
 | `browser-policy-invalid` | configuration | The browser profile or sandbox policy is not valid for this command or platform. | Use the browser profile with verified sandboxing on the native platform of the Docker daemon; see BROWSER.md. |
 | `browser-probe-failed` | configuration | The real Chromium smoke stage failed. | Read browser/stderr.log in the evidence directory; do not disable the Chromium sandbox, see BROWSER.md. |
@@ -72,6 +76,7 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `budget-update-refused` | configuration | The budget update was refused as invalid, late or stale. | Run `status` for the current budget revision and limits, then send a larger finite value while the stage is still running. |
 | `catalog-insecure` | configuration | The inference catalog is not an owner-only set of regular, singly linked files. | Use an owner-only catalog of regular, singly linked files. |
 | `catalog-invalid` | configuration | The inference catalog does not follow its documented schema or bounds. | Repair the bounded catalog using the documented schema. |
+| `change-record-invalid` | configuration | A record of the run that describes its change is missing, damaged or contradicts itself. | Do not use this run directory; run the plan again. |
 | `chat-failed` | endpoint | The chat completion check against the model server failed. | Check that the server answers a /chat/completions request for the exact model, then run `env check` again. |
 | `check-invalid` | configuration | A --check value is empty or is not a valid command. | Pass one program and its arguments, for example --check "pytest -q tests". |
 | `check-required` | configuration | No check was given and the project kind has no default check. | Pass --check COMMAND, for example --check "pytest -q tests". |
@@ -80,6 +85,7 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `command-failed` | infrastructure | A host command that the runner needs could not be started or exited with an error. | Run the command named in the message in a terminal to see why it fails, fix the cause, then re-run; run `doctor` to check the prerequisites together. |
 | `confirmation-conflict` | configuration | A confirmation for this environment already exists. | Run `env status --session ID` to see the confirmation; save the environment again if its configuration changed. |
 | `confirmation-invalid` | configuration | The confirmation record is invalid or its directory is not safe. | Run `env confirm --session ID` again; if it persists, remove the confirmation directory that the message names. |
+| `confirmation-required` | configuration | The change was not confirmed. | Read the list that `apply --check` prints, then pass --yes or answer y on a terminal. |
 | `context-too-small` | configuration | The context window of the model is smaller than the endpoint requires. | Load the model with a larger context window or lower context_window and max_tokens in the endpoint file. |
 | `control_lock_busy` | infrastructure | A control-plane lock stayed held for longer than the bounded wait. | Find the process that holds the lock (a stopped steer, extend-budget or patch command), end it and try again. |
 | `controller_lost` | infrastructure | The supervising controller of the run was lost. | Check whether the parent process was stopped or its terminal closed, then start a new run; the recorded evidence of stages that finished stays valid. |
@@ -162,15 +168,21 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `path-unsupported` | configuration | A path contains a comma or a newline, which Docker bind specifications cannot carry. | Move the project or evidence directory to a path without commas or newlines. |
 | `platform-unsupported` | configuration | The selected platform is neither linux/arm64 nor linux/amd64, or the host is native Windows. | Pass --platform linux/arm64 or linux/amd64, matching the Docker daemon and the image. On Windows, run the command inside WSL 2. |
 | `preflight-failed` | configuration | The model endpoint preflight stage failed. | Read preflight/stderr.log in the evidence directory, check the endpoint with `env check`, then re-run; no fallback model is used. |
+| `project-busy` | infrastructure | Another apply is writing to this project. | Wait until the other apply has ended, then try again. |
+| `project-changed` | configuration | The project is not in the state that the run copied. | Restore the state that the run started from, for example with your version control, or run the plan again on the project as it is now. A change that was already applied reports this too. |
 | `project-invalid` | configuration | The --project path is not a directory. | Pass the project directory with --project. |
 | `project-missing` | configuration | A file or directory the plan requires is missing from the project. | Create the path in the project, or adapt required_paths, protected_paths and the stage cwd values of the plan. |
 | `project-too-large` | configuration | The project copy exceeds the size limit. | Add --exclude patterns for generated or vendored files, stage a smaller checkout, or raise --max-project-mb if the host can afford it. |
 | `project-unreadable` | configuration | A file or directory of the project cannot be read, so the project cannot be copied or hashed. | Fix the permissions of the path named in the message, then re-run. An --exclude pattern helps only for a directory: the hashes of the project cover excluded files too. |
 | `protect-invalid` | configuration | A --protect path does not exist in the project or leaves it. | Pass paths relative to the project that exist and stay inside it. |
+| `protected-path` | configuration | The change touches a path that the plan protects. | Review the change and make it in the project yourself if you want it. No option applies a change to a protected path. |
 | `python-version` | configuration | The Python interpreter is older than the supported floor. | Install Python 3.12 or later, then re-run `doctor`. |
 | `resource-policy-invalid` | configuration | The resource policy or admission wait is invalid | Review the resource policy and CLI overrides against RESOURCES.md. Use finite supported limits and a lock wait in 0..3600 seconds; correct the input before dispatch. |
 | `root-user-refused` | configuration | The runner was started as root without an explicit non-zero --uid. | Run as a non-root host user, or pass a non-zero --uid and prepare the ownership of the evidence and project directories. |
+| `run-not-applicable` | configuration | The run left no separate change to show or apply, for example because it ran in place. | Name a run that worked on a copy of a project and reached its change record. The files of an in-place run are already in the project. |
 | `run-not-found` | configuration | No run exists in the results directory. | Pass --run with an existing run directory or --results-dir with the directory that holds runs. |
+| `run-not-passed` | configuration | The run did not end as PASS, so its change is not applied by default. | Read the result and the diff of the run. Pass --allow-failed only if you want this change although the run did not pass. |
+| `run-not-sealed` | configuration | The run has no sealed result, so its change is not final. | Wait for the run to end (`status --watch`), or name a finished run with --run. |
 | `runtime-modified` | infrastructure | A file of the installed skill (a runtime helper or the pinned browser policy) is missing, changed, or is not a regular reviewed file. | Do not edit the installed skill during a run. Reinstall the skill from its reviewed source, then start a new run. |
 | `secret-store-insecure` | configuration | The secret store is not owner-only, is a symbolic link or lies inside the project. | Fix the secret file permissions (`chmod 600 <file>`, owned by you, not a symlink) or re-run `secrets set`. |
 | `selection-conflict` | configuration | An agent stage binding has more than one owner. | Choose one explicit owner for each agent stage binding. |
@@ -183,6 +195,8 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `too-many-links` | configuration | The protected paths hold links to more targets than the runner can guard. | Protect fewer paths, or remove or replace the links below the protected paths, then re-run; a run is never started with only part of the protected set guarded. |
 | `transient-retries-unsupported` | configuration | transient_retries was set on an endpoint that is served through the indexed gateway. | Omit transient_retries: the indexed gateway quarantines an uncertain upstream request, so retries apply only to direct endpoints. |
 | `unclassified` | infrastructure | A failed record matched no documented outcome, so it is not blamed on the model. | Read result.json and the stage logs, then report the record as a runner defect. |
+| `uncopied-path-exists` | configuration | The change would replace something in the project that the run never copied. | Compare the two versions yourself, or move the path that the message names out of the project and run the plan again. |
+| `unsafe-change-path` | configuration | The change names a path or a link that could leave the project, a reserved directory, or two spellings of one path. | Nothing of this change is applied. Review the path that the message names and make that part of the change yourself. |
 | `unsafe-workspace-patch` | configuration | A workspace patch was refused as unsafe. | Send only reviewed, regular-file changes inside the workspace, then try again. |
 | `unsupported-agent-profile` | configuration | The agent profile is not supported by the selected Pi release. | Choose a profile that the selected release admits (see AGENT-PROFILES.md) or omit --agent-profile. |
 | `unsupported-api-adapter` | configuration | The inference environment selects an API adapter that is not reviewed for this Pi release. | Select the reviewed Chat Completions adapter for the exact Pi release. |
@@ -191,4 +205,5 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `unsupported-pi-release` | configuration | The image or request names a Pi release that is not reviewed for this runner. | Select an explicitly reviewed Pi <releases> native image. Verify the observed version and contract; do not bypass admission or fall back to another release. |
 | `unsupported-pi-settings` | configuration | The endpoint settings are not supported by the selected Pi release. | Review PI-COMPATIBILITY.md; omit numeric reasoning budgets for this profile or qualify the explicitly selected release. |
 | `verdict_unavailable` | infrastructure | The verdict could not be derived from a malformed record. | Read result.json directly; the record is malformed and should be reported as a runner defect. |
+| `workspace-changed` | configuration | The copy in the run directory is no longer what the run recorded. | Something changed workspace/ after the run ended. Run the plan again, or compare and copy the files yourself. |
 <!-- END GENERATED: reason-codes -->

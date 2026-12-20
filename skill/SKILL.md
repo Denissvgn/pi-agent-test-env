@@ -457,6 +457,12 @@ Pi events, independent checks, changes.json and protected hashes. Report exact
 image/Pi/model/configuration, budgets, actual invocations, test counts, assistance,
 failed/unscorable cells, remaining findings and artifact links.
 
+Show the change with `diff --project DIR`. Run `apply --project DIR --yes` only when the
+user asked for the change in the project: it writes and deletes files there. Show
+`apply --check` first, never pass `--allow-failed` on your own decision, and do not copy
+files by hand around a refusal. See
+[EVALUATION-CONTRACT.md](references/EVALUATION-CONTRACT.md#showing-and-applying-a-change).
+
 Run exit/status: clean autonomous PASS=0; FAIL/ASSISTED/RECOVERED=1;
 BLOCKED/INTERRUPTED=2. A missing key exits 3 from doctor, secrets, preflight, run and
 smoke; run/smoke still seal BLOCKED with exit_code 2 in their record.
