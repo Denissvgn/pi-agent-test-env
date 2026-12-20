@@ -161,15 +161,22 @@ def _reasons_text(reasons):
 
 
 def list_runs(lab, args, report):
-    report.update(results_dir=None, runs=[], other_entries=0, partial_removals=[], status='LISTED')
+    # null until the directory was read to its end: a reading that was cut short counts nothing.
+    report.update(results_dir=None, runs=None, other_entries=None, partial_removals=None)
     with Results(args.results_dir) as results:
         if results.path is None:
             lab.note('The results directory does not exist: no runs.')
-            report['results_dir'] = str(Path(args.results_dir).expanduser())
+            report.update(results_dir=str(Path(args.results_dir).expanduser()), runs=[], other_entries=0,
+                          partial_removals=[])
         else:
-            runs, other, partial = run_store.listing(_context(results, args, False))
-            report.update(results_dir=str(results.path), runs=[run.row() for run in runs], other_entries=other,
-                          partial_removals=partial)
+            report['results_dir'] = str(results.path)
+            try:
+                runs, other, partial = run_store.listing(_context(results, args, False))
+            except BaseException:
+                _print_unread(lab, report)
+                raise
+            report.update(runs=[run.row() for run in runs], other_entries=other, partial_removals=partial)
+    report['status'] = 'LISTED'
     if lab.json_output():
         return
     print(f'Runs in {report["results_dir"]}: {len(report["runs"])}')
@@ -204,11 +211,12 @@ def prune_runs(lab, args, report):
         raise LabError('runs prune needs a rule: --keep N, --older-than DAYS, or both', 'invalid-arguments',
                        'Pass --keep N to spare the newest runs, --older-than DAYS to remove old ones, or both.')
     # BLOCKED: nothing has been begun. INCOMPLETE (with what was finished) once something was; the status
-    # RUNNING is never printed, whatever ends the command.
-    report.update(status='DRY_RUN' if not args.yes else 'BLOCKED', dry_run=not args.yes, keep=args.keep,
-                  older_than_days=args.older_than, results_dir=None, reference_time=None, selected=[], removed=[],
-                  failed=[], skipped=[], kept=[], freed_bytes=0, partial_finished=[], partial_restored=[],
-                  partial_removals=[])
+    # RUNNING is never printed, whatever ends the command. What is counted by reading the runs (selected,
+    # kept, partial_removals) is null until they were read.
+    report.update(status='BLOCKED', dry_run=not args.yes, keep=args.keep,
+                  older_than_days=args.older_than, results_dir=None, reference_time=None, selected=None, removed=[],
+                  failed=[], skipped=[], kept=None, freed_bytes=0, partial_finished=[], partial_restored=[],
+                  partial_removals=None)
     try:
         _prune(lab, args, report)
     except KeyboardInterrupt:
@@ -238,13 +246,19 @@ def _prune(lab, args, report):
     with Results(args.results_dir) as results:
         if results.path is None:
             lab.note('The results directory does not exist: nothing to remove.')
-            report['results_dir'] = str(Path(args.results_dir).expanduser())
-            report['status'] = 'DRY_RUN' if not args.yes else 'PRUNED'
+            report.update(results_dir=str(Path(args.results_dir).expanduser()), selected=[], kept=[],
+                          partial_removals=[], status='DRY_RUN' if not args.yes else 'PRUNED')
             return _print_prune(lab, report)
         report['results_dir'] = str(results.path)
         if not args.yes:
-            runs, other, partial = run_store.listing(_context(results, args, False))
-            return _report_selection(lab, args, report, runs, partial)
+            try:
+                runs, other, partial = run_store.listing(_context(results, args, False))
+            except BaseException:
+                _print_unread(lab, report)
+                raise
+            _report_selection(lab, args, report, runs, partial)
+            report['status'] = 'DRY_RUN'
+            return _print_prune(lab, report)
         with maintenance.existing_lease(args.lock_file, args.lock_wait_seconds) as (_, _, lease), \
                 _results_lock(results.fd):
             context = _context(results, args, True, lease)
@@ -257,7 +271,7 @@ def _prune(lab, args, report):
                                                              report['partial_restored'])
                 # Nothing from an earlier look is trusted: the state is read again under the lease.
                 runs, other, partial = run_store.listing(context)
-                chosen = _report_selection(lab, args, report, runs, partial, quiet=True)
+                chosen = _report_selection(lab, args, report, runs, partial)
                 if chosen:
                     report['status'] = 'INCOMPLETE'
                 for run in chosen:
@@ -281,15 +295,14 @@ def _prune(lab, args, report):
                 report['freed_bytes'] = sum(run.size_bytes or 0 for run in removed)
                 if report['status'] == 'BLOCKED' and (removed or report['partial_finished'] or report['partial_restored']):
                     report['status'] = 'INCOMPLETE'
-                if report['status'] != 'BLOCKED':
-                    _print_prune(lab, report)
+                _print_prune(lab, report)
             if report['failed']:
                 raise LabError(f'{len(report["failed"])} run(s) could not be removed completely: '
                                + '; '.join(f'{row["id"]} ({row["error"]})' for row in report['failed']),
                                'prune-incomplete')
 
 
-def _report_selection(lab, args, report, runs, partial, quiet=False):
+def _report_selection(lab, args, report, runs, partial):
     by_name = {run.name: run for run in runs}
     now = time.time()
     report['reference_time'] = now
@@ -299,9 +312,12 @@ def _report_selection(lab, args, report, runs, partial, quiet=False):
     report['selected'] = [run.row() for run in chosen]
     report['kept'] = [run.row() for run in runs if run.name not in names]
     report['partial_removals'] = partial
-    if not quiet:
-        _print_prune(lab, report)
     return chosen
+
+
+def _print_unread(lab, report):
+    if not lab.json_output():
+        print(f'Runs in {report["results_dir"]}: not read to the end, so nothing is said about them.')
 
 
 def _print_prune(lab, report):
@@ -309,14 +325,17 @@ def _print_prune(lab, report):
         return
     dry = report['dry_run']
     rows = report['selected'] if dry else report['removed']
-    print(f'Runs in {report["results_dir"]}: {len(report["kept"]) + len(report["selected"])}'
-          if report['kept'] or report['selected'] else f'Runs in {report["results_dir"]}: none')
+    read = report['kept'] is not None
+    if read:
+        print(f'Runs in {report["results_dir"]}: {len(report["kept"]) + len(report["selected"]) or "none"}')
+    else:
+        _print_unread(lab, report)
     for row in rows:
         print(('Would remove ' if dry else 'Removed ') + f'{row["id"]}  {row["started_at"]}  {row["outcome"]}  '
               + size_text(row['size_bytes']))
     if not rows:
         print('No run is selected.' if dry else 'No run was removed.')
-    for row in report['kept']:
+    for row in report['kept'] or []:
         if row['protected']:
             print(f'Kept {row["id"]}: {_reasons_text(row["protected"])}')
     if report['partial_removals'] and dry:

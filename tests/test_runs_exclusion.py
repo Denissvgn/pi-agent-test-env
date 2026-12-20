@@ -192,6 +192,64 @@ class ReportTests(Case):
             self.assertNotIn(document['status'], ('RUNNING', 'DRY_RUN'), situation)
 
 
+    def unread(self, *command):
+        """The command in text and in JSON, interrupted while the second run is read: (text, document)."""
+        self.setUp()
+        self.sealed_store()
+        real = run_store.examine
+        answers = []
+        for fmt in ('text', 'json'):
+            calls = []
+
+            def interrupted(*args, **kw):
+                calls.append(args[0])
+                if len(calls) == 2:
+                    raise KeyboardInterrupt
+                return real(*args, **kw)
+            with mock.patch.object(run_store, 'examine', side_effect=interrupted):
+                code, out, err = self.store.cli(*command, '--lock-file', str(self.store.lease), '--format', fmt)
+            self.assertEqual(code, 130, err)
+            answers.append(out)
+        return answers[0], json.loads(answers[1])
+
+    def test_a_reading_that_was_interrupted_counts_nothing(self):
+        for command, counted in ((('runs', 'list'), ('runs', 'other_entries', 'partial_removals')),
+                                 (('runs', 'prune', '--keep', '0'), ('selected', 'kept', 'partial_removals')),
+                                 (('runs', 'prune', '--keep', '0', '--yes'), ('selected', 'kept', 'partial_removals'))):
+            with self.subTest(command):
+                text, document = self.unread(*command)
+                self.assertIn(f'Runs in {self.store.results}: not read', text)
+                self.assertNotIn('none', text)
+                self.assertNotIn('is selected', text)
+                self.assertEqual(document['status'], 'INTERRUPTED')
+                self.assertEqual({name: document[name] for name in counted}, dict.fromkeys(counted))
+
+    def test_a_reading_that_failed_counts_nothing(self):
+        for command, status in ((('runs', 'list'), 'BLOCKED'), (('runs', 'prune', '--keep', '0'), 'BLOCKED'),
+                                (('runs', 'prune', '--keep', '0', '--yes'), 'BLOCKED')):
+            with self.subTest(command):
+                self.setUp()
+                self.sealed_store()
+                with mock.patch.object(run_store, 'examine', side_effect=OSError(5, 'input/output error')):
+                    code, out, err = self.store.cli(*command, '--lock-file', str(self.store.lease))
+                    self.assertEqual(code, 2, err)
+                    self.assertIn('not read', out)
+                    self.assertNotIn('none', out)
+                    code, out, err = self.store.cli(*command, '--lock-file', str(self.store.lease), '--format', 'json')
+                document = json.loads(out)
+                self.assertEqual((document['status'], document['partial_removals']), (status, None))
+
+    def test_what_was_finished_before_an_interrupted_reading_is_reported(self):
+        self.sealed_store()
+        husk = self.store.results / ('.pruning-' + 'c' * 32)
+        husk.mkdir()
+        with mock.patch.object(run_store, 'listing', side_effect=KeyboardInterrupt):
+            code, out, err = self.store.cli('runs', 'prune', '--keep', '0', '--yes', '--lock-file', str(self.store.lease))
+        self.assertEqual(code, 130)
+        self.assertIn('not read', out)
+        self.assertIn('Finished a removal that was cut short: ' + husk.name, out)
+
+
 class ApplyExcludesPruneTests(changes.Base):
     """One run is never applied and pruned at once."""
 
