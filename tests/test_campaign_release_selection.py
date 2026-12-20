@@ -57,6 +57,33 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(indexed.matrix(indexed.manifest_releases(recorded)),indexed.matrix())
 
 
+class RecordedFieldTests(unittest.TestCase):
+    """A recorded 'releases' value is read exactly: missing or null is every reviewed release, anything else is an exact list."""
+    def test_recorded_values_are_read_exactly_or_refused(self):
+        cases=[({},ALL),({'releases':None},ALL),
+               ({'releases':[]},ValueError),({'releases':['all']},ValueError),({'releases':['all',NEWEST]},ValueError),
+               ({'releases':NEWEST},ValueError),({'releases':['9.9.9']},ValueError),
+               ({'releases':[NEWEST,NEWEST]},ValueError),({'releases':[ALL[-1],ALL[0]]},ValueError),
+               ({'releases':[ALL[0],ALL[-1]]},(ALL[0],ALL[-1])),({'releases':[NEWEST]},(NEWEST,))]
+        for manifest,expected in cases:
+            with self.subTest(manifest=manifest):
+                for reader in (pi_release.frozen_releases,indexed.manifest_releases):
+                    if expected is ValueError:
+                        with self.assertRaises(ValueError):reader(manifest)
+                    else:
+                        self.assertEqual(reader(manifest),expected)
+
+    def test_recorded_selection_is_read_only_through_the_frozen_release_reader(self):
+        import inspect,re
+        for module in (indexed,parallel):
+            # Every occurrence of the field name is a write of the freeze, a reader's own key, or the reader call.
+            for line in inspect.getsource(module).splitlines():
+                if "'releases'" not in line: continue
+                with self.subTest(module=module.__name__,line=line.strip()[:80]):
+                    self.assertTrue(re.search(r"'releases':list\(releases\)|frozen_releases\(|manifest_releases\(|'releases':list", line) or 'selected_releases' in line,
+                                    'unexpected direct read of the recorded selection')
+
+
 class CountTests(unittest.TestCase):
     def test_planned_counts_per_selection_are_computed_from_the_planners(self):
         self.assertEqual((len(pi_release.cells()),sum(c['segments_max'] for c in pi_release.cells())),(30,45))

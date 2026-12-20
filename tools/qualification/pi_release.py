@@ -58,9 +58,19 @@ def selected_releases(value=None):
 
 
 def frozen_releases(manifest):
-    """Releases a frozen manifest qualifies. A manifest without the field spans every reviewed release, as it always did."""
-    if 'releases' not in manifest: return tuple(release_contracts.RELEASES)
-    return selected_releases(manifest['releases'])
+    """Releases a frozen manifest qualifies, read exactly as recorded.
+
+    A missing field or null means every reviewed release, as manifests frozen
+    before the selection existed. Anything else must be a non-empty list of
+    distinct reviewed names in contract order, without the keyword 'all'.
+    """
+    value = manifest.get('releases')
+    if value is None: return tuple(release_contracts.RELEASES)
+    if (type(value) is not list or not value or 'all' in value or len(set(value)) != len(value)
+            or any(type(r) is not str or r not in release_contracts.RELEASES for r in value)
+            or value != [r for r in release_contracts.RELEASES if r in value]):
+        raise ValueError('Recorded release selection must be a non-empty list of distinct reviewed Pi releases in order')
+    return tuple(value)
 
 
 def atomic(path, value, mode=0o600):
