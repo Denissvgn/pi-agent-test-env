@@ -77,7 +77,8 @@ def forms():
         # The endpoint's names and addresses, in any spelling, must leave no trace.
         value = fresh()
         items.append((f'connect {host.format(v=value)} now',
-                      [host.lower().split('{')[0], '10.9.8.7', 'fd00::1', '8.8.4.4', 'modelserver.lan', value]))
+                      [host.lower().split('{')[0], '10.9.8.7', 'fd00::1', '8.8.4.4', 'modelserver.lan', value]
+                      + [label for label in (host.format(v=value).lower().split('modelserver.lan')[0],) if len(label) >= 4]))
     for path in PATHS:
         marker = re.search(r'pa-?\d+', path).group(0)
         items.append((path, [marker] + (['id_rsa'] if 'id_rsa' in path else [])))

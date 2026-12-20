@@ -136,6 +136,7 @@ RULES = (
     ('bob:hunter2@10.1.1.1', f'{R}@<address removed>', ['hunter2', '10.1.1.1']),
     ('bob:hunter2@host.example', f'{R}@host.example', ['hunter2']),
     ('Failed to reach 10.1.1.1.', 'Failed to reach <address removed>.', ['10.1.1.1']),
+    ('Error: fd00::1: refused', 'Error: <address removed>: refused', ['fd00']),
     ('so, it is 12 and the key is 1', 'so, it is 12 and the key is 1', []),
     ('Time: 12:30:45 and ratio 1:2', 'Time: 12:30:45 and ratio 1:2', []),
     ('status=PASS', 'status=PASS', []),

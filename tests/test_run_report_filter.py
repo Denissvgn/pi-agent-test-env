@@ -89,14 +89,13 @@ class FilterTests(Base):
         self.assertNotIn('hunterX9', markdown)
 
     def test_every_subdomain_of_the_endpoint_host_goes_with_any_number_of_labels(self):
-        forms = ('modelserver.lan', 'build.modelserver.lan', 'a.b.c.d.e.f.g.modelserver.lan', 'xmodelserver.lan',
-                 'MODELSERVER.LAN:8443', 'api-1.eu_west.Modelserver.Lan/v1', 'modelserver.lanX', 'x.modelserver.lan.')
+        # The whole name goes, every label in front of it and the word characters glued to it; nothing of it is left.
+        forms = {'modelserver.lan': A, 'build.modelserver.lan': A, 'a.b.c.d.e.f.g.modelserver.lan': A,
+                 'xmodelserver.lan': A, 'MODELSERVER.LAN:8443': A + ':8443', 'api-1.eu_west.Modelserver.Lan/v1': A + '<path removed>',
+                 'modelserver.lanX': A, 'x.modelserver.lan.': A + '.'}
         markdown = self.run_with('\n'.join(f'connect {form} now' for form in forms))
-        agents = markdown.split('## What the agents wrote')[1].split('## Limits')[0]
-        for form in forms:
-            self.assertNotIn(form.lower().split('/')[0].rstrip('.').split(':')[0], agents.lower(), form)
-        self.assertNotIn('lan', agents.replace('Plan', '').replace('plan', ''))
-        self.assertEqual(agents.count(A), len(forms))
+        for form, expected in forms.items():
+            self.assertIn(f'\nconnect {expected} now\n', markdown, form)
 
     def test_the_filter_applied_to_its_own_output_changes_nothing(self):
         report = self.report()
@@ -149,7 +148,7 @@ class FilterTests(Base):
                 text = (filler * (262144 // len(filler) + 1))[:262144]
                 started = time.monotonic()
                 report.scrub(text)
-                self.assertLess(time.monotonic() - started, 10, filler)
+                self.assertLess(time.monotonic() - started, 4, filler)
 
     def test_an_option_that_leaves_out_what_the_agents_wrote(self):
         self.make()
