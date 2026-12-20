@@ -1,0 +1,665 @@
+"""The run directories below one results directory: how big they are, which of them may go, and removing one.
+
+Everything here works on open directory descriptors and never follows a link: a link in a tree is measured
+or removed as a link, and a name that turns into a link between two steps is refused. A removal first
+renames the run directory to a hidden name and removes its seal (result.json, identity.json); only then does
+it empty the tree. A run that is only half removed therefore has neither a run name nor a seal, and the next
+prune finishes it. Nothing in this module takes a lease or reads a clock for the caller: `Context` holds
+what the caller observed.
+
+`disk_bytes` is the space the tree occupies: the blocks that lstat reports (512 bytes each) for every
+directory, file and link below and including the directory, a file with several names counted once. It
+does not follow links and does not enter a directory on another device.
+"""
+import dataclasses
+import datetime as dt
+import errno
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import types
+import uuid
+
+import resources
+import stage_control as controls
+
+OPEN_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+RECORD_LIMIT = 8 * 1024 * 1024
+MAX_DEPTH = 200
+HUSK = re.compile(r'\.pruning-[0-9a-f]{32}')
+TOLERANCE = 300  # seconds that two timestamps of one run may disagree before the host clock is not trusted
+
+# Why a run is never removed, as the report words it. A run with any of these is "protected".
+REASONS = {
+    'unsealed': 'it has no sealed result',
+    'link': 'it is a link, not a directory',
+    'other-owner': 'it belongs to another user',
+    'other-device': 'it is on another file system than the results directory',
+    'unreadable': 'it cannot be opened',
+    'unreadable-tree': 'its tree is too deep, changes while it is read or cannot be read',
+    'record-damaged': 'its record is missing, damaged or not of a known form',
+    'identity-mismatch': 'its name, its identity.json and its result disagree: it was moved, renamed or copied',
+    'latest': 'the latest link names it',
+    'latest-unknown': 'the latest link cannot be read',
+    'experiment': 'it belongs to an experiment',
+    'registry-pending': 'the host registry holds a record of it that is not released',
+    'registry-unknown': 'the host registry cannot be read',
+    'applying': 'an apply of its change is unfinished or its record cannot be read',
+    'supervisor-active': 'the host lease of the run is held, so a supervisor may be working',
+    'lease-unknown': 'the host lease of the run cannot be examined',
+    'clock': 'its times disagree or lie in the future, so the host clock cannot be trusted for it',
+}
+
+
+class StoreError(Exception):
+    """A tree or a name is not safe to measure or remove; `reason` is a short stable word."""
+
+    def __init__(self, message, reason='unsafe'):
+        super().__init__(message)
+        self.reason = reason
+
+
+def error_name(exc):
+    """The errno name of an OSError, for a record that must not carry a path."""
+    return errno.errorcode.get(getattr(exc, 'errno', None) or 0, type(exc).__name__)
+
+
+# Walking and removing a tree ---------------------------------------------------------------------
+
+def _entries(fd, repair=False):
+    """(name, lstat) of every entry of an open directory. With `repair` a directory of ours that its owner
+    cannot list gets its owner bits back, once."""
+    for attempt in (0, 1):
+        try:
+            with os.scandir(fd) as found:
+                return [(entry.name, entry.stat(follow_symlinks=False)) for entry in found]
+        except PermissionError:
+            if attempt or not repair:
+                raise
+            os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | 0o700)
+    return []
+
+
+def _open_child(fd, name, info, repair=False):
+    """An open descriptor of the directory `name`, which must still be the one that lstat saw.
+
+    With `repair` a directory of ours that its owner cannot open gets its owner bits back first."""
+    try:
+        try:
+            child = os.open(name, OPEN_DIR, dir_fd=fd)
+        except PermissionError:
+            if not repair or info.st_uid != os.geteuid():
+                raise
+            os.chmod(name, stat.S_IMODE(info.st_mode) | 0o700, dir_fd=fd)
+            child = os.open(name, OPEN_DIR, dir_fd=fd)
+    except PermissionError as exc:
+        raise StoreError(f'{name!r} cannot be opened ({error_name(exc)})', 'unreadable') from None
+    except OSError as exc:
+        raise StoreError(f'{name!r} is no longer a plain directory ({error_name(exc)})', 'changed') from None
+    now = os.fstat(child)
+    if (now.st_dev, now.st_ino) != (info.st_dev, info.st_ino):
+        os.close(child)
+        raise StoreError(f'{name!r} was replaced while it was read', 'changed')
+    return child
+
+
+def _walk(fd, device, strict, depth, seen, total):
+    if depth > MAX_DEPTH:
+        raise StoreError('the tree is deeper than %d levels' % MAX_DEPTH, 'too-deep')
+    try:
+        entries = _entries(fd, repair=strict)
+    except OSError as exc:
+        if strict:
+            raise StoreError(f'a directory cannot be listed ({error_name(exc)})', 'unreadable') from None
+        total['unreadable'] += 1
+        return
+    for name, info in entries:
+        total['entries'] += 1
+        if info.st_nlink > 1 and not stat.S_ISDIR(info.st_mode):
+            if (info.st_dev, info.st_ino) in seen:
+                continue
+            seen.add((info.st_dev, info.st_ino))
+        total['bytes'] += getattr(info, 'st_blocks', 0) * 512 if hasattr(info, 'st_blocks') else info.st_size
+        if not stat.S_ISDIR(info.st_mode):
+            continue
+        if info.st_dev != device:
+            if strict:
+                raise StoreError('a directory of the tree is another file system (a mount)', 'other-device')
+            total['mounts'] += 1
+            continue
+        try:
+            child = _open_child(fd, name, info, repair=strict)
+        except StoreError as exc:
+            if strict or exc.reason != 'unreadable':
+                raise
+            total['unreadable'] += 1
+            continue
+        try:
+            _walk(child, device, strict, depth + 1, seen, total)
+        finally:
+            os.close(child)
+
+
+def walk(fd, strict=False):
+    """`bytes` (disk_bytes of the tree below `fd`, the directory itself included), `entries`, `mounts`,
+    `unreadable`. With `strict` a mount, a directory that cannot be listed, a change while reading or a
+    tree deeper than MAX_DEPTH raises StoreError."""
+    info = os.fstat(fd)
+    total = {'bytes': getattr(info, 'st_blocks', 0) * 512 if hasattr(info, 'st_blocks') else info.st_size,
+             'entries': 0, 'mounts': 0, 'unreadable': 0}
+    _walk(fd, info.st_dev, strict, 0, set(), total)
+    return total
+
+
+def disk_bytes(path):
+    """disk_bytes of the directory at `path`, which is opened without following a link."""
+    fd = os.open(path, OPEN_DIR)
+    try:
+        return walk(fd)['bytes']
+    finally:
+        os.close(fd)
+
+
+def _unlink(fd, name, directory=False):
+    remove = (lambda: os.rmdir(name, dir_fd=fd)) if directory else (lambda: os.unlink(name, dir_fd=fd))
+    try:
+        remove()
+    except PermissionError:
+        # The parent is ours but not writable for its owner: give the owner write access, once.
+        os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | 0o700)
+        remove()
+
+
+def _empty(fd, device, depth):
+    if depth > MAX_DEPTH:
+        raise StoreError('the tree is deeper than %d levels' % MAX_DEPTH, 'too-deep')
+    for name, info in _entries(fd, repair=True):
+        if stat.S_ISDIR(info.st_mode):
+            if info.st_dev != device:
+                raise StoreError('a directory of the tree is another file system (a mount)', 'other-device')
+            child = _open_child(fd, name, info, repair=True)
+            try:
+                _empty(child, device, depth + 1)
+            finally:
+                os.close(child)
+            _unlink(fd, name, directory=True)
+        else:
+            _unlink(fd, name)
+
+
+def remove_contents(fd):
+    """Remove everything below the open directory `fd`; links are removed, never followed."""
+    _empty(fd, os.fstat(fd).st_dev, 0)
+
+
+def remove_entry(parent_fd, name):
+    """Remove `name` below an open directory: a directory with its tree, or a file or link by itself.
+
+    Returns False when it was not there."""
+    try:
+        info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(info.st_mode):
+        _unlink(parent_fd, name)
+        return True
+    child = _open_child(parent_fd, name, info, repair=True)
+    try:
+        remove_contents(child)
+    finally:
+        os.close(child)
+    _unlink(parent_fd, name, directory=True)
+    return True
+
+
+def remove_below(parent, name):
+    """remove_entry for the entry `name` of the directory at `parent`, which is itself not followed."""
+    fd = os.open(parent, OPEN_DIR)
+    try:
+        return remove_entry(fd, name)
+    finally:
+        os.close(fd)
+
+
+# Score copies of one run ---------------------------------------------------------------------------
+
+def drop_score_copy(args, attempt, name, note=None):
+    """Remove the copy `name` of the run directory unless --keep-score-copies asked to keep it.
+
+    It never raises and never changes how the run ends: a copy that cannot be removed stays, is named in
+    the record under score_copies and is noted on stderr."""
+    record = attempt.record.setdefault('score_copies', {'kept': False, 'removed': [], 'failed': []})
+    if getattr(args, 'keep_score_copies', False):
+        record['kept'] = True
+        return
+    try:
+        with resources.deferred_interrupts():
+            removed = remove_below(attempt.root, name)
+    except (OSError, StoreError) as exc:
+        record['failed'].append({'name': name, 'error': error_name(exc) if isinstance(exc, OSError) else exc.reason})
+        if note:
+            note(f'Could not remove {name} from the run directory ({record["failed"][-1]["error"]}); '
+                 'it stays there and `runs prune` removes it with the run.')
+        return
+    if removed:
+        record['removed'].append(name)
+
+
+# What the caller observed --------------------------------------------------------------------------
+
+@dataclasses.dataclass
+class Context:
+    """What `examine` needs from the host, observed once by the caller.
+
+    results_fd/results_path: the open results directory and its canonical path. `lease`: the lease path
+    that the command was given. `owned`: True while the caller holds that lease exclusively (a lease that
+    the caller holds cannot be probed from the same process). `now`: seconds since the epoch.
+    """
+    results_fd: int
+    results_path: Path
+    lease: Path
+    owned: bool
+    now: float
+    uid: int = dataclasses.field(default_factory=lambda: os.geteuid())
+    device: int = 0
+    experiment: bool = False
+    latest_names: frozenset = frozenset()
+    latest_idents: frozenset = frozenset()
+    latest_unknown: bool = False
+    _registries: dict = dataclasses.field(default_factory=dict)
+
+    def __post_init__(self):
+        self.device = os.fstat(self.results_fd).st_dev
+        self.experiment = any((folder / 'experiment.json').exists() or (folder / 'experiment.json').is_symlink()
+                              for folder in (self.results_path, *self.results_path.parents))
+        self.read_latest()
+
+    def read_latest(self):
+        """Which run the `latest` link names; a link that is broken still names a run by its last component."""
+        self.latest_names, self.latest_idents, self.latest_unknown = frozenset(), frozenset(), False
+        try:
+            target = os.readlink('latest', dir_fd=self.results_fd)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            if exc.errno != errno.EINVAL:  # not a link: an ordinary entry named latest, which is no run
+                self.latest_unknown = True
+            return
+        self.latest_names = frozenset(filter(None, {os.path.basename(target.rstrip('/')),
+                                                    os.path.basename(os.path.normpath(target))}))
+        try:
+            info = os.stat('latest', dir_fd=self.results_fd)
+            self.latest_idents = frozenset({(info.st_dev, info.st_ino)})
+        except OSError:
+            pass  # broken link: the name above is all there is
+
+    def registry(self, lease):
+        """('ok', texts of the records that keep a run) or ('unknown', why) for the registry of a lease file."""
+        key = os.path.realpath(lease)
+        if key not in self._registries:
+            self._registries[key] = _read_registry(key)
+        return self._registries[key]
+
+
+def _read_registry(lease):
+    import ownership_registry
+    import registry_diagnostics
+    root = Path(lease + '.registry')
+    try:
+        os.lstat(root)
+    except FileNotFoundError:
+        return 'ok', []
+    except OSError as exc:
+        return 'unknown', error_name(exc)
+    try:
+        records = ownership_registry.Registry(root, create=False).load(observe=True)
+        # Only the records that keep a run matter, and each is searched as text once for every run.
+        return 'ok', [json.dumps(record) for record in records if _holds(record)]
+    except (ownership_registry.RegistryError, registry_diagnostics.RegistryError, OSError, ValueError) as exc:
+        return 'unknown', type(exc).__name__
+
+
+def _holds(record):
+    """A released record that proves something about a run is kept like an unreleased one."""
+    return (record.get('status') != 'released' or record.get('application_helper') is True
+            or record.get('schema') == 3 or 'owner_cleanup_contract' in record)
+
+
+# Looking at one run --------------------------------------------------------------------------------
+
+@dataclasses.dataclass
+class Run:
+    name: str
+    path: str
+    ident: tuple = ()
+    run_id: str | None = None
+    attempt_id: str | None = None
+    started_at: str | None = None
+    started: float | None = None
+    outcome: str = 'UNKNOWN'
+    exit_code: int | None = None
+    sealed: bool = False
+    size_bytes: int | None = None
+    disk_bytes: int | None = None
+    reasons: list = dataclasses.field(default_factory=list)
+
+    @property
+    def protected(self):
+        return bool(self.reasons)
+
+    def protect(self, reason):
+        if reason not in self.reasons:
+            self.reasons.append(reason)
+
+    def row(self):
+        """The run as `runs list` and the prune report print it."""
+        return {'id': self.name, 'run_id': self.run_id, 'started_at': self.started_at, 'outcome': self.outcome,
+                'sealed': self.sealed, 'size_bytes': self.size_bytes, 'disk_bytes': self.disk_bytes,
+                'protected': list(self.reasons)}
+
+    def candidate(self):
+        """The dict that run_retention.select takes."""
+        return {'id': self.name, 'started': self.started if self.started is not None else 0.0,
+                'sealed': self.sealed, 'protected': self.protected}
+
+
+def _read(fd, name):
+    """The JSON of a regular file `name` below `fd`, and the modification time of that file."""
+    handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    try:
+        info = os.fstat(handle)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > RECORD_LIMIT:
+            raise StoreError(f'{name} is not a regular file of a plausible size', 'record-damaged')
+        data = b''
+        while len(data) <= info.st_size:
+            block = os.read(handle, 1024 * 1024)
+            if not block:
+                break
+            data += block
+    finally:
+        os.close(handle)
+    try:
+        return json.loads(data), info.st_mtime
+    except (ValueError, RecursionError):
+        raise StoreError(f'{name} is not JSON', 'record-damaged') from None
+
+
+def _time(value):
+    """Seconds since the epoch of an ISO 8601 text with a zone, else None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = dt.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment.timestamp() if moment.tzinfo is not None else None
+
+
+def _outcome_of(fd):
+    try:
+        summary, _ = _read(fd, 'summary.json')
+    except (OSError, StoreError):
+        return 'UNKNOWN', None
+    if not isinstance(summary, dict) or not isinstance(summary.get('status'), str):
+        return 'UNKNOWN', None
+    return summary['status'], summary.get('exit_code') if type(summary.get('exit_code')) is int else None
+
+
+def _leases(path, context):
+    """The host leases this run recorded, and the lease that the command was given."""
+    import run_cleanup
+    recorded = {os.path.realpath(lease) for lease in run_cleanup.recorded_leases(path)}
+    return sorted(recorded | {os.path.realpath(context.lease)})
+
+
+def _check_host(run, path, context):
+    """Reasons that come from the lease and the registry of the run."""
+    import run_cleanup
+    own = os.path.realpath(context.lease) if context.owned else None
+    for lease in _leases(path, context):
+        if lease != own:
+            held = run_cleanup.lease_held(lease)
+            if held is True:
+                run.protect('supervisor-active')
+            elif held is None:
+                run.protect('lease-unknown')
+        state, records = context.registry(lease)  # records: the texts of those that keep a run
+        if state != 'ok':
+            run.protect('registry-unknown')
+            continue
+        needles = [needle for needle in (run.run_id, run.name, str(path)) if needle]
+        if any(needle in text for text in records for needle in needles):
+            run.protect('registry-pending')
+
+
+def examine(name, context, measure=True):
+    """The Run that `name` below the results directory is, with every reason that protects it.
+
+    Returns None for an entry that is no run (a file, or a directory with no identity and no run name).
+    Nothing is created or changed; nothing is followed."""
+    path = context.results_path / name
+    try:
+        info = os.stat(name, dir_fd=context.results_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    run = Run(name=name, path=str(path))
+    if stat.S_ISLNK(info.st_mode):
+        run.protect('link')
+        run.protect('unsealed')
+        return run
+    if not stat.S_ISDIR(info.st_mode):
+        return None
+    run.ident = (info.st_dev, info.st_ino)
+    if info.st_uid != context.uid:
+        run.protect('other-owner')
+    if info.st_dev != context.device:
+        run.protect('other-device')
+    try:
+        fd = os.open(name, OPEN_DIR, dir_fd=context.results_fd)
+    except OSError:
+        run.protect('unreadable')
+        run.protect('unsealed')
+        return run
+    try:
+        opened = os.fstat(fd)
+        if (opened.st_dev, opened.st_ino) != run.ident:
+            run.protect('unreadable')
+        if not uuid_name(name) and not _has(fd, 'identity.json'):
+            return None  # a directory that is no run at all
+        _examine_records(run, fd, context)
+        if measure:
+            try:
+                run.size_bytes = walk(fd)['bytes']
+            except (OSError, StoreError):
+                run.protect('unreadable-tree')
+        _check_host(run, path, context)
+    finally:
+        os.close(fd)
+    if context.latest_unknown:
+        run.protect('latest-unknown')
+    if name in context.latest_names or run.ident in context.latest_idents:
+        run.protect('latest')
+    if context.experiment:
+        run.protect('experiment')
+    return run
+
+
+def uuid_name(name):
+    try:
+        return str(uuid.UUID(name)) == name
+    except ValueError:
+        return False
+
+
+def _has(fd, name):
+    try:
+        os.stat(name, dir_fd=fd, follow_symlinks=False)
+        return True
+    except OSError:
+        return False
+
+
+def _examine_records(run, fd, context):
+    name = run.name
+    try:
+        identity, _ = _read(fd, 'identity.json')
+    except FileNotFoundError:
+        identity = None
+        run.protect('record-damaged')
+    except (OSError, StoreError):
+        identity = None
+        run.protect('record-damaged')
+    if identity is not None:
+        if (not isinstance(identity, dict) or not controls.valid_id(identity.get('run_id'))
+                or not controls.valid_id(identity.get('attempt_id'))):
+            run.protect('record-damaged')
+            identity = None
+        else:
+            run.run_id, run.attempt_id = identity['run_id'], identity['attempt_id']
+            if run.run_id != name:
+                run.protect('identity-mismatch')
+    try:
+        result, written = _read(fd, 'result.json')
+    except FileNotFoundError:
+        run.protect('unsealed')
+        run.outcome, run.exit_code = _outcome_of(fd)
+        _examine_apply(run, fd)
+        return
+    except (OSError, StoreError):
+        run.protect('unsealed')
+        run.protect('record-damaged')
+        _examine_apply(run, fd)
+        return
+    valid = (isinstance(result, dict) and result.get('document_type') == 'run_result' and result.get('schema') == 2
+             and result.get('sealed') is True and isinstance(result.get('status'), str)
+             and identity is not None and result.get('run_id') == run.run_id
+             and result.get('attempt_id') == run.attempt_id)
+    started = _time(result.get('started_at')) if isinstance(result, dict) else None
+    if not valid or started is None:
+        run.protect('unsealed')
+        run.protect('record-damaged')
+        _examine_apply(run, fd)
+        return
+    run.sealed = True
+    run.outcome = result['status']
+    run.exit_code = result['exit_code'] if type(result.get('exit_code')) is int else None
+    run.started_at, run.started = result['started_at'], started
+    run.disk_bytes = result['disk_bytes'] if type(result.get('disk_bytes')) is int else None
+    if result.get('experiment_id') or result.get('trial_id'):
+        run.protect('experiment')
+    finished = _time(result.get('finished_at'))
+    if (started > context.now + TOLERANCE or (finished is not None and finished < started)
+            or written < started - TOLERANCE):
+        run.protect('clock')
+    _examine_apply(run, fd)
+
+
+def _examine_apply(run, fd):
+    try:
+        record, _ = _read(fd, 'apply.json')
+    except FileNotFoundError:
+        return
+    except (OSError, StoreError):
+        run.protect('applying')
+        return
+    if not isinstance(record, dict) or record.get('status') in (None, 'APPLYING') or not isinstance(record.get('status'), str):
+        run.protect('applying')
+
+
+# Scanning and removing ------------------------------------------------------------------------------
+
+def listing(context, measure=True):
+    """(runs oldest first, other entries counted, names of runs that are partly removed)."""
+    runs, other, partial = [], 0, []
+    for name in sorted(os.listdir(context.results_fd)):
+        if name == 'latest':
+            continue
+        if HUSK.fullmatch(name):
+            partial.append(name)
+            continue
+        run = examine(name, context, measure)
+        if run is None:
+            other += 1
+        else:
+            runs.append(run)
+    runs.sort(key=lambda run: (run.started if run.started is not None else float('inf'), run.name))
+    return runs, other, partial
+
+
+def finish_partial(context, names, removed):
+    """Remove the hidden remains of earlier removals that were cut short. Returns the failures."""
+    failed = []
+    for name in names:
+        try:
+            info = os.stat(name, dir_fd=context.results_fd, follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != context.uid or info.st_dev != context.device:
+                failed.append({'id': name, 'error': 'not-ours'})
+                continue
+            with resources.deferred_interrupts():
+                remove_entry(context.results_fd, name)
+            removed.append(name)
+        except (OSError, StoreError) as exc:
+            failed.append({'id': name, 'error': error_name(exc) if isinstance(exc, OSError) else exc.reason})
+    return failed
+
+
+def remove_run(context, chosen, done):
+    """Remove the run `chosen` after looking at it again. Appends to `done` once the run is gone.
+
+    Raises StoreError when the run is no longer one that may go (nothing was changed) or when its removal
+    stopped half way (`partial` names what is left, hidden)."""
+    context.read_latest()  # what the link names now, not what it named when the run was selected
+    now = examine(chosen.name, context, measure=False)
+    if (now is None or not now.sealed or now.protected or now.ident != chosen.ident
+            or now.attempt_id != chosen.attempt_id or now.started != chosen.started):
+        why = ','.join(now.reasons) if now is not None and now.reasons else 'changed'
+        raise StoreError(f'{chosen.name} is no longer a run that may be removed ({why})', 'changed')
+    # The directory that was selected, not whatever has the name now.
+    selected = types.SimpleNamespace(st_dev=chosen.ident[0], st_ino=chosen.ident[1], st_uid=context.uid, st_mode=0)
+    fd = _open_child(context.results_fd, chosen.name, selected)
+    husk = None
+    try:
+        walk(fd, strict=True)
+        with resources.deferred_interrupts():
+            husk = '.pruning-' + uuid.uuid4().hex
+            os.rename(chosen.name, husk, src_dir_fd=context.results_fd, dst_dir_fd=context.results_fd)
+            there = os.stat(husk, dir_fd=context.results_fd, follow_symlinks=False)
+            mine = os.fstat(fd)
+            if (there.st_dev, there.st_ino) != (mine.st_dev, mine.st_ino):
+                # Another object had taken the name: put it back and touch nothing.
+                try:
+                    os.rename(husk, chosen.name, src_dir_fd=context.results_fd, dst_dir_fd=context.results_fd)
+                except OSError:
+                    pass
+                husk = None
+                raise StoreError(f'{chosen.name} was replaced while it was removed', 'changed')
+            try:
+                os.unlink('result.json', dir_fd=fd)
+            except OSError as exc:
+                # Still sealed and whole: give it its name back.
+                os.rename(husk, chosen.name, src_dir_fd=context.results_fd, dst_dir_fd=context.results_fd)
+                husk = None
+                raise StoreError(f'the seal of {chosen.name} cannot be removed ({error_name(exc)})', 'unsafe') from None
+            try:
+                _unlink(fd, 'identity.json')
+                remove_contents(fd)
+            except (OSError, StoreError) as exc:
+                cause = error_name(exc) if isinstance(exc, OSError) else exc.reason
+                error = StoreError(f'{chosen.name} is only partly removed ({cause}); it is hidden as {husk}', 'partial')
+                error.partial = husk
+                raise error from None
+            os.close(fd)
+            fd = None
+            try:
+                os.rmdir(husk, dir_fd=context.results_fd)
+            except OSError as exc:
+                error = StoreError(f'{chosen.name} is only partly removed ({error_name(exc)}); it is hidden as {husk}',
+                                   'partial')
+                error.partial = husk
+                raise error from None
+            done.append(chosen)
+    finally:
+        if fd is not None:
+            os.close(fd)

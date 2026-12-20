@@ -643,6 +643,11 @@ TABLE = (
            'The change could not be written completely.',
            ('Read apply.json in the run directory: it lists what was applied and what was not. Fix the '
             'cause in the message and restore the project with your version control before you try again.')),
+    Reason('prune-incomplete', INFRASTRUCTURE,
+           'A run that `runs prune` selected could not be removed completely, or was no longer one that may go.',
+           ('Run `runs prune --yes` again: a run that is only partly removed is hidden and has lost its seal, and '
+            'the next prune finishes it. If the same run fails again, fix the permission or the mount that the '
+            'message names, or remove that directory yourself.')),
 )
 
 

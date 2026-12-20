@@ -347,6 +347,24 @@ started. It is recorded as a failed check: scorer status `error`, reason
 beyond `score.json`. The remaining checks run. The outcome is `check_failed` (see
 the verdict rows above), not `infrastructure_fault`.
 
+The scoring copies are working space, not evidence. `score-workspace` is the frozen copy of
+`workspace/`, and `score-subject-N` is a full copy of it for check N. Each `score-subject-N` is
+removed as soon as the container of its check is confirmed gone (and once its protected paths were
+compared), and `score-workspace` is removed when scoring has ended, also after a cancellation and
+also when scoring failed. A copy whose container is not confirmed gone stays: a container may still
+hold it. `workspace/`, `changes.json` and every log stay; `diff` and `apply` read only `workspace/`,
+and scoring after a cancellation makes its own copies from `workspace/`. `run --keep-score-copies`
+keeps all of them. The result says what happened under `score_copies`: `kept` (true with the
+option), `removed` (names) and `failed` (name and errno name). A copy that cannot be removed never
+changes how the run ends; it stays, is named on stderr, and `runs prune` removes it with the run.
+
+`result.json` carries `disk_bytes`, the space the run directory took when it was sealed: the blocks
+(512 bytes each, as `lstat` reports them) of every directory, file and link below and including the
+run directory, a file with several names counted once, no link followed. It is measured after the
+score copies were removed and before `result.json` is written, so it counts neither `result.json`
+nor the later rewrite of `summary.json`, and it does not change when files are added to the run later.
+It is null when the tree could not be measured.
+
 ## Change record
 
 After the agent stages, and only when every removal was confirmed, the runner
@@ -455,6 +473,67 @@ way (exit 2, `apply-failed`); `INTERRUPTED` when a signal stopped it between two
 incomplete apply, restore the project with your version control. Do not edit the project
 while `apply` runs; each file is compared once more just before it is replaced or deleted,
 but other programs are not locked out.
+
+## Listing, showing and pruning runs
+
+```bash
+python3 "$SKILL_DIR/scripts/pi_lab.py" runs list [--results-dir DIR] [--format json]
+python3 "$SKILL_DIR/scripts/pi_lab.py" runs show RUN [--results-dir DIR] [--format json]
+python3 "$SKILL_DIR/scripts/pi_lab.py" runs prune [--keep N] [--older-than DAYS] [--yes] [--lock-file FILE]
+```
+
+`runs list` prints, oldest first, one row for each run directory below `--results-dir`: `id`,
+`started_at`, `outcome` (the sealed status; for a run that is not sealed the status of its summary),
+`size_bytes` (measured now, as `disk_bytes` is defined), `disk_bytes` (as recorded at the seal, or
+null), `sealed` and `protected`. It also counts the other entries that are not runs and names the runs
+that are only partly removed. `--format json` prints one document (`run_list`). `runs show RUN` prints
+the status view of one run, as `status --run` does: RUN is a run id of the results directory, `latest`
+or a run directory (`run_show`).
+
+`runs prune` **deletes evidence for good.** Without `--yes` it only lists what it would delete and
+changes nothing; it needs `--keep N`, `--older-than DAYS` or both (`invalid-arguments` otherwise).
+Which runs may go is decided by the selector of `run_retention.py`: `--keep N` spares the N newest
+runs that may be removed, and `--older-than DAYS` removes only runs that started more than DAYS days
+before now. A run that is never selected counts towards neither: so the run that `latest` names is
+kept in addition to the N newest. `--yes` does not remove what an earlier listing showed. It takes the
+host lease (`--lock-file`, no waiting unless `--lock-wait-seconds`; busy is `host-admission-busy`, a
+missing lease is `admission-lock-unavailable` and prune never creates one), reads every run again,
+selects, and checks each selected run once more immediately before it removes it. A run that changed
+meanwhile is left alone and listed under `skipped`.
+
+Never removed, whatever the rules say; the reason is shown under `protected`, and whatever cannot be
+told counts as protected:
+
+| Reason | The run |
+| --- | --- |
+| `unsealed` | has no sealed result, or a result that is damaged |
+| `record-damaged` | has a missing, unreadable, oversized or malformed record, a result that is not sealed or whose identity or start time is invalid |
+| `identity-mismatch` | has a name, an `identity.json` and a result that disagree: it was renamed or copied (a moved results directory is no mismatch) |
+| `link`, `other-owner`, `other-device`, `unreadable`, `unreadable-tree` | is a link, belongs to another user, lies on another file system, cannot be opened, or has a tree that is too deep (200 levels), that changes while it is read or that cannot be read |
+| `latest`, `latest-unknown` | is named by the `latest` link (a broken link names the run by its last component), or the link cannot be read |
+| `experiment` | belongs to an experiment, or the results directory lies inside one (`experiment.json` in it or above) |
+| `registry-pending`, `registry-unknown` | is named by a record of the host registry that is not released, or by a released owner-proof or application-helper record; or that registry cannot be read |
+| `applying` | has an `apply.json` that is `APPLYING`, has no status or cannot be read |
+| `supervisor-active`, `lease-unknown` | recorded a host lease (or runs under the lease of the command) that is held now, or cannot be examined |
+| `clock` | started after now, or has a `finished_at` before its start, or a `result.json` written before its start: the host clock cannot be trusted for it |
+
+Age is measured on the host clock, which `runs prune` prints as `reference_time`. A clock that was set
+back protects the runs that now lie in its future. A clock that was set forward makes every run old, and
+a run from a time when the clock was wrong can look newer or older than it is: read the listing before
+you pass `--yes`.
+
+A removal goes through open directory descriptors below the results directory and follows no link: a
+link inside a run is removed as a link, a directory that is replaced by a link or another directory
+while it is read is refused, and a mount point inside a run is refused before anything is changed. For
+each run it renames the directory to a hidden name (`.pruning-` and 32 hex digits), removes
+`result.json` and `identity.json`, and only then empties the tree and removes the directory. Signals
+are held until the run in hand is gone, so an interrupt leaves whole runs, or none (exit code 130
+and the report lists what was removed). A process that is killed outright can leave one hidden
+directory that has no seal and is no run; `runs list` names it and the next `runs prune --yes` finishes
+it. A directory that cannot be removed (for example files of another user in it) fails with exit code 2
+and `prune-incomplete`; the report lists it under `failed`. Hard links lose only their name in the
+run. Two prunes under one lease cannot overlap; under two leases the second finds the first run gone and
+skips it.
 
 ## Provenance and comparison
 

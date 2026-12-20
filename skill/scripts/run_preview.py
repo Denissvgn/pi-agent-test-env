@@ -203,6 +203,8 @@ def build(lab, args, admitted) -> dict:
             **({} if in_place else {
                 'built_in_exclusions': sorted(lab.EXCLUDES), 'secret_patterns': list(lab.SECRET_PATTERNS),
                 'exclude': list(args.exclude), 'include': list(args.include), 'max_project_mb': args.max_project_mb}),
+            'score_copies': ('kept in the run directory (--keep-score-copies)' if getattr(args, 'keep_score_copies', False)
+                             else 'score-workspace and each score-subject-N are removed once the checks no longer need them'),
         },
         'limits': {
             'resources_requested': runtime,

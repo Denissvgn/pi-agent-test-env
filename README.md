@@ -277,6 +277,11 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" apply --project /absolute/path/project
 run did not copy, and never runs Git. See
 [Showing and applying a change](skill/references/EVALUATION-CONTRACT.md#showing-and-applying-a-change).
 
+Each run keeps its `workspace/` and its logs, and removes its scoring copies once the checks
+are done (`--keep-score-copies` keeps them). `runs list` shows the runs and their size;
+`runs prune --keep N --older-than DAYS` lists the old ones and, with `--yes`, deletes them for
+good. See [Listing, showing and pruning runs](skill/references/EVALUATION-CONTRACT.md#listing-showing-and-pruning-runs).
+
 | Run outcome | Meaning |
 |---|---|
 | `PASS`, exit 0 | Clean autonomous invocation and mechanical plan acceptance |

@@ -463,6 +463,11 @@ user asked for the change in the project: it writes and deletes files there. Sho
 files by hand around a refusal. See
 [EVALUATION-CONTRACT.md](references/EVALUATION-CONTRACT.md#showing-and-applying-a-change).
 
+Old runs fill the disk. `runs list` shows them; `runs prune --keep N --older-than DAYS` shows
+which it would delete and deletes nothing. Run it with `--yes` only when the user asked to
+delete evidence: it cannot be undone. See
+[EVALUATION-CONTRACT.md](references/EVALUATION-CONTRACT.md#listing-showing-and-pruning-runs).
+
 Run exit/status: clean autonomous PASS=0; FAIL/ASSISTED/RECOVERED=1;
 BLOCKED/INTERRUPTED=2. A missing key exits 3 from doctor, secrets, preflight, run and
 smoke; run/smoke still seal BLOCKED with exit_code 2 in their record.

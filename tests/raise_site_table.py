@@ -4,7 +4,7 @@ Read site by site: what went wrong, whose fault it is (the caller's input is con
 runner itself is infrastructure) and so which code the site carries. '<computed>' marks a code that the site
 computes; those are checked where they are computed."""
 
-FILES = ('application_dispatch.py', 'builder.py', 'egress.py', 'experiments.py', 'input_rules.py', 'pi_lab.py', 'run_changes.py', 'run_preview.py', 'run_validation.py', 'segments.py', 'stage_control.py')
+FILES = ('application_dispatch.py', 'builder.py', 'egress.py', 'experiments.py', 'input_rules.py', 'pi_lab.py', 'run_changes.py', 'run_preview.py', 'run_validation.py', 'runs_command.py', 'segments.py', 'stage_control.py')
 
 SITES = {
     ('application_dispatch.py', '_reserved_outputs', "'Declared output already exists'"): (('invalid-plan',), ('configuration',)),
@@ -388,6 +388,11 @@ SITES = {
     ('run_validation.py', '_plan', 'lab.load_environment'): (('invalid-environment-file',), ('configuration',)),
     ('run_validation.py', '_plan', 'lab.load_plan'): (('invalid-plan',), ('configuration',)),
     ('run_validation.py', 'check', "'run needs ' + ' and '.join(missing)"): (('invalid-arguments',), ('configuration',)),
+    ('runs_command.py', '__init__', "'--results-dir is not a directory that can be read'"): (('run-not-found',), ('configuration',)),
+    ('runs_command.py', '__init__', "f'The results directory cannot be read: {run_store.error_name(exc)}'"): (('run-not-found',), ('configuration',)),
+    ('runs_command.py', 'prune_runs', "'runs prune needs a rule: --keep N, --older-than DAYS, or both'"): (('invalid-arguments',), ('configuration',)),
+    ('runs_command.py', 'prune_runs', 'f"{len(report[\'failed\'])} run(s) could not be removed completely: " + '): (('prune-incomplete',), ('infrastructure',)),
+    ('runs_command.py', 'show_run', "f'No run named {lab.printable(value)} in {results.path}'"): (('run-not-found',), ('configuration',)),
     ('segments.py', 'activate', "'Segment requires running stage'"): (('internal-error',), ('infrastructure',)),
     ('segments.py', 'execute', "'Cannot continue across Pi release/image/contract identities'"): (('session-unusable',), ('infrastructure',)),
     ('segments.py', 'execute', "'Native accounting unavailable'"): (('accounting-unavailable',), ('infrastructure',)),

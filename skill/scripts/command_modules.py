@@ -9,4 +9,5 @@ COMMAND_MODULES: tuple[str, ...] = (
     'init_plan',
     'registry_compaction',
     'run_changes',
+    'runs_command',
 )

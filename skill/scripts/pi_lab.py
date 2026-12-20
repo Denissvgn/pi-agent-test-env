@@ -54,6 +54,7 @@ import input_rules
 import workspace_patch
 import outcomes
 import reasons
+import run_store
 import scoring
 import segments
 import experiments
@@ -2399,6 +2400,17 @@ def _execute_suite(args,attempt,smoke=False):
 
 
 def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False,redaction_secrets=()):
+    """Score the stopped workspace, then drop the frozen copy it made (--keep-score-copies keeps it).
+
+    The copy of one check goes as soon as that check's container is confirmed gone; a failure to remove
+    anything is noted and never changes how the run ends."""
+    try:
+        return _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,redaction_secrets)
+    finally:
+        run_store.drop_score_copy(args,attempt,'score-workspace',note)
+
+
+def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,redaction_secrets):
     summary=attempt.record;runroot=attempt.root
     def skipped(reason,start=0):
         rows=[{'schema':1,'scorer_id':t.get('scorer',{}).get('id','command-only'),
@@ -2445,6 +2457,7 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
             save(runroot/label/'score.json',result);results.append(result)
             summary['checks'].append({'name':check['name'],'logs':label,'process':process,'scorer':result})
             summary['scoring']['results']=list(results);attempt.persist()
+            run_store.drop_score_copy(args,attempt,copy_root.name,note)
             continue
         try:
             process=run_stage(args,image['id'],runroot,copy_root,label,['check'],task=check,
@@ -2470,6 +2483,8 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
         save(runroot/label/'score.json',result);results.append(result)
         summary['checks'].append({'name':check['name'],'logs':label,'process':process,'scorer':result})
         summary['scoring']['results']=list(results);attempt.persist()
+        # Only a confirmed cleanup frees the copy: until then a container may still hold it.
+        if process.get('cleanup_confirmed') is True:run_store.drop_score_copy(args,attempt,copy_root.name,note)
         if process.get('cleanup_confirmed') is not True:
             results.extend(skipped('cleanup_unconfirmed',index+1));break
     summary['scoring'],summary['task_result']=scoring.aggregate(results)
@@ -3461,6 +3476,9 @@ def parser():
                            help='Allow plan setup steps to request networking (default: deny setup networking)')
             q.add_argument('--allow-check-network', action='store_true',
                            help='Allow plan check steps to request networking (default: deny check networking)')
+            q.add_argument('--keep-score-copies', action='store_true',
+                           help='Keep score-workspace and every score-subject-N copy in the run directory '
+                                '(default: off, which removes each once its checks no longer need it)')
             q.add_argument('--score-after-cancel', action='store_true',
                            help='Authorize eligible independent scoring after cancellation (default: skip scoring after cancellation)')
 

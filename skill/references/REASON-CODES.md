@@ -52,7 +52,8 @@ exit code 2 and the code of its cause, without a run directory; the stdout docum
 then the failure document of a `run_result`. `status --watch` ends with the exit code of the sealed run.
 `diff` and `apply` take `--format json` too: stdout is then one document (`run_diff`,
 `run_apply`), also when the command fails after its options were accepted. In text
-format they print text only.
+format they print text only. `runs list`, `runs show` and `runs prune` do the same
+(`run_list`, `run_show`, `run_prune`).
 A command line that argparse rejects under `--format json` is the same failure
 object, with reason `invalid-arguments` and exit code 2, and no usage text.
 On native Windows, where the runner cannot load, every command prints only its failure
@@ -176,6 +177,7 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `project-unreadable` | configuration | A file or directory of the project cannot be read, so the project cannot be copied or hashed. | Fix the permissions of the path named in the message, then re-run. An --exclude pattern helps only for a directory: the hashes of the project cover excluded files too. |
 | `protect-invalid` | configuration | A --protect path does not exist in the project or leaves it. | Pass paths relative to the project that exist and stay inside it. |
 | `protected-path` | configuration | The change touches a path that the plan protects. | Review the change and make it in the project yourself if you want it. No option applies a change to a protected path. |
+| `prune-incomplete` | infrastructure | A run that `runs prune` selected could not be removed completely, or was no longer one that may go. | Run `runs prune --yes` again: a run that is only partly removed is hidden and has lost its seal, and the next prune finishes it. If the same run fails again, fix the permission or the mount that the message names, or remove that directory yourself. |
 | `python-version` | configuration | The Python interpreter is older than the supported floor. | Install Python 3.12 or later, then re-run `doctor`. |
 | `resource-policy-invalid` | configuration | The resource policy or admission wait is invalid | Review the resource policy and CLI overrides against RESOURCES.md. Use finite supported limits and a lock wait in 0..3600 seconds; correct the input before dispatch. |
 | `root-user-refused` | configuration | The runner was started as root without an explicit non-zero --uid. | Run as a non-root host user, or pass a non-zero --uid and prepare the ownership of the evidence and project directories. |
