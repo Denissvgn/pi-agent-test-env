@@ -17,7 +17,8 @@ that build their own arguments never come here, and `args._explicit_options` sti
 The user, project and config files are JSON objects with `"schema": 1`. A file is opened without following a
 link, must be a regular file of this user that no other user can write, and may be 64 KiB at most. The project
 file comes with a project and may be someone else's: it may set only profile, resources and exclude, and its
-resources file has to lie inside the project and ask for no more than the built-in limits. See
+resources file has to lie inside the project and ask for no more of the host than the built-in limits (not the
+time limit of a build). See
 references/SECURITY.md.
 """
 import argparse
@@ -74,9 +75,11 @@ FALSE_WORDS = frozenset(('0', 'false', 'no', 'off'))
 OWN_HANDLING = frozenset(('env', 'experiment-prepare', 'experiment-run', 'experiment-resume'))
 # What a compiled plan fixes: a default for one of these must not change it.
 FIXED_BY_COMPILED_PLAN = ('image', 'platform', 'profile', 'resources', 'network', 'host_gateway')
+# What a project's resources file may not raise above the built-in value. build.timeout_seconds is left out on
+# purpose: it is a time limit, not an amount of the host, a build with less CPU needs more of it, and
+# resources.validate_policy caps it at 14400 seconds.
 RESOURCE_LIMITS = (('runtime', 'cpus'), ('runtime', 'pids_limit'), ('runtime', 'jobs'), ('build', 'cpus'),
-                   ('build', 'max_parallelism'), ('build', 'timeout_seconds'), ('host_budget', 'cpu_fraction'),
-                   ('host_budget', 'memory_fraction'))
+                   ('build', 'max_parallelism'), ('host_budget', 'cpu_fraction'), ('host_budget', 'memory_fraction'))
 DOCUMENT_KINDS = {'diff': 'run_diff', 'apply': 'run_apply'}
 RUNS_KINDS = {'list': 'run_list', 'show': 'run_show', 'prune': 'run_prune'}
 
@@ -179,8 +182,12 @@ def read_file(layer, path, *, directory=None, name=None, base=None, missing_ok=T
         raise refusal(f'{label} does not exist', 'Name an existing file with --config or PI_LAB_CONFIG, or leave both unset.') from None
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise refusal(f'{label} is a symbolic link', 'Copy the file to the place of the link and remove the link: a '
-                          'defaults file is never read through a link.') from None
+            error = refusal(f'{label} is a symbolic link: a defaults file is never read through a link',
+                            'Name the real file that the link points to: set PI_LAB_CONFIG to its path (or pass --config); '
+                            'the link is then left alone, also when a directory above the real file is a link. Or replace '
+                            'the link by a copy of the file.')
+            error.link = True
+            raise error from None
         raise refusal(f'{label} cannot be opened ({errno.errorcode.get(exc.errno, exc.errno)})') from None
     try:
         info = os.fstat(fd)
@@ -210,6 +217,9 @@ def read_file(layer, path, *, directory=None, name=None, base=None, missing_ok=T
         raise refusal(f'{label} is not UTF-8 text') from None
     except json.JSONDecodeError as exc:
         raise refusal(f'{label} is not valid JSON: {exc.msg} at line {exc.lineno}, column {exc.colno}') from None
+    except ValueError:
+        # json.loads raises a plain ValueError for a number of more than 4300 digits.
+        raise refusal(f'{label} is not valid JSON: it holds a number that is too long') from None
     except RecursionError:
         raise refusal(f'{label} is nested too deeply') from None
     if layer == PROJECT and isinstance(document, dict) and 'schema' not in document:
@@ -282,12 +292,19 @@ def environment_values(keys, environ):
     return values, origins
 
 
-def user_file(lab):
+def user_file(lab, named=None):
+    """The user file. A link in its place is refused, unless the real file it points to is the one that --config or
+    PI_LAB_CONFIG names: then its content comes in as the config file and the link is left alone."""
     try:
         path = lab_env.config_dir() / USER_FILE
     except (RuntimeError, OSError, KeyError):
         return None  # no home directory: there is no user file
-    return read_file(USER, path)
+    try:
+        return read_file(USER, path)
+    except LabError as exc:
+        if getattr(exc, 'link', False) and named and os.path.realpath(path) == named:
+            return None
+        raise
 
 
 def project_file(lab, args=None):
@@ -340,7 +357,8 @@ def config_file(args, environ):
 
 
 def check_project_resources(path):
-    """The resources file of a project file: inside the project, opened without a link, no larger than the built-in limits."""
+    """The resources file of a project file: inside the project, opened without a link, and asking for no more of the
+    host (CPUs, memory, PIDs, jobs, parallel build steps, host budget) than the built-in limits; build seconds are not compared."""
     root = Path(os.getcwd()).resolve()
     try:
         target = Path(path).resolve()
@@ -408,13 +426,13 @@ def resolve(lab, keys, builtin, typed, *, args=None, environ=None, ignore=()):
     layers = [(BUILT_IN, {key: value for key, value in builtin.items() if key in keys})]
     origins = {BUILT_IN: {}, COMMAND: {key: OPTIONS[key][0] for key in typed}}
     sources = []
-    user = user_file(lab) if wanted else None
+    config, config_origin = config_file(args, environ) if wanted else (None, None)
+    user = user_file(lab, os.path.realpath(config.path) if config is not None else None) if wanted else None
     project = None
     if set(wanted) & set(PROJECT_KEYS):
         project, note = project_file(lab, args)
         if note:
             outcome.notes.append(note)
-    config, config_origin = config_file(args, environ) if wanted else (None, None)
     for source in (user, project, config):
         if source is not None:
             sources.append(source)

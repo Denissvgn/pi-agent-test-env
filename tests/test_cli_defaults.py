@@ -320,6 +320,59 @@ class Refusals(Isolated):
         self.user_path.write_bytes(b'\xff\xfe{}')
         self.assertIn('UTF-8', self.refused('run'))
 
+    def test_a_number_of_more_than_4300_digits_is_refused_as_a_defaults_error_in_every_file(self):
+        huge = '9' * 5000
+        for text in ('{"schema": %s}' % huge, '{"schema": 1, "profile": %s}' % huge, '{"schema": 1, "exclude": [%s]}' % huge):
+            for name, make, argv in (('user', lambda t: self.write(self.user_path, t), ('run',)),
+                                     ('project', lambda t: self.write(self.work / 'pi-lab.json', t), ('run',)),
+                                     ('config', lambda t: self.write(self.top / 'config.json', t),
+                                      ('run', '--config', str(self.top / 'config.json')))):
+                with self.subTest(file=name, text=text[:24]):
+                    make(text)
+                    message = self.refused(*argv)
+                    self.assertIn('too long', message)
+                    self.assertIn({'user': 'defaults.json', 'project': 'pi-lab.json', 'config': 'config.json'}[name], message)
+                    self.assertNotIn(huge, message)
+                    for path in (self.user_path, self.work / 'pi-lab.json', self.top / 'config.json'):
+                        path.unlink(missing_ok=True)
+
+    def test_a_number_that_is_too_long_in_a_project_resources_file_is_refused_too(self):
+        self.write(self.work / 'big.json', '{"schema": 1, "runtime": {"pids_limit": %s}}' % ('9' * 5000))
+        self.project(resources='big.json')
+        self.assertIn('not a valid resource policy', self.refused('run'))
+
+    def test_a_linked_defaults_file_is_refused_with_the_way_out_and_the_way_out_works(self):
+        real_directory = self.top / 'dotfiles'
+        real = self.write(real_directory / 'defaults.json', {'schema': 1, 'profile': 'browser'})
+        self.user_path.parent.mkdir(parents=True)
+        self.user_path.symlink_to(real)
+        with self.assertRaises(LabError) as caught:
+            self.parsed('run')
+        self.assertIn('PI_LAB_CONFIG', caught.exception.remedy)
+        self.assertIn('link', caught.exception.remedy)
+        # the real file named by PI_LAB_CONFIG is read, the link is left alone, also when a directory above it is a link
+        folder_link = self.top / 'link-to-dotfiles'
+        folder_link.symlink_to(real_directory)
+        for named in (real, folder_link / 'defaults.json'):
+            with self.subTest(named=str(named)):
+                os.environ['PI_LAB_CONFIG'] = str(named)
+                row = self.key(self.parsed('run'), 'profile')
+                self.assertEqual((row['value'], row['source']), ('browser', 'config-file'))
+                self.assertEqual(self.key(self.parsed('run', '--config', str(named)), 'profile')['source'], 'config-file')
+        # naming another file does not excuse the link
+        other = self.write(self.top / 'other.json', {'schema': 1})
+        os.environ['PI_LAB_CONFIG'] = str(other)
+        self.assertIn('symbolic link', self.refused('run'))
+        # and a user file whose directory above is a link is read as it is
+        self.user_path.unlink()
+        shutil.rmtree(self.user_path.parent.parent)
+        self.user_path.parent.parent.symlink_to(real_directory.parent)  # .../pi-agent-test-env -> top
+        (self.top / 'environment').mkdir(exist_ok=True)
+        self.write(self.top / 'environment' / 'defaults.json', {'schema': 1, 'profile': 'browser'})
+        del os.environ['PI_LAB_CONFIG']
+        row = self.key(self.parsed('run'), 'profile')
+        self.assertEqual((row['value'], row['source']), ('browser', 'user-file'))
+
     def test_a_wrong_type_is_refused_without_quoting_the_value(self):
         secret = 'sk-abcdef0123456789-not-for-the-screen'
         cases = {'image': [5, '', [secret], None], 'platform': [secret], 'profile': ['server', secret],
@@ -481,10 +534,10 @@ class ProjectFile(Isolated):
         ceiling = resources.DEFAULTS
         too_much = {'runtime': {'cpus': 8}, 'runtime2': {'memory': '16g'}, 'pids': {'pids_limit': 4096},
                     'jobs': {'jobs': 8}, 'build': {'cpus': 4}, 'buildmem': {'memory': '8g'}, 'build2': {'max_parallelism': 8},
-                    'timeout': {'timeout_seconds': 14400}, 'cpu_fraction': {'cpu_fraction': 0.9},
+                    'cpu_fraction': {'cpu_fraction': 0.9},
                     'memory_fraction': {'memory_fraction': 0.9}}
         sections = {'runtime': 'runtime', 'runtime2': 'runtime', 'pids': 'runtime', 'jobs': 'runtime', 'build': 'build',
-                    'buildmem': 'build', 'build2': 'build', 'timeout': 'build', 'cpu_fraction': 'host_budget',
+                    'buildmem': 'build', 'build2': 'build', 'cpu_fraction': 'host_budget',
                     'memory_fraction': 'host_budget'}
         for name, change in too_much.items():
             with self.subTest(name=name):
@@ -508,6 +561,30 @@ class ProjectFile(Isolated):
         self.refused('run')  # the project is above the user file
         os.environ['PI_LAB_RESOURCES'] = str(typed)
         self.assertEqual(self.parsed('run').resources, str(typed))
+
+    def test_every_shipped_policy_is_either_nameable_by_a_project_or_not_as_documented(self):
+        allowed = {'balanced.json', 'low-impact.json'}
+        refused = {'browser.json': 'runtime.pids_limit', 'indexed-workers.json': 'runtime.pids_limit'}
+        shipped = {path.name for path in (ROOT / 'assets' / 'resources').glob('*.json')}
+        self.assertEqual(shipped, allowed | set(refused), 'a policy was added: decide whether a project may name it')
+        for name in sorted(shipped):
+            with self.subTest(policy=name):
+                shutil.copy(ROOT / 'assets' / 'resources' / name, self.work / name)
+                self.project(resources=name)
+                if name in allowed:
+                    self.assertEqual(self.parsed('run').resources, str(self.work / name))
+                else:
+                    self.assertIn(refused[name], self.refused('run'))
+        text = (ROOT / 'references' / 'SECURITY.md').read_text()
+        for name in shipped:
+            self.assertIn(name, text)
+
+    def test_the_time_limit_of_a_build_is_not_compared_but_the_rest_of_a_build_is(self):
+        self.write(self.work / 'slow.json', {'schema': 1, 'build': {'timeout_seconds': 14400}})
+        self.project(resources='slow.json')
+        self.assertEqual(self.parsed('run').resources, str(self.work / 'slow.json'))
+        self.write(self.work / 'slow.json', {'schema': 1, 'build': {'timeout_seconds': 14400, 'max_parallelism': 4}})
+        self.assertIn('build.max_parallelism', self.refused('run'))
 
     def test_exclude_from_a_project_is_limited_in_number_and_reported(self):
         self.project(exclude=['*.log'])

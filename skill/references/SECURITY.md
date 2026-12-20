@@ -104,7 +104,9 @@ named by `--config` or `PI_LAB_CONFIG` that does not exist is.
 A defaults file is a JSON object with `"schema": 1` and the keys `image`, `platform`, `profile`, `resources`,
 `host_gateway` (true or false), `results_dir`, `network`, `exclude` (a list of patterns) and `session`. A
 relative path in a file is taken from the directory of the file. The file is opened without following a link
-(a link is refused, also in the config option), must be a regular file of this user that other users cannot
+(a link is refused, also in the config option; if your dotfile manager links `defaults.json`, name the real file
+with `PI_LAB_CONFIG` or `--config`: the link at `defaults.json` is then left alone, and that also works when a
+directory above the real file is a link; naming any other file does not excuse the link), must be a regular file of this user that other users cannot
 write, and may be 64 KiB at most. An unknown key, a wrong type, a repeated key or a value that cannot be what
 the option takes is refused with `invalid-defaults`; the message names the file and the key and never quotes
 the value. A command reads a file only when it takes one of the keys the file may hold, so a broken file does
@@ -120,10 +122,15 @@ is bounded and shown:
 
 - `resources` must name a file that lies inside the project once links are resolved. It is opened without
   following a link, like the prompt file of a plan, must be a regular file of at most 64 KiB and a valid
-  resource policy, and may ask for no more than the built-in limits (2 CPUs, 4 GiB, 256 PIDs, 2 jobs, a
-  build of 2 CPUs, 4 GiB, 2 parallel steps and 1800 seconds, and half of the Docker allocation): a project
-  can lower what a run may use, never raise it. A policy that you name yourself (typed, in the environment,
-  in your own files) is not bounded, as before. The project's file is above your user file in the order,
+  resource policy, and may ask for no more of the host than the built-in limits (2 CPUs, 4 GiB, 256 PIDs,
+  2 jobs, a build of 2 CPUs, 4 GiB and 2 parallel steps, and half of the Docker allocation): a project can
+  lower what a run may use, never raise it. The time limit of a build (`build.timeout_seconds`) is not
+  compared: it is not an amount of the host, a build with less CPU needs more time, and a policy never
+  exceeds 14400 seconds. Of the policies in `assets/resources`, a project may name copies of `balanced.json`
+  and `low-impact.json`; it may not name `browser.json` or `indexed-workers.json`, which allow 512 PIDs
+  where the built-in limit is 256 (copy such a file into your own place and name it with `--resources`, in
+  the environment or in your own defaults file instead). A policy that you name yourself (typed, in the
+  environment, in your own files) is not bounded, as before. The project's file is above your user file in the order,
   so it can replace a resource policy that your user file names with another one within those limits; type
   `--resources` to keep yours. The file is checked only when it wins.
 - `exclude` hides files from the copy of the project that the agents work on and that the checks run in. Every
