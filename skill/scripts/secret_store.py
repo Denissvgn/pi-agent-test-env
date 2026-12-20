@@ -60,7 +60,8 @@ def default_store() -> Path:
     base = os.environ.get('XDG_CONFIG_HOME') or str(Path.home() / '.config')
     new_dir = Path(base).expanduser() / 'pi-agent-test-env' / 'secrets'
     old_dir = Path(base).expanduser() / 'pi-agentic-development' / 'secrets'
-    if not new_dir.exists() and old_dir.exists():
+    import lab_env  # which of the two names is there: lab_env.certainly_missing is the one test for it
+    if lab_env.certainly_missing(new_dir) and not lab_env.certainly_missing(old_dir):
         return old_dir
     return new_dir
 
@@ -115,8 +116,12 @@ def _check_file(path: Path) -> None:
 
 def read_secret(name: str, store=None) -> str:
     path = secret_path(name, store)
-    if not path.exists() and not path.is_symlink():
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
         return ''
+    except OSError as exc:  # a folder of the store cannot be looked at: not "no key" (Path.exists() says False or raises, by version)
+        raise SecretError(f'Secret store cannot be read: {path}: {exc.strerror or type(exc).__name__}') from None
     _check_file(path)
     return clean_value(path.read_text(encoding='utf-8'))
 
@@ -187,8 +192,12 @@ def resolve_secret(name: str, store=None) -> tuple[str, str]:
 
 def status(name: str, store=None) -> dict:
     path = secret_path(name, store)
+    try:
+        present = path.exists()
+    except OSError:  # Python before 3.14 raises where 3.14 says False: a store that cannot be looked at has no key to report
+        present = False
     result = {'name': name, 'store_path': str(path), 'env_set': bool(os.environ.get(name, '').strip()),
-              'store_present': path.exists(), 'store_ok': None, 'active_source': None, 'fingerprint': None}
+              'store_present': present, 'store_ok': None, 'active_source': None, 'fingerprint': None}
     try:
         value, source = resolve_secret(name, store)
         if result['store_present']:

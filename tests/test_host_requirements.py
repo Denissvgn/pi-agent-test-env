@@ -440,7 +440,8 @@ class WindowsTests(unittest.TestCase):
     def start(self, platform, *argv):
         with tempfile.TemporaryDirectory() as home:
             return subprocess.run([sys.executable, '-c', self.START, platform, str(PI_LAB), *argv], capture_output=True, text=True,
-                                  timeout=60, env={**os.environ, 'HOME': home, 'PATH': '/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1'})
+                                  timeout=60, env={**{k: v for k, v in os.environ.items() if not k.startswith('XDG_')}, 'HOME': home, 'PATH': '/usr/bin:/bin',
+                                       'PYTHONDONTWRITEBYTECODE': '1'})
 
     def test_every_command_is_refused_with_one_line_that_names_wsl(self):
         for argv in (('--help',), ('--version',), (), ('run', '--help'), ('doctor',), ('no-such-command',), ('validate-plan', '--plan', 'x')):

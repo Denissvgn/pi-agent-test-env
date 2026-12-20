@@ -80,6 +80,15 @@ def update_manifest(base: Path) -> Path:
     return manifest_path
 
 
+def is_checkout(root: Path) -> bool:
+    """True for this project's own checkout: a directory named skill, whose parent holds `.git` (a directory,
+    or a file in a worktree) and tools/check_package.py. A user's repository that keeps a skill copy is not one."""
+    root = Path(root)
+    parent = root.parent
+    return (root.name == 'skill' and os.path.lexists(parent / '.git')
+            and os.path.isfile(parent / 'tools' / 'check_package.py'))
+
+
 def package_metadata(base: Path) -> dict:
     metadata = json.loads((base / 'skill.json').read_text(encoding='utf-8'))
     if metadata['name'] != SKILL_NAME or not re.fullmatch(r'\d+\.\d+\.\d+', metadata['version']):
@@ -116,6 +125,22 @@ def require_external_destination(base: Path, destination: Path) -> None:
                 break
     if contained:
         raise ValueError(f'Export destination must be outside the skill package: {destination}')
+
+
+def is_inside(path: Path, directory: Path) -> bool:
+    """True when `path` or one of its existing ancestors is `directory` itself, by device and inode.
+
+    Spelling is not enough: on a file system that ignores letter case, `Checkout` is `checkout`, and a link or a
+    `..` leads to it as well. A path that does not exist yet is judged by its existing ancestors."""
+    wanted = os.stat(directory)
+    for candidate in (path, *path.parents):
+        try:
+            info = os.stat(candidate)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if (info.st_dev, info.st_ino) == (wanted.st_dev, wanted.st_ino):
+            return True
+    return False
 
 
 def build_zip(base: Path, dest: Path, prefix: str, *, claude_command: bool = False) -> Path:
@@ -219,39 +244,68 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', default=str(PROJECT_ROOT), help='Directory to write zip packages')
     parser.add_argument('--install', choices=[*HARNESS_PATHS, 'all'], help='Link skill into local project for specified harness')
-    parser.add_argument('--target-dir', default=str(PROJECT_ROOT), help='Project directory to install into')
+    parser.add_argument('--install-only', action='store_true',
+                        help='With --install: only link the skill; write no checksum manifest and no archive')
+    parser.add_argument('--target-dir', default=None,
+                        help='Project directory to install into (default: the checkout root; required with --install-only)')
     parser.add_argument('--manifest-only', action='store_true',
                         help='Write skill/MANIFEST.sha256 only: no archives and no installation')
     args = parser.parse_args()
 
+    if args.install_only and not args.install:
+        parser.error('--install-only requires --install')
+    if args.install_only and not args.target_dir:
+        parser.error('--install-only requires --target-dir: the project to link the skill into')
     if args.manifest_only:
         if args.install:
             parser.error('--manifest-only cannot be combined with --install')
-        manifest = update_manifest(ROOT)
+        try:
+            manifest = update_manifest(ROOT)
+        except ValueError as exc:
+            print(f'error: {exc}', file=sys.stderr)
+            return 1
         print(f"Updated checksum manifest: {manifest}")
         return 0
 
     try:
         out_dir = Path(args.output_dir).resolve()
         require_external_destination(ROOT, out_dir)
-        target_dir = Path(args.target_dir).resolve()
+        target_dir = Path(PROJECT_ROOT if args.target_dir is None else args.target_dir).resolve()
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
+    if args.install_only:
+        # The package itself is never a target; its parent only when that parent is this project's checkout.
+        guarded = [ROOT] + ([PROJECT_ROOT] if is_checkout(ROOT) else [])
+        try:
+            inside = any(is_inside(target_dir, forbidden) for forbidden in guarded)
+        except OSError as exc:  # an unreadable folder or a link loop: the target cannot be judged, so nothing is written
+            parser.error(f'--install-only cannot examine the target {target_dir}: {exc.strerror or type(exc).__name__}')
+        if inside:
+            parser.error(f'--install-only refuses a target inside the skill package or the checkout: {target_dir}')
 
-    # Step 1: Update SHA-256 Manifest
-    manifest = update_manifest(ROOT)
-    print(f"Updated checksum manifest: {manifest}")
+    if not args.install_only:
+        # Step 1: Update SHA-256 Manifest
+        try:
+            manifest = update_manifest(ROOT)
+            print(f"Updated checksum manifest: {manifest}")
 
-    # Step 2: Build precisely the documented release packages.
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for filename, prefix in archive_specs(ROOT).items():
-        archive = build_zip(ROOT, out_dir / filename, prefix,
-                            claude_command=filename == f'{SKILL_NAME}-claude.zip')
-        print(f"Exported package: {archive}")
+            # Step 2: Build precisely the documented release packages.
+            out_dir.mkdir(parents=True, exist_ok=True)
+            for filename, prefix in archive_specs(ROOT).items():
+                archive = build_zip(ROOT, out_dir / filename, prefix,
+                                    claude_command=filename == f'{SKILL_NAME}-claude.zip')
+                print(f"Exported package: {archive}")
+        except ValueError as exc:
+            print(f'error: {exc}', file=sys.stderr)
+            return 1
 
     # Step 3: Install/link if requested
     if args.install:
-        installed = install_harness(ROOT, target_dir, args.install)
+        try:
+            installed = install_harness(ROOT, target_dir, args.install)
+        except (OSError, ValueError) as exc:
+            print(f'error: {exc}', file=sys.stderr)
+            return 1
         for outcome in installed:
             print(json.dumps(outcome, sort_keys=True))
         if any(item['status'] not in ('created', 'already-correct') for item in installed):

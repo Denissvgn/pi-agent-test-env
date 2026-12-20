@@ -669,6 +669,14 @@ TABLE = (
             'prune finishes it. If the same row fails again, fix the cause that it names, or remove the directory that '
             '`left` names yourself. A run that changed meanwhile is not an '
             'error: it is listed under skipped.')),
+    Reason('package-integrity', CONFIGURATION,
+           'The installed skill files differ from MANIFEST.sha256, or the manifest is missing or damaged.',
+           ('Reinstall the skill from a release archive, then re-run `doctor`. A source tree that is not a '
+            'release may differ from its manifest; files you changed on purpose are reported here and do not stop a run.')),
+    Reason('state-directory-earlier-name', CONFIGURATION,
+           'A per-user state or configuration directory has the earlier name, or both names exist.',
+           ('Follow the remedy of the doctor row for your case. Never rename, move or delete either directory or create '
+            'the current-name one by hand. Details: references/HARNESSES.md, "Earlier and current names".')),
 )
 
 
