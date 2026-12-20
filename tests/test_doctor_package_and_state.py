@@ -301,6 +301,8 @@ class DoctorDefaultsTests(unittest.TestCase):
         sentence = ' The other checks use the built-in and typed values.'
         self.assertTrue(row['detail'].endswith(sentence), row['detail'])
         message = row['detail'][:-len(sentence)]
+        self.assertTrue(message.endswith('.') and not message.endswith('..'), message)  # a full stop before the sentence, once
+        message = message[:-1]
         self.assertTrue(message and message in other.stderr, (message, other.stderr))
         self.assertTrue(row['remedy'] and row['remedy'] in other.stderr, (row['remedy'], other.stderr))
         self.assertEqual(code, 2, 'a failed check ends doctor like any other failed check')
@@ -320,6 +322,20 @@ class DoctorDefaultsTests(unittest.TestCase):
     def test_a_refused_variable_is_reported_by_doctor(self):
         self.assert_reported_like_the_other_commands({'PI_LAB_PLATFORM': 'linux/nope'})
         self.assert_reported_like_the_other_commands({'PI_LAB_NO_DEFAULTS': '2'})
+
+    def test_a_refused_variable_other_than_the_results_directory_does_not_set_the_results_row(self):
+        # The sentence in the row must hold: with the defaults refused, the results row uses the built-in directory too,
+        # also when PI_LAB_RESULTS_DIR is set. Control: the same variable with nothing refused is named.
+        (self.runner.home / '.local/state/pi-agentic-development').mkdir(parents=True)
+        named = str(self.temp / 'named-results')
+        code, rows = self.runner.run(PI_LAB_RESULTS_DIR=named)
+        self.assertIn(f'results: {named} (set by PI_LAB_RESULTS_DIR)', rows['state-directory']['detail'])
+        code, rows = self.runner.run(PI_LAB_RESULTS_DIR=named, PI_LAB_PLATFORM='linux/nope')
+        self.assertEqual(rows['defaults']['status'], 'fail')
+        detail = rows['state-directory']['detail']
+        self.assertNotIn('PI_LAB_RESULTS_DIR', detail)
+        self.assertIn('results: ~/.local/state/pi-agent-test-env/runs (current name, not created yet)', detail)
+        self.assertIn('mkdir -m 700', rows['state-directory']['remedy'])
 
     def test_with_good_defaults_there_is_no_defaults_row_and_the_values_are_used(self):
         # The control: nothing refused, no row; the file's value reaches doctor (the image it looks for).

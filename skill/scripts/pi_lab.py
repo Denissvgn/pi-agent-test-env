@@ -3150,6 +3150,8 @@ def _config_remedy(situation: str, where: dict) -> str:
 def _results_set_by(args):
     """(directory, where) when a defaults file or PI_LAB_RESULTS_DIR sets the results directory of the commands that write
     runs, else None. doctor has no --results-dir of its own; this is the directory a `run` would use."""
+    if getattr(args, '_defaults_refusal', None) is not None:
+        return None  # the defaults were refused: every check, this one too, uses the built-in and typed values
     try:
         outcome = cli_defaults.resolve(sys.modules[__name__], ['results_dir'], {'results_dir': default_runs_dir()}, {}, args=args)
     except (LabError, OSError):
@@ -3242,7 +3244,8 @@ def cmd_doctor(args) -> int:
     add('python', python_status, python_detail, 'python-version' if python_status == 'fail' else '')
     refused = getattr(args, '_defaults_refusal', None)
     if refused is not None:  # refused before doctor started: the message and the remedy that every other command prints
-        add('defaults', 'fail', f'{refused} The other checks use the built-in and typed values.', refused.reason)
+        message = str(refused).rstrip()
+        add('defaults', 'fail', f'{message}{"" if message.endswith(".") else "."} The other checks use the built-in and typed values.', refused.reason)
         checks[-1]['remedy'] = refused.remedy or remedy(refused.reason)
     docker_ok = False
     old_engine = unknown_engine = ''
