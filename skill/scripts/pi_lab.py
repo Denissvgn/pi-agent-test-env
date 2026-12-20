@@ -3130,7 +3130,7 @@ def _state_remedy(situation: str, home: Path) -> str:
         return f'Nothing needs doing. Never rename, move or delete {earlier}.'
     if situation == 'earlier-no-runs':
         return (f'Once, run: mkdir -m 700 {earlier}/runs. Otherwise the next command that creates a run directory creates '
-                f'{current}/runs, and the current name is in use from then on. Never rename, move or delete it. '
+                f'{current}/runs, and the current name is in use from then on. Never rename, move or delete either directory. '
                 'See HARNESSES.md.')
     return (f'The directories shown are in use; {earlier} also exists and may hold older runs and sessions. '
             'Never rename, move or delete either directory. See HARNESSES.md.')
@@ -3164,7 +3164,7 @@ def _state_directory_check() -> dict:
     if remedies:
         item.update(status='warn', reason='state-directory-earlier-name')
     if 'unreadable' in (state, config, runs):
-        remedies.append('Give this user read access to the directory named.')
+        remedies.append('Give this user read access to the directory named and the folders above it.')
         item['status'] = 'warn'
     if remedies:
         item['remedy'] = ' '.join(remedies)

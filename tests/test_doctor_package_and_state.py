@@ -198,7 +198,7 @@ class StateDirectoryDoctorTests(unittest.TestCase):
         self.assertIn('state: cannot be read', row['detail'])
         self.assertIn('results: cannot be read', row['detail'])
         self.assertNotIn('current name)', row['detail'].split('configuration:')[0])
-        self.assertIn('read access', row['remedy'])
+        self.assertIn('read access to the directory named and the folders above it', row['remedy'])
         self.assertEqual(self.runner.run()[1]['state-directory']['status'], 'warn', 'control: readable again, and the earlier name warns')
         self.assertNotIn('cannot be read', self.runner.run()[1]['state-directory']['detail'])
 
