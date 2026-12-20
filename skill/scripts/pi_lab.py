@@ -3048,8 +3048,8 @@ def _package_check() -> dict:
     shown, state = _tilde(root), result['state']
     item = {'check': 'package-integrity', 'status': 'ok'}
     if state == 'development-checkout':
-        item['detail'] = (f'{shown} is a development checkout: MANIFEST.sha256 is regenerated only for a release, '
-                          'so its files are not compared')
+        item['detail'] = (f'{shown} is a development checkout: files that are being edited differ from '
+                          'MANIFEST.sha256 until it is regenerated, so they are not compared')
     elif state == 'package' and not result['problems']:
         item['detail'] = f'{shown} matches MANIFEST.sha256 ({result["files"]} files)'
     else:
@@ -3063,65 +3063,130 @@ def _package_check() -> dict:
     return item
 
 
-def _directory_row(label: str, where: dict, unseen: str, stays: str = '') -> tuple[bool, str]:
-    """(warn, text) for one per-user directory: what is in effect, why, and what the other name means.
-
-    `unseen` says what is out of sight when both names exist; `stays` is added when only the earlier name exists."""
-    path, source, current, earlier = where['path'], where['source'], where['current'], where['earlier']
-    if source.startswith('PI_LAB_'):
-        return False, f'{label}: {_tilde(path)} (set by {source})'
-    if source == 'earlier-name':
-        return True, f'{label}: {_tilde(path)} (earlier name, used because {_tilde(current)} does not exist{stays})'
-    if earlier is not None and earlier.exists():
-        return True, f'{label}: {_tilde(current)} (current name; {_tilde(earlier)} also exists and is not used: {unseen})'
-    return False, f'{label}: {_tilde(path)} (current name)'
+class _Unreadable(Exception):
+    """A directory could not be looked at (not merely absent): which name is in use is then not known."""
 
 
-def _results_row(home: Path) -> tuple[bool, str]:
-    """(warn, text) for the results directory, which also tells where the lease and the host registry are.
+def _present(path) -> bool:
+    """Does the path exist? A permission or other system error is not "no": it raises _Unreadable."""
+    try:
+        os.stat(path)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise _Unreadable(f'{_tilde(path)}: {exc.strerror or type(exc).__name__}') from None
 
-    default_runs_dir picks the earlier runs directory only while the current one does not exist, and the
-    lease follows the state directory; the first run without --results-dir creates the current runs
-    directory, which moves the lease, the host registry and the sessions to the current name."""
+
+def _list(words) -> str:
+    words = list(words)
+    return words[0] if len(words) == 1 else ', '.join(words[:-1]) + ' and ' + words[-1]
+
+
+def _follows(runs=False) -> list:
+    """What moves with the state directory name: the sessions, and the lease and host registry unless a variable names the lease."""
+    found = []
+    if os.environ.get('PI_LAB_LOCK_FILE') is None:
+        found += ['the lease', 'the host registry']
+    if os.environ.get('PI_LAB_STATE_DIR') is None:
+        found.append('the sessions')
+    return found + (['the runs'] if runs else [])
+
+
+def _name_row(label: str, locate) -> tuple[str, str, dict]:
+    """(situation, text, where) for the state or the configuration directory.
+
+    situation: 'set' (a variable names it), 'current', 'earlier' (in use because the current one does not exist),
+    'both' (the current one is in use, the earlier one also exists) or 'unreadable'."""
+    try:
+        where = locate()
+        if where['source'].startswith('PI_LAB_'):
+            return 'set', f'{label}: {_tilde(where["path"])} (set by {where["source"]})', where
+        _present(where['current']), _present(where['earlier'])
+    except (_Unreadable, OSError) as exc:
+        problem = exc if isinstance(exc, _Unreadable) else f'{_tilde(exc.filename) if exc.filename else label}: {exc.strerror}'
+        return 'unreadable', f'{label}: cannot be read ({problem}); which name is in use is not known', {}
+    current, earlier = _tilde(where['current']), _tilde(where['earlier'])
+    if where['source'] == 'earlier-name':
+        return 'earlier', f'{label}: {earlier} (earlier name, in use because {current} does not exist)', where
+    if _present(where['earlier']):
+        return 'both', f'{label}: {current} (current name, in use; {earlier} also exists and is not used)', where
+    return 'current', f'{label}: {current} (current name)', where
+
+
+def _runs_row(home: Path) -> tuple[str, str]:
+    """(situation, text) for the results directory, which decides whether a run moves the state directory in use.
+
+    default_runs_dir picks the earlier runs directory only while the current one does not exist; the lease and the
+    sessions follow the state directory. The first command that creates a run directory without --results-dir
+    creates the current runs directory, and when the earlier state directory has none, everything follows it."""
     state = home / '.local/state'
-    current_state, earlier_state = state / lab_env.CURRENT_NAME, state / lab_env.EARLIER_NAME
-    current_runs, earlier_runs = current_state / 'runs', earlier_state / 'runs'
-    chosen = Path(default_runs_dir()).expanduser()
-    shown_current, shown_earlier = _tilde(current_state), _tilde(earlier_state)
-    if not earlier_state.exists():
-        return False, f'results: {_tilde(chosen)} (current name)'
-    if not current_state.exists():
-        if earlier_runs.exists():
-            return True, (f'results: {_tilde(earlier_runs)} (earlier name, used because {_tilde(current_runs)} does not exist; with '
-                          f'this runs directory the lease, the host registry and the runs stay in {shown_earlier}, nothing needs doing)')
-        return True, (f'results: {_tilde(current_runs)} (not created yet; {shown_earlier} has no runs directory, so the next run, smoke '
-                      f'or browser-check without --results-dir creates it, and from then on the lease, the host registry and, unless PI_LAB_STATE_DIR is '
-                      f'set, the sessions are those of {shown_current} and the earlier ones are out of sight; to stay, create the runs directory with '
-                      f'mkdir -m 700 {_tilde(earlier_runs)} or pass --results-dir to each of them)')
-    if chosen == earlier_runs:
-        return True, (f'results: {_tilde(earlier_runs)} (earlier name, used because {_tilde(current_runs)} does not exist; the lease '
-                      f'and the host registry are those of {shown_current}, and the host registry of {shown_earlier} is no longer consulted)')
-    if earlier_runs.exists():
-        return True, f'results: {_tilde(current_runs)} (current name; {_tilde(earlier_runs)} also exists and is not used: reach older runs with --results-dir)'
-    return False, f'results: {_tilde(chosen)} (current name)'
+    current, earlier = state / lab_env.CURRENT_NAME, state / lab_env.EARLIER_NAME
+    try:
+        if not _present(earlier):
+            return 'none', f'results: {_tilde(current / "runs")} (current name)'
+        if _present(current):
+            if _present(earlier / 'runs') and not _present(current / 'runs'):
+                return 'both', f'results: {_tilde(earlier / "runs")} (earlier name, in use because {_tilde(current / "runs")} does not exist)'
+            also = f'; {_tilde(earlier / "runs")} also exists and is not used' if _present(earlier / 'runs') else ''
+            return 'both', f'results: {_tilde(current / "runs")} (current name, in use{also})'
+        if _present(earlier / 'runs'):
+            return 'earlier-with-runs', f'results: {_tilde(earlier / "runs")} (earlier name, in use)'
+    except _Unreadable as exc:
+        return 'unreadable', f'results: cannot be read ({exc}); which name is in use is not known'
+    if not _follows():
+        return 'none', f'results: {_tilde(current / "runs")} (current name)'
+    return 'earlier-no-runs', (f'results: {_tilde(current / "runs")} (not created yet; {_tilde(earlier)} has no runs directory, so the next '
+                               f'command that creates a run directory creates it, and then {_list(_follows())} follow the current name; '
+                               f'to prevent that, once: mkdir -m 700 {_tilde(earlier / "runs")})')
+
+
+def _state_remedy(situation: str, home: Path) -> str:
+    """The advice for one situation: short, and a pointer to references/HARNESSES.md for the commands."""
+    earlier = _tilde(home / '.local/state' / lab_env.EARLIER_NAME)
+    pointer = 'See HARNESSES.md, "Earlier and current names".'
+    if situation == 'earlier-with-runs':
+        return (f'Nothing needs doing: with its runs directory, {earlier} keeps {_list(_follows(runs=True))}. '
+                f'Never rename, move or delete it, or create the current-name directory by hand. {pointer}')
+    if situation == 'earlier-no-runs':
+        return (f'Once, before the next command that creates a run directory: mkdir -m 700 {earlier}/runs. Otherwise that command '
+                f'moves {_list(_follows())} to the current name; the earlier ones are out of sight. {pointer}')
+    return (f'The current name is in use; {_list(_follows())} in {earlier} are not consulted, so leftovers of earlier runs are not seen. '
+            f'Commands: HARNESSES.md, "Earlier and current names". Never rename, move or delete either directory.')
+
+
+def _config_remedy(situation: str, where: dict) -> str:
+    if situation == 'earlier':
+        return 'The earlier configuration directory stays in use; nothing needs doing.'
+    return (f'The current configuration directory is in use; to use the environment saved in {_tilde(where["earlier"])}, set '
+            'PI_LAB_CONFIG_DIR to it. See HARNESSES.md, "Earlier and current names".')
 
 
 def _state_directory_check() -> dict:
     """Name the per-user state, configuration and results directories in effect; warn about the earlier names."""
+    item = {'check': 'state-directory', 'status': 'ok'}
     try:
-        rows = [_directory_row('state', lab_env.state_location(),
-                               'its sessions are out of sight and its host registry is no longer consulted, so a container '
-                               'of an earlier run that was not cleaned up is not seen by the next run'),
-                _directory_row('configuration', lab_env.config_location(),
-                               'the environment saved and confirmed there is out of sight; PI_LAB_CONFIG_DIR naming it reaches it',
-                               stays='; it stays in use: saving and confirming the environment keep writing here, so nothing needs doing'),
-                _results_row(Path.home())]
+        home = Path.home()
     except (RuntimeError, OSError):
-        return {'check': 'state-directory', 'status': 'warn',
+        return {**item, 'status': 'warn',
                 'detail': 'No home directory is available to locate the state and configuration directories; set PI_LAB_STATE_DIR and PI_LAB_CONFIG_DIR'}
-    item = {'check': 'state-directory', 'status': 'ok', 'detail': '; '.join(text for _, text in rows)}
-    if any(warn for warn, _ in rows):
-        item.update(status='warn', reason='state-directory-earlier-name', remedy=remedy('state-directory-earlier-name'))
+    state, state_text, _ = _name_row('state', lab_env.state_location)
+    config, config_text, config_where = _name_row('configuration', lab_env.config_location)
+    runs, runs_text = _runs_row(home)
+    item['detail'] = '; '.join((state_text, config_text, runs_text))
+    remedies = []
+    if runs in ('earlier-with-runs', 'earlier-no-runs', 'both'):  # the results row knows what the lease and the sessions do
+        remedies.append(_state_remedy(runs, home))
+    if config in ('earlier', 'both'):
+        remedies.append(_config_remedy(config, config_where))
+    if remedies:
+        item.update(status='warn', reason='state-directory-earlier-name')
+    if 'unreadable' in (state, config, runs):
+        remedies.append('Give this user read access to the directory named, or set PI_LAB_STATE_DIR and PI_LAB_CONFIG_DIR; '
+                        'then run doctor again.')
+        item['status'] = 'warn'
+    if remedies:
+        item['remedy'] = ' '.join(remedies)
     return item
 
 

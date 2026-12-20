@@ -127,6 +127,22 @@ def require_external_destination(base: Path, destination: Path) -> None:
         raise ValueError(f'Export destination must be outside the skill package: {destination}')
 
 
+def is_inside(path: Path, directory: Path) -> bool:
+    """True when `path` or one of its existing ancestors is `directory` itself, by device and inode.
+
+    Spelling is not enough: on a file system that ignores letter case, `Checkout` is `checkout`, and a link or a
+    `..` leads to it as well. A path that does not exist yet is judged by its existing ancestors."""
+    wanted = os.stat(directory)
+    for candidate in (path, *path.parents):
+        try:
+            info = os.stat(candidate)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if (info.st_dev, info.st_ino) == (wanted.st_dev, wanted.st_ino):
+            return True
+    return False
+
+
 def build_zip(base: Path, dest: Path, prefix: str, *, claude_command: bool = False) -> Path:
     require_external_destination(base, dest)
     if dest.is_symlink():
@@ -238,7 +254,7 @@ def main() -> int:
 
     if args.install_only and not args.install:
         parser.error('--install-only requires --install')
-    if args.install_only and args.target_dir is None:
+    if args.install_only and not args.target_dir:
         parser.error('--install-only requires --target-dir: the project to link the skill into')
     if args.manifest_only:
         if args.install:
@@ -254,14 +270,14 @@ def main() -> int:
     try:
         out_dir = Path(args.output_dir).resolve()
         require_external_destination(ROOT, out_dir)
-        target_dir = Path(args.target_dir or PROJECT_ROOT).resolve()
+        target_dir = Path(PROJECT_ROOT if args.target_dir is None else args.target_dir).resolve()
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     if args.install_only:
         # The package itself is never a target; its parent only when that parent is this project's checkout.
-        guarded = [ROOT.resolve()] + ([PROJECT_ROOT.resolve()] if is_checkout(ROOT) else [])
+        guarded = [ROOT] + ([PROJECT_ROOT] if is_checkout(ROOT) else [])
         for forbidden in guarded:
-            if target_dir == forbidden or forbidden in target_dir.parents:
+            if is_inside(target_dir, forbidden):
                 parser.error(f'--install-only refuses a target inside the skill package or the checkout: {target_dir}')
 
     if not args.install_only:

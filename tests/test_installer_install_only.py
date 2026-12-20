@@ -58,16 +58,45 @@ class InstallOnlyTests(unittest.TestCase):
         return run_installer('--install', harness, '--install-only', '--target-dir', str(self.project),
                              '--output-dir', str(self.output))
 
+    def checkout_copy(self, name='checkout') -> Path:
+        """A copy shaped like this project's checkout (skill/, .git, tools/check_package.py), with a STALE manifest:
+        a package file changed after the manifest was written, so that any call of update_manifest changes the source."""
+        root = self.temp / name
+        shutil.copytree(SKILL, root / 'skill', ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store'))
+        (root / '.git').mkdir()
+        (root / 'tools').mkdir()
+        (root / 'tools/check_package.py').write_text('')
+        stale = root / 'skill/references/HARNESSES.md'
+        stale.write_bytes(stale.read_bytes() + b'\nchanged after the manifest was written\n')
+        self.assertTrue(export_skill.is_checkout(root / 'skill'))
+        return root
+
+    def install_from(self, root: Path, harness: str, target: Path):
+        return run_installer('--install', harness, '--install-only', '--target-dir', str(target), '--output-dir', str(self.output),
+                             script=root / 'skill/scripts/export_skill.py')
+
     def test_creates_the_link_and_leaves_source_and_output_byte_identical(self):
-        # AC1: --install claude --install-only into a temporary project.
-        before_source, before_output = snapshot(SKILL), snapshot(self.output)
-        done = self.install_only('claude')
+        # AC1: --install claude --install-only into a temporary project, from a checkout whose manifest is stale.
+        root = self.checkout_copy()
+        before_source, before_output, before_root = snapshot(root / 'skill'), snapshot(self.output), snapshot(root)
+        done = self.install_from(root, 'claude', self.project)
         self.assertEqual(done.returncode, 0, done.stderr)
         link = self.project / '.claude/skills/pi-agent-test-env'
         self.assertTrue(link.is_symlink())
-        self.assertEqual(link.resolve(), SKILL.resolve())
-        self.assertEqual(snapshot(SKILL), before_source)
+        self.assertEqual(link.resolve(), (root / 'skill').resolve())
+        self.assertEqual(snapshot(root / 'skill'), before_source, 'the manifest is not regenerated')
+        self.assertEqual(snapshot(root), before_root)
         self.assertEqual(snapshot(self.output), before_output)
+
+    def test_without_install_only_the_stale_manifest_is_regenerated(self):
+        # Control for the stale manifest: the plain installer does rewrite it, so the test above can notice a call.
+        root = self.checkout_copy()
+        manifest = root / 'skill/MANIFEST.sha256'
+        before = manifest.read_bytes()
+        done = run_installer('--install', 'codex', '--target-dir', str(self.project), '--output-dir', str(self.output),
+                             script=root / 'skill/scripts/export_skill.py')
+        self.assertIn(done.returncode, (0, 1), done.stderr)
+        self.assertNotEqual(manifest.read_bytes(), before)
 
     def test_every_harness_is_installed_without_writing_the_package_or_archives(self):
         for harness in ('codex', 'antigravity', 'all'):
@@ -150,6 +179,59 @@ class InstallOnlyTests(unittest.TestCase):
                 self.assertIn(wanted, done.stderr)
         self.assertEqual(snapshot(SKILL), before)
         self.assertFalse((checkout / '.claude').exists())
+
+    def refused(self, root: Path, target) -> None:
+        before = snapshot(root)
+        done = self.install_from(root, 'codex', Path(target))
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn('refuses a target', done.stderr)
+        self.assertEqual(snapshot(root), before)
+        self.assertFalse((root / '.agents').exists() or (root / 'skill/.agents').exists())
+
+    def test_targets_are_compared_by_identity_not_by_spelling(self):
+        # Links and `..` lead into the checkout or the package; each is refused, and the project below an outside link is not.
+        root = self.checkout_copy()
+        link = self.temp / 'link-to-checkout'
+        link.symlink_to(root)
+        package_link = self.temp / 'link-to-package'
+        package_link.symlink_to(root / 'skill')
+        for name, target in {'link to the checkout': link, 'folder below a link to the checkout': link / 'tools',
+                             'link to the package': package_link, 'folder below a link to the package': package_link / 'scripts',
+                             'dots into the checkout': root / 'tools' / '..',
+                             'dots into the package': root / 'skill' / 'scripts' / '..' / 'references',
+                             'not yet existing folder in the package': root / 'skill' / 'new-project'}.items():
+            with self.subTest(target=name):
+                self.refused(root, target)
+        outside = self.temp / 'outside'
+        outside.mkdir()
+        (self.temp / 'link-outside').symlink_to(outside)
+        done = self.install_from(root, 'codex', self.temp / 'link-outside')
+        self.assertEqual(done.returncode, 0, done.stderr)  # control: a link to somewhere else is a valid project
+
+    def test_another_letter_case_of_the_checkout_or_the_package_is_refused(self):
+        root = self.checkout_copy('checkout')
+        alias = self.temp / 'CHECKOUT'
+        if not (alias.exists() and os.path.samefile(alias, root)):
+            self.skipTest('this file system tells letter cases apart: there is no alias to refuse')
+        for name, target in {'the checkout': alias, 'a folder in the checkout': alias / 'tools',
+                             'the package': alias / 'SKILL', 'a folder in the package': alias / 'SKILL' / 'scripts',
+                             'a new folder in the package': alias / 'SKILL' / 'new-project'}.items():
+            with self.subTest(target=name):
+                self.refused(root, target)
+
+    def test_an_empty_target_dir_is_refused_with_install_only_and_means_the_current_directory_without_it(self):
+        root = self.checkout_copy()
+        done = run_installer('--install', 'codex', '--install-only', '--target-dir', '', '--output-dir', str(self.output),
+                             script=root / 'skill/scripts/export_skill.py', cwd=self.project)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn('requires --target-dir', done.stderr)
+        self.assertEqual(list(self.project.iterdir()), [])
+        # As at the base, plain --install with an empty value is the current directory (not the parent of the package).
+        plain = run_installer('--install', 'codex', '--target-dir', '', '--output-dir', str(self.output),
+                              script=root / 'skill/scripts/export_skill.py', cwd=self.project)
+        self.assertIn(plain.returncode, (0, 1), plain.stderr)
+        self.assertTrue((self.project / '.agents/skills/pi-agent-test-env').is_symlink())
+        self.assertFalse((root / '.agents').exists())
 
     def test_an_archive_unpacked_directly_into_a_home_directory_can_install_into_it(self):
         # Only the package itself and, for this project's checkout, its parent are guarded: a home directory that

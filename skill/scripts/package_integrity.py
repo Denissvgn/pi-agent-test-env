@@ -21,8 +21,9 @@ the reason. Mode bits are not compared, so an archive unpacked with another umas
 Where the file system ignores letter case (asked of it, see case_insensitive), a name is compared without
 case, so a file renamed only in case is not reported twice; where it does not, names are compared exactly.
 
-This project's own Git checkout (see is_checkout) is not compared: its manifest is regenerated only for a
-release, so its files are expected to differ. `check` never writes anything and never creates a file or a
+This project's own Git checkout (see is_checkout) is not compared: every change to its skill files comes with
+a regenerated manifest, but a working tree is edited before that happens, so its files differ from the manifest
+between edit and regeneration and that difference is not damage. `check` never writes anything and never creates a file or a
 directory.
 """
 from __future__ import annotations

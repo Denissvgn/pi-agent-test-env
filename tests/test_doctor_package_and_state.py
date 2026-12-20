@@ -82,11 +82,11 @@ class StateDirectoryDoctorTests(unittest.TestCase):
         row = rows['state-directory']
         self.assertEqual(row['status'], 'warn')
         self.assertEqual(row['reason'], 'state-directory-earlier-name')
-        self.assertIn('state: ~/.local/state/pi-agentic-development (earlier name, used because '
+        self.assertIn('state: ~/.local/state/pi-agentic-development (earlier name, in use because '
                       '~/.local/state/pi-agent-test-env does not exist)', row['detail'])
         self.assertIn('configuration: ~/.config/pi-agentic-development/environment (earlier name', row['detail'])
         self.assertIn('results: ~/.local/state/pi-agentic-development/runs (earlier name', row['detail'])
-        self.assertIn('Do not rename, move or delete either directory', row['remedy'])
+        self.assertIn('Never rename, move or delete it', row['remedy'])
         self.assertFalse(self.current_state.exists(), 'doctor must not create the current name')
 
     def test_with_both_names_present_doctor_names_the_one_in_effect_and_warns(self):
@@ -96,10 +96,9 @@ class StateDirectoryDoctorTests(unittest.TestCase):
         code, rows = self.runner.run()
         row = rows['state-directory']
         self.assertEqual(row['status'], 'warn')
-        self.assertIn('state: ~/.local/state/pi-agent-test-env (current name; ~/.local/state/pi-agentic-development '
-                      'also exists and is not used: its sessions are out of sight and its host registry is no longer consulted',
-                      row['detail'])
-        self.assertIn('results: ~/.local/state/pi-agentic-development/runs (earlier name', row['detail'])
+        self.assertIn('state: ~/.local/state/pi-agent-test-env (current name, in use; ~/.local/state/pi-agentic-development '
+                      'also exists and is not used)', row['detail'])
+        self.assertIn('results: ~/.local/state/pi-agentic-development/runs (earlier name, in use because', row['detail'])
         self.assertEqual(sorted(p.name for p in self.current_state.iterdir()), [])
 
     def test_a_directory_named_by_a_variable_is_not_a_warning(self):
@@ -117,6 +116,60 @@ class StateDirectoryDoctorTests(unittest.TestCase):
         row = rows['state-directory']
         self.assertEqual(row['status'], 'warn')
         self.assertIn(f'configuration: {xdg / "pi-agentic-development/environment"} (earlier name', row['detail'])
+
+    def test_each_situation_has_its_own_remedy_of_at_most_300_characters(self):
+        # One short remedy for the situation that is present, not one text for all of them.
+        remedies = {}
+        (self.earlier_state).mkdir(parents=True)
+        remedies['earlier name, no runs directory'] = self.runner.run()[1]['state-directory']['remedy']
+        (self.earlier_state / 'runs').mkdir()
+        remedies['earlier name with runs directory'] = self.runner.run()[1]['state-directory']['remedy']
+        self.current_state.mkdir(parents=True)
+        remedies['both names'] = self.runner.run()[1]['state-directory']['remedy']
+        shutil.rmtree(self.earlier_state)
+        shutil.rmtree(self.current_state)
+        (self.earlier_config / 'environment').mkdir(parents=True)
+        remedies['earlier configuration'] = self.runner.run()[1]['state-directory']['remedy']
+        (self.home / '.config/pi-agent-test-env/environment').mkdir(parents=True)
+        remedies['both configurations'] = self.runner.run()[1]['state-directory']['remedy']
+        for situation, text in remedies.items():
+            with self.subTest(situation=situation):
+                self.assertLessEqual(len(text), 300, text)
+                self.assertTrue('HARNESSES.md' in text or 'nothing needs doing' in text, text)
+        self.assertEqual(len(set(remedies.values())), len(remedies), 'every situation says something of its own')
+
+    def test_a_named_lease_or_state_directory_is_not_claimed_to_move(self):
+        # With PI_LAB_LOCK_FILE set the lease is not in the state directory; with PI_LAB_STATE_DIR set the sessions are not.
+        self.earlier_state.mkdir(parents=True)
+        lease = str(self.temp / 'named-lease')
+        row = self.runner.run(PI_LAB_LOCK_FILE=lease)[1]['state-directory']
+        self.assertIn('the sessions follow the current name', row['detail'])
+        self.assertNotIn('lease', row['detail'] + row['remedy'])
+        self.assertNotIn('host registry', row['detail'] + row['remedy'])
+        row = self.runner.run(PI_LAB_STATE_DIR=str(self.temp / 'named-state'))[1]['state-directory']
+        self.assertNotIn('sessions', row['remedy'])
+        self.assertIn('the lease and the host registry follow the current name', row['detail'])
+        row = self.runner.run(PI_LAB_LOCK_FILE=lease, PI_LAB_STATE_DIR=str(self.temp / 'named-state'))[1]['state-directory']
+        self.assertEqual(row['status'], 'ok', row)  # nothing moves: nothing to warn about
+        self.assertNotIn('mkdir', row['detail'])
+
+    def test_an_unreadable_state_directory_is_said_to_be_unreadable_not_named(self):
+        if os.geteuid() == 0:
+            self.skipTest('root reads any directory')
+        self.earlier_state.mkdir(parents=True)
+        base = self.home / '.local/state'
+        os.chmod(base, 0)
+        try:
+            row = self.runner.run()[1]['state-directory']
+        finally:
+            os.chmod(base, 0o755)
+        self.assertEqual(row['status'], 'warn')
+        self.assertIn('state: cannot be read', row['detail'])
+        self.assertIn('results: cannot be read', row['detail'])
+        self.assertNotIn('current name)', row['detail'].split('configuration:')[0])
+        self.assertIn('read access', row['remedy'])
+        self.assertEqual(self.runner.run()[1]['state-directory']['status'], 'warn', 'control: readable again, and the earlier name warns')
+        self.assertNotIn('cannot be read', self.runner.run()[1]['state-directory']['detail'])
 
     def test_the_new_rows_never_block_the_run(self):
         # The exit code is the same whether or not the earlier names are present.
@@ -182,6 +235,13 @@ class PackageDoctorTests(unittest.TestCase):
         before = tree(package)
         self.runner.run(package / 'scripts/pi_lab.py')
         self.assertEqual(tree(package), before)
+
+    def test_the_development_checkout_says_what_is_true_about_its_manifest(self):
+        # A pull request regenerates the manifest, so "regenerated only for a release" would be wrong.
+        code, rows = self.runner.run()
+        detail = rows['package-integrity']['detail']
+        self.assertNotIn('only for a release', detail)
+        self.assertIn('being edited', detail)
 
     def test_the_checkout_is_a_development_checkout_and_is_not_written(self):
         before = tree(SKILL)
