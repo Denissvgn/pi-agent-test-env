@@ -350,13 +350,18 @@ the verdict rows above), not `infrastructure_fault`.
 The scoring copies are working space, not evidence. `score-workspace` is the frozen copy of
 `workspace/`, and `score-subject-N` is a full copy of it for check N. Each `score-subject-N` is
 removed as soon as the container of its check is confirmed gone (and once its protected paths were
-compared), and `score-workspace` is removed when scoring has ended, also after a cancellation and
-also when scoring failed. A copy whose container is not confirmed gone stays: a container may still
-hold it. `workspace/`, `changes.json` and every log stay; `diff` and `apply` read only `workspace/`,
+compared): after the check ended, after a check whose directory is missing (it never started), and
+after a check that was cancelled when the stage's own record says that its container is gone.
+`score-workspace` is removed when scoring has ended, also after a cancellation and also when scoring
+failed. A copy whose container is not confirmed gone stays: a container may still hold it. `workspace/`, `changes.json` and every log stay; `diff` and `apply` read only `workspace/`,
 and scoring after a cancellation makes its own copies from `workspace/`. `run --keep-score-copies`
 keeps all of them. The result says what happened under `score_copies`: `kept` (true with the
-option), `removed` (names) and `failed` (name and errno name). A copy that cannot be removed never
-changes how the run ends; it stays, is named on stderr, and `runs prune` removes it with the run.
+option), `removed` (names), `failed` (name and errno name) and `stayed`, every copy that is still in
+the run directory with its reason: `keep-score-copies`, `cleanup-unconfirmed`,
+`cancelled-cleanup-unconfirmed` or `removal-failed`. A copy that cannot be removed never changes how
+the run ends; it stays and is named on stderr with what to do: remove it yourself, or fix the cause
+and let `runs prune` remove it with the run (a run whose tree `runs prune` cannot read in full is not
+removed by it).
 
 `result.json` carries `disk_bytes`, the space the run directory took when it was sealed: the blocks
 (512 bytes each, as `lstat` reports them) of every directory, file and link below and including the
@@ -501,43 +506,68 @@ missing lease is `admission-lock-unavailable` and prune never creates one), read
 selects, and checks each selected run once more immediately before it removes it. A run that changed
 meanwhile is left alone and listed under `skipped`.
 
-Never removed, whatever the rules say; the reason is shown under `protected`, and whatever cannot be
-told counts as protected:
+Never removed, whatever the rules say; the reason is shown under `protected`. **Unknown protects**:
+whatever of a run exists and cannot be read completely, or has a form that this version does not write,
+protects the run; only a part that is missing for a reason the code can name does not (no `apply.json`:
+nothing was applied; no `stages/`, or an empty one: no stage was started).
 
 | Reason | The run |
 | --- | --- |
 | `unsealed` | has no sealed result, or a result that is damaged |
-| `record-damaged` | has a missing, unreadable, oversized or malformed record, a result that is not sealed or whose identity or start time is invalid |
+| `record-damaged` | has an `identity.json` or `result.json` that is missing, unreadable, a link, of another type, too large, not JSON, not sealed, of another document type or schema, without `experiment_id` and `trial_id`, or with a start or finish time that is no time; or is a directory with a run id as its name and nothing in it |
 | `identity-mismatch` | has a name, an `identity.json` and a result that disagree: it was renamed or copied (a moved results directory is no mismatch) |
-| `link`, `other-owner`, `other-device`, `unreadable`, `unreadable-tree` | is a link, belongs to another user, lies on another file system, cannot be opened, or has a tree that is too deep (200 levels), that changes while it is read or that cannot be read |
+| `link`, `other-owner`, `other-device`, `unreadable` | is a link, belongs to another user, lies on another file system (or holds a mount), or cannot be opened |
+| `unreadable-tree` | has a directory that its owner cannot open, a tree deeper than 200 levels, or a tree that changes while it is read. Nothing is repaired: give yourself access (`chmod -R u+rwX` on the run directory) or remove the run yourself |
+| `stages-damaged` | has a `stages/` that is no directory or cannot be opened or listed, more than 256 stages, an entry in it that is no directory, a stage directory that cannot be opened, or a `descriptor.json` that is missing, unreadable, no object or without an absolute `admission_lock_file`: the lease that guards the run is not known |
 | `latest`, `latest-unknown` | is named by the `latest` link (a broken link names the run by its last component), or the link cannot be read |
-| `experiment` | belongs to an experiment, or the results directory lies inside one (`experiment.json` in it or above) |
+| `experiment` | belongs to an experiment, or the results directory lies inside one (`experiment.json` in it or above, or a path that cannot be looked at) |
 | `registry-pending`, `registry-unknown` | is named by a record of the host registry that is not released, or by a released owner-proof or application-helper record; or that registry cannot be read |
-| `applying` | has an `apply.json` that is `APPLYING`, has no status or cannot be read |
+| `applying` | has an `apply.json` whose status is not `APPLIED`, `FAILED` or `INTERRUPTED` (so `APPLYING`), or that cannot be read |
 | `supervisor-active`, `lease-unknown` | recorded a host lease (or runs under the lease of the command) that is held now, or cannot be examined |
 | `clock` | started after now, or has a `finished_at` before its start, or a `result.json` written before its start: the host clock cannot be trusted for it |
+
+A directory below the results directory whose name is a run id and that holds nothing is listed as a
+run that is `unsealed` and `record-damaged`, and is never removed; a directory with another name and no
+`identity.json` is no run and is only counted. `runs prune` leaves no such directory behind.
 
 Age is measured on the host clock, which `runs prune` prints as `reference_time`. A clock that was set
 back protects the runs that now lie in its future. A clock that was set forward makes every run old, and
 a run from a time when the clock was wrong can look newer or older than it is: read the listing before
 you pass `--yes`.
 
+**One at a time.** `runs prune --yes` takes the host lease and, besides, an exclusive lock on the
+results directory: a second prune there ends at once with `run-busy` whatever its lease, and hidden
+directories are only finished or given back under that lock. It takes an exclusive lock on each run
+directory before it looks at the run again, and `apply` (also `apply --check`) takes a shared lock on
+the run directory before it reads any record and holds it until its record is written: a run that
+`apply` holds is skipped by prune (`skipped`), and `apply` of a run that prune holds ends with
+`run-busy`. A file system without locks gives none of this; prune then looks at `apply.json` once more
+after the rename and before the seal goes, and gives the name back if an apply has begun.
+
 A removal goes through open directory descriptors below the results directory and follows no link: a
 link inside a run is removed as a link, a directory that is replaced by a link or another directory
-while it is read is refused, and a mount point inside a run is refused before anything is changed. For
-each run it renames the directory to a hidden name (`.pruning-` and 32 hex digits), removes
-`result.json` and `identity.json`, and only then empties the tree and removes the directory. Signals
-are held until the run in hand is gone, so an interrupt leaves whole runs, or none (exit code 130
-and the report lists what was removed). A process that is killed outright can leave one hidden
-directory that has no seal and is no run; `runs list` names it and the next `runs prune --yes` finishes
-it. A step that the system refuses (a results directory without write permission, a file of another user,
-an input/output error) fails that run only: it is one row under `failed` with the errno name (`EACCES`,
-`EIO`, ...) or `partial`, the command goes on with the other selected runs, and ends with exit code 2 and
-`prune-incomplete`. Before the first rename a failed run is untouched. After it the run is given its
-name back; if even that is refused, it stays whole, with its seal, under its hidden name (`left` in the
-row), and the next `runs prune --yes` gives it its name back (`partial_restored`) instead of removing it. Hard links lose only their name in the
-run. Two prunes under one lease cannot overlap; under two leases the second finds the first run gone and
-skips it.
+while it is read is refused, and a mount point inside a run is refused before anything is changed. Before
+the first rename nothing of the run is changed, not even a permission. Then it renames the directory to
+a hidden name (`.pruning-` and 32 hex digits), removes `result.json` and `identity.json`, and only then
+repairs the permissions of the tree that it condemned, empties it and removes the directory. Signals are
+held until the run in hand is gone, so an interrupt leaves whole runs, or none.
+
+**The report.** In every ending the report lists what was removed, what was finished, given back or
+skipped, and what failed: when the command ends normally, with a failure, with Ctrl-C or SIGTERM, and when
+an exception ends it; in text and in JSON. The status is `DRY_RUN`, `PRUNED`, `INCOMPLETE` (something was
+begun and something failed or was cut short), `INTERRUPTED` (exit code 130) or `BLOCKED` (nothing was
+begun: lease busy, listing failed). It is never `RUNNING`.
+
+A process that is killed outright can leave one hidden directory that has no seal and is no run; `runs
+list` names it and the next `runs prune --yes` finishes it. A step that the system refuses (a results
+directory without write permission, a file of another user, an input/output error) fails that run only:
+it is one row under `failed` with the errno name (`EACCES`, `EIO`, ...) or `partial`, the command goes on
+with the other selected runs, and ends with exit code 2 and `prune-incomplete`. A run that changed since
+it was read, or that another command works on, is not a failure: it is listed under `skipped`, with exit
+code 0. After the first rename the run is given its name back if a step fails; if even that is refused, it
+stays whole, with its seal, under its hidden name (`left` in the row), and the next `runs prune --yes`
+gives it its name back (`partial_restored`) instead of removing it. Hard links lose only their name in the
+run.
 
 ## Provenance and comparison
 

@@ -648,10 +648,11 @@ TABLE = (
            ('Wait until the other command has ended, then repeat this one. If `runs prune` removed the run, '
             'it is gone: run the plan again.')),
     Reason('prune-incomplete', INFRASTRUCTURE,
-           'A run that `runs prune` selected could not be removed completely, or was no longer one that may go.',
-           ('Run `runs prune --yes` again: a run that is only partly removed is hidden and has lost its seal, and '
-            'the next prune finishes it. If the same run fails again, fix the permission or the mount that the '
-            'message names, or remove that directory yourself.')),
+           'A run that `runs prune` selected could not be removed completely, or a removal that was cut short could not be finished.',
+           ('Repeat `runs prune --yes`: a run that is only partly removed is hidden and has lost its seal, and the next '
+            'prune finishes it. If the same run fails again, fix the permission or the mount that the failed row '
+            'names, or remove the directory that `left` names yourself. A run that changed meanwhile is not an '
+            'error: it is listed under skipped.')),
 )
 
 
