@@ -4,7 +4,7 @@ Read site by site: what went wrong, whose fault it is (the caller's input is con
 runner itself is infrastructure) and so which code the site carries. '<computed>' marks a code that the site
 computes; those are checked where they are computed."""
 
-FILES = ('application_dispatch.py', 'builder.py', 'egress.py', 'experiments.py', 'input_rules.py', 'pi_lab.py', 'run_changes.py', 'run_preview.py', 'run_validation.py', 'segments.py', 'stage_control.py')
+FILES = ('application_dispatch.py', 'builder.py', 'egress.py', 'experiments.py', 'input_rules.py', 'pi_lab.py', 'run_changes.py', 'run_preview.py', 'run_report.py', 'run_validation.py', 'segments.py', 'stage_control.py')
 
 SITES = {
     ('application_dispatch.py', '_reserved_outputs', "'Declared output already exists'"): (('invalid-plan',), ('configuration',)),
@@ -352,6 +352,14 @@ SITES = {
     ('run_changes.py', 'check_summary', "'changes.json does not have the number of entries that the sealed resu"): (('change-record-invalid',), ('configuration',)),
     ('run_changes.py', 'check_summary', "f'changes.json has a file and something below it: {above.path!r}'"): (('change-record-invalid',), ('configuration',)),
     ('run_changes.py', 'check_workspace', "f'workspace/ of the run is not what changes.json recorded: {lab.printa"): (('workspace-changed',), ('configuration',)),
+    ('run_report.py', 'agent_text', "f'The text of stage {lab.printable(label)} cannot be read: {run_change"): (('change-record-invalid',), ('configuration',)),
+    ('run_report.py', 'load', "'No run directory there: pass the directory that the run printed'"): (('run-not-found',), ('configuration',)),
+    ('run_report.py', 'load', "f'The result of the run is not sealed: {lab.printable(str(root))}'"): (('run-not-sealed',), ('configuration',)),
+    ('run_report.py', 'load', "f'The run has no sealed result yet: {lab.printable(str(root))}'"): (('run-not-sealed',), ('configuration',)),
+    ('run_report.py', 'recorded_changes', "'The run records a change but has no changes.json'"): (('change-record-invalid',), ('configuration',)),
+    ('run_report.py', 'write_output', "f'The report file already exists and is not overwritten: {lab.printabl"): (('output-exists',), ('configuration',)),
+    ('run_report.py', 'write_output', "f'The report file cannot be created: {run_changes.cause(exc)}'"): (('output-invalid',), ('configuration',)),
+    ('run_report.py', 'write_output', "f'The report file would be inside the run directory: {lab.printable(st"): (('output-invalid',), ('configuration',)),
     ('run_changes.py', 'checked_parts', "f'changes.json names a path in a reserved or excluded directory: {lab."): (('unsafe-change-path',), ('configuration',)),
     ('run_changes.py', 'checked_parts', "f'changes.json names a path that is not a plain path inside the projec"): (('unsafe-change-path',), ('configuration',)),
     ('run_changes.py', 'confirm', "'Not confirmed, nothing was written'"): (('confirmation-required',), ('configuration',)),

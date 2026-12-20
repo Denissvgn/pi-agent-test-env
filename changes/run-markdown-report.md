@@ -1,0 +1,2 @@
+kind: added
+`pi_lab.py report [--run RUN] [--output FILE]` prints a Markdown account of a sealed run: outcome, stages, checks, changed paths, the agent text (quoted up to 200 lines) and the environment. It reads only the sealed result, the change record and the agent text, removes web addresses, credential values, the home directory and other absolute paths from what it shows, and refuses an unsealed or damaged run. `--output` writes a new file and never replaces one.
