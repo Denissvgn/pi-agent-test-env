@@ -23,7 +23,8 @@ sandboxed browser tasks. Every child container now has a writable,
 non-executable `/tmp`. On 15 November 2026 a fresh native ARM64 campaign on the
 release code passed all 110 planned cell oracles for Pi 1.5.2. Qualified support
 covers Pi 1.5.2 only: Pi 0.87.1 and 1.2.0 keep their reviewed contracts but were
-deferred from this release's qualification, and native AMD64 remains unqualified.
+deferred from this release's qualification, and native AMD64 remains unqualified; its
+core image is verified in CI with a scripted model.
 
 These opt-in features are experimental and outside that qualification:
 
@@ -191,8 +192,8 @@ but were deferred from this release's qualification. Select the exact release
 explicitly and qualify it before execution.
 The commands below select Apple Silicon's native `linux/arm64`. On an AMD64
 host/daemon, replace it with native `linux/amd64` in every command; native AMD64
-remains unqualified. Live qualification scope is recorded separately in
-[QUALIFICATION.md](skill/QUALIFICATION.md).
+remains unqualified; its core image is verified in CI with a scripted model. Live
+qualification scope is recorded separately in [QUALIFICATION.md](skill/QUALIFICATION.md).
 
 ```bash
 IMAGE='pi-agent-tests:core-1.5.2'
