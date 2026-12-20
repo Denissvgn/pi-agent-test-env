@@ -18,7 +18,7 @@ R, A, P = '<credential removed>', '<address removed>', '<path removed>'
 
 
 def make_filter():
-    return rf.Filter(['modelserver.lan'], ['8.8.4.4'], [('/run/dir', '.'), ('/home/me', '~')])
+    return rf.Filter(['modelserver.lan'], ['8.8.4.4'], [('/run/dir', '.'), ('/srv/user-home', '~')])
 
 
 # (input line, the line that comes out, values that must be gone). Written from the rules, not copied from the output.
@@ -194,7 +194,7 @@ class RuleTests(unittest.TestCase):
                      'and/or 1/2.txt', 'gcc -I/srv/private/include', 'image@sha256:abc'):
             self.assertEqual(rule.name(name), name)
         self.assertEqual(rule.name('API_KEY=hunter2.txt'), f'API_KEY={R}')
-        self.assertEqual(rule.name('x.modelserver.lan 10.9.8.7 /home/me/a'), f'{A} {A} ~/a')
+        self.assertEqual(rule.name('x.modelserver.lan 10.9.8.7 /srv/user-home/a'), f'{A} {A} ~/a')
         self.assertEqual(rule.name('p\u200bq.txt'), 'p\u200bq.txt')  # invisible characters are kept for the caller to write out
 
     def test_marks_are_counted_and_the_words_of_a_mark_are_never_read_as_a_name(self):
