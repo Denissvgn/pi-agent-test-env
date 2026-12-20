@@ -64,7 +64,7 @@ NOTES = (
     'Not detected: a credential that appears without one of the names above, without the word Bearer and without the '
     'sk- form, and an address written in a form other than a dotted IPv4 or colon-separated IPv6 literal or an endpoint '
     'host name. The report cannot know a value it was not given.',
-    'The sealed record does not mark which agent stage is a reviewer, so the report does not identify one by name.',
+    'The sealed record does not mark a reviewer, so the report does not identify one by name; the access of each stage is shown.',
     'A value the record does not hold is shown as `unknown`. Older runs have no change summary, so their counts and '
     'omitted-path counts are unknown; they are not counted as zero.',
     'Cut: a table value after 300 characters, a quoted line after 2000 characters and the agent text after 200 lines. '
@@ -309,7 +309,6 @@ class Report:
         out += self.checks()
         out += self.changed_files()
         out += self.agents_wrote()
-        out += self.reviewer()
         out += self.limits()
         out += self.environment()
         out += ['## What this report leaves out', '']
@@ -420,7 +419,8 @@ class Report:
 
     def agents_wrote(self) -> list[str]:
         code = self.code
-        out = ['## What the agents wrote', '']
+        out = ['## What the agents wrote', '', SENTENCE_TEXT + ' The sealed record does not mark a reviewer; '
+               'the access of each stage is shown.', '']
         agents = rows_of(self.result.get('agents'))
         if not agents:
             return out + ['No agent stage is recorded.', '']
@@ -440,15 +440,6 @@ class Report:
                 out += [f'Only the first {QUOTE_LINES} of {len(lines)} lines are quoted; the rest is in '
                         f'{code(f"{label}/final.txt")}.', '']
         return out
-
-    def reviewer(self) -> list[str]:
-        out = ['## Reviewer findings', '', SENTENCE_TEXT, '']
-        if self.access is None:
-            return out + ['The plan of this run does not match the sealed result, so the access of each stage is '
-                          'unknown. No reviewer is named here.', '']
-        return out + ['The sealed record does not mark which agent stage, if any, is a reviewer, and the report does '
-                      'not guess one from a name. Nothing is placed here; the text of every agent stage is under '
-                      'What the agents wrote.', '']
 
     def limits(self) -> list[str]:
         code = self.code

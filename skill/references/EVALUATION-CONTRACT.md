@@ -407,7 +407,8 @@ their access in the sealed plan, model, turns, tokens, wall time, exit code and 
 checks, the changed paths from `changes.json`, the text of every agent stage, the limits, and the Pi release,
 image, model and platform. It reads `result.json`, `changes.json` and the text each agent stage wrote, and
 `plan.json` only for each stage's access, when its digest matches the sealed result. The sealed record marks no
-reviewer stage, so the report names none. It refuses a run that is not sealed or whose record is damaged, and
+reviewer stage, so the report names none; the text of every agent stage sits under What the agents wrote,
+with the access of each stage. It refuses a run that is not sealed or whose record is damaged, and
 writes nothing then. An older run without a change summary shows its files with unknown counts. `--output` writes
 a new file and never replaces one. Every value is a Markdown code span, so names and agent text cannot make
 links, images, tables or mentions. Web addresses, credential values, `sk-` tokens, the home directory, paths

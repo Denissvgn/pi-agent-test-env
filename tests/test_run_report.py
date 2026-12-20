@@ -307,16 +307,16 @@ class ReportTests(Base):
         self.assertEqual(bare(check[1][4]), 'cleanup_error')
         self.assertNotIn('none per stage', markdown)
 
-    def test_reviewer_section_names_no_stage_and_every_text_sits_under_what_the_agents_wrote(self):
+    def test_reviewer_sentence_heads_every_agent_text_and_no_reviewer_section_is_left(self):
         self.make()
         code, markdown = self.render()
         self.assertEqual(code, 0, self.err)
         found = sections(markdown)
-        reviewer = found['Reviewer findings']
-        self.assertIn("Reviewer findings are the reviewer agent's text; they are not parsed into approval.", reviewer)
-        self.assertIn('does not mark which agent stage', reviewer)
-        self.assertNotIn('```', reviewer)
-        self.assertIn('synthetic', found['What the agents wrote'])
+        self.assertNotIn('Reviewer findings', found)
+        agents = found['What the agents wrote']
+        self.assertIn("Reviewer findings are the reviewer agent's text; they are not parsed into approval. "
+                      "The sealed record does not mark a reviewer; the access of each stage is shown.", agents)
+        self.assertIn('synthetic', agents)
 
     def test_access_is_unknown_when_the_plan_does_not_match_the_sealed_result(self):
         self.make()
@@ -328,7 +328,7 @@ class ReportTests(Base):
         self.assertEqual(code, 0, self.err)
         stage = next(rows for rows in tables(markdown) if rows[0][0] == 'Stage')
         self.assertEqual(stage[1][3], 'unknown')
-        self.assertIn('The plan of this run does not match the sealed result', sections(markdown)['Reviewer findings'])
+        self.assertIn('Access in the sealed plan: unknown.', sections(markdown)['What the agents wrote'])
 
     def test_a_run_without_a_change_summary_shows_its_files_and_unknown_counts(self):
         # The shape of a run that has changes.json but no `changes`, verdict, usage, host or network in result.json.
