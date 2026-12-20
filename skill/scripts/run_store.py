@@ -757,14 +757,15 @@ def finish_partial(context, names, removed, restored):
                 os.close(child)
             if whole:
                 run_id = identity.get('run_id') if isinstance(identity, dict) else None
-                if not uuid_name(run_id or '') or not _restore(context, name, run_id):
-                    failed.append({'id': name, 'error': 'whole-run-hidden'})
-                else:
-                    restored.append(run_id)
+                with resources.deferred_interrupts():
+                    if not uuid_name(run_id or '') or not _restore(context, name, run_id):
+                        failed.append({'id': name, 'error': 'whole-run-hidden'})
+                    else:
+                        restored.append(run_id)
                 continue
             with resources.deferred_interrupts():
                 remove_entry(context.results_fd, name)
-            removed.append(name)
+                removed.append(name)  # inside: a signal that was held is raised only after this line
         except (OSError, StoreError) as exc:
             failed.append({'id': name, 'error': error_name(exc) if isinstance(exc, OSError) else exc.reason})
     return failed

@@ -201,9 +201,20 @@ def prune_runs(lab, args, report):
     if args.keep is None and args.older_than is None:
         raise LabError('runs prune needs a rule: --keep N, --older-than DAYS, or both', 'invalid-arguments',
                        'Pass --keep N to spare the newest runs, --older-than DAYS to remove old ones, or both.')
-    report.update(status='DRY_RUN' if not args.yes else 'RUNNING', dry_run=not args.yes, keep=args.keep,
+    # BLOCKED: nothing has been begun. INCOMPLETE (with what was finished) once something was; the status
+    # RUNNING is never printed, whatever ends the command.
+    report.update(status='DRY_RUN' if not args.yes else 'BLOCKED', dry_run=not args.yes, keep=args.keep,
                   older_than_days=args.older_than, results_dir=None, reference_time=None, selected=[], removed=[],
-                  failed=[], skipped=[], kept=[], freed_bytes=0, partial_finished=[], partial_restored=[], partial_removals=[])
+                  failed=[], skipped=[], kept=[], freed_bytes=0, partial_finished=[], partial_restored=[],
+                  partial_removals=[])
+    try:
+        _prune(lab, args, report)
+    except KeyboardInterrupt:
+        report['status'] = 'INTERRUPTED'
+        raise
+
+
+def _prune(lab, args, report):
     with Results(args.results_dir) as results:
         if results.path is None:
             lab.note('The results directory does not exist: nothing to remove.')
@@ -216,35 +227,41 @@ def prune_runs(lab, args, report):
             return _report_selection(lab, args, report, runs, partial)
         with maintenance.existing_lease(args.lock_file, args.lock_wait_seconds) as (_, _, lease):
             context = _context(results, args, True, lease)
-            finished, restored = [], []
-            report['failed'] += run_store.finish_partial(context, [name for name in os.listdir(results.fd)
-                                                                   if run_store.HUSK.fullmatch(name)], finished, restored)
-            report['partial_finished'], report['partial_restored'] = finished, restored
-            # Nothing from an earlier look is trusted: the state is read again under the lease.
-            runs, other, partial = run_store.listing(context)
-            chosen = _report_selection(lab, args, report, runs, partial, quiet=True)
             removed = []
             try:
+                husks = [name for name in os.listdir(results.fd) if run_store.HUSK.fullmatch(name)]
+                if husks:
+                    report['status'] = 'INCOMPLETE'  # from here something is being changed
+                report['failed'] += run_store.finish_partial(context, husks, report['partial_finished'],
+                                                             report['partial_restored'])
+                # Nothing from an earlier look is trusted: the state is read again under the lease.
+                runs, other, partial = run_store.listing(context)
+                chosen = _report_selection(lab, args, report, runs, partial, quiet=True)
+                if chosen:
+                    report['status'] = 'INCOMPLETE'
                 for run in chosen:
                     try:
                         run_store.remove_run(context, run, removed)
                     except run_store.StoreError as exc:
                         row = {'id': run.name, 'error': exc.reason, 'message': str(exc),
                                **({'left': exc.partial} if hasattr(exc, 'partial') else {})}
-                        # A run that changed since it was read is left alone: that is the check working.
+                        # A run that changed since it was read, or that another command works on, is left
+                        # alone: that is the check working.
                         report['skipped' if exc.reason == 'changed' else 'failed'].append(row)
                     except OSError as exc:  # run_store promises StoreError only; a run is never lost to a surprise
                         report['failed'].append({'id': run.name, 'error': run_store.error_name(exc),
                                                  'message': f'{run.name} was not removed ({run_store.error_name(exc)})'})
+                report['status'] = 'INCOMPLETE' if report['failed'] else 'PRUNED'
             except KeyboardInterrupt:
                 report['status'] = 'INTERRUPTED'
                 raise
             finally:
                 report['removed'] = [run.row() for run in removed]
                 report['freed_bytes'] = sum(run.size_bytes or 0 for run in removed)
-                if report['status'] != 'INTERRUPTED':
-                    report['status'] = 'INCOMPLETE' if report['failed'] else 'PRUNED'
-            _print_prune(lab, report)
+                if report['status'] == 'BLOCKED' and (removed or report['partial_finished'] or report['partial_restored']):
+                    report['status'] = 'INCOMPLETE'
+                if report['status'] != 'BLOCKED':
+                    _print_prune(lab, report)
             if report['failed']:
                 raise LabError(f'{len(report["failed"])} run(s) could not be removed completely: '
                                + '; '.join(f'{row["id"]} ({row["error"]})' for row in report['failed']),

@@ -391,7 +391,7 @@ SITES = {
     ('runs_command.py', '__init__', "'--results-dir is not a directory that can be read'"): (('run-not-found',), ('configuration',)),
     ('runs_command.py', '__init__', "f'The results directory cannot be read: {run_store.error_name(exc)}'"): (('run-not-found',), ('configuration',)),
     ('runs_command.py', 'prune_runs', "'runs prune needs a rule: --keep N, --older-than DAYS, or both'"): (('invalid-arguments',), ('configuration',)),
-    ('runs_command.py', 'prune_runs', 'f"{len(report[\'failed\'])} run(s) could not be removed completely: " + '): (('prune-incomplete',), ('infrastructure',)),
+    ('runs_command.py', '_prune', 'f"{len(report[\'failed\'])} run(s) could not be removed completely: " + '): (('prune-incomplete',), ('infrastructure',)),
     ('runs_command.py', 'show_run', "f'No run named {lab.printable(value)} in {results.path}'"): (('run-not-found',), ('configuration',)),
     ('segments.py', 'activate', "'Segment requires running stage'"): (('internal-error',), ('infrastructure',)),
     ('segments.py', 'execute', "'Cannot continue across Pi release/image/contract identities'"): (('session-unusable',), ('infrastructure',)),
