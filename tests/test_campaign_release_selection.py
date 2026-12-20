@@ -161,6 +161,14 @@ class CallSiteTests(unittest.TestCase):
         self.assertIn('admit_selected_releases',self.called_in(ROOT_QUAL/'indexed.py','collect_phase'))
         self.assertNotIn('admission_oracles',self.called_in(ROOT_QUAL/'indexed.py','collect_phase'))
 
+    def test_collection_services_take_their_core_image_from_the_helper(self):
+        self.assertIn('core_image',self.called_in(ROOT_QUAL/'pi_release.py','collect'))
+        import ast
+        tree=ast.parse((ROOT_QUAL/'pi_release.py').read_text())
+        collect=[node for node in ast.walk(tree) if isinstance(node,ast.FunctionDef) and node.name=='collect']
+        self.assertEqual(len(collect),1)
+        self.assertNotIn("'core-'",ast.get_source_segment((ROOT_QUAL/'pi_release.py').read_text(),collect[0]))
+
     def test_the_dom_gates_are_built_by_the_helpers_at_their_call_sites(self):
         self.assertIn('browser_gates',self.called_in(ROOT_QUAL/'indexed.py','infrastructure'))
         self.assertIn('browser_gates',self.called_in(ROOT_QUAL/'parallel.py','infrastructure'))

@@ -598,6 +598,8 @@ def run_batch(root,batch,manifest,authority,collection_deadline=None,definition_
                 steers[desc['stage_id']]=json.loads(reply.stdout)
             observed['steers']=steers
     result=invoke(root,batch['id'],['experiment-run','--experiment',str(exp),*(['--session',session] if session else [])],remaining(3600),env,control)
+    if result.get('observation',{}).get('inventory_refused'):
+        raise RuntimeError('Run inventory refused during the batch: '+result['observation']['inventory_refused'])
     if kind=='crash':
         # Child controllers retain custody while stopping; never bypass their lease.
         deadline=time.monotonic()+60

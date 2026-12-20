@@ -1,28 +1,37 @@
 #!/usr/bin/env python3
 """Count what a campaign's retained evidence shows. Reads only; never writes.
 
+Campaigns: every manifest.json beside an integrity.json that carries a
+qualification_id is a campaign root under the given root. When there is more
+than one, every number is the sum over all of them; they are listed under
+campaign_manifests.
+
 Runs are read from their directories: the result, identity and stage records
 (result.json, identity.json, stages/*/descriptor.json) and the segment records
 (stages/*/segments/*.json). Gateway receipts (gateway-receipt.json) are found
 anywhere under the root. Every file is read through a link-free walk.
 
-A run is recognised by its identities: its directory name, the run_id that its
-result, identity, stage and segment records declare (each a UUID), and the inodes
-of its result. A directory that shares an identity with a run already counted
-is a copy: it is listed under run_duplicates and is not counted again. A
-directory under another name that declares no shared identity is counted, and
-listed under runs_renamed. Declared identities that disagree inside one
+A run is recognised by the identities it declares: its directory name, the
+run_id that its result, identity, stage and segment records declare (each a
+UUID), and the inodes of its result. A directory that shares an identity with a
+run already counted is a copy. A copy with the same numbers is listed under
+run_duplicates and not counted again; a copy whose numbers differ from its
+original is an error. A directory under another name that declares a different
+run_id is counted and listed under runs_renamed. A directory that declares no
+run_id at all is counted and listed under runs_without_identity, because a copy
+of it cannot be recognised. Declared identities that disagree inside one
 directory are an error, and that directory is recognised by its name alone. A
-receipt is recognised by its launch_id and its file; copies are listed under
-gateway.duplicates the same way. Copies are not errors.
+receipt is recognised by its launch_id and its file; a copy with the same counts
+is listed under gateway.duplicates and a copy with other counts is an error.
 
 Errors name the path and the reason, and make the exit status 1; nothing is
 counted as zero in silence. A record that cannot be read, a field of the wrong
-type, a link where a record should be, a directory that cannot be listed, and
-run identities that disagree inside one directory are all errors. A segment
-record without an evidence field is not an error: the runner wrote no analysis
-for it, which happens when a crash or an abort ended its stage first. Those
-records are listed under segments_without_evidence, with their kind.
+type, a link where a record should be, a directory that cannot be listed, run
+identities that disagree inside one directory, and a copy whose numbers differ
+are all errors. A segment record without an evidence field is not an error: the
+runner wrote no analysis for it, which happens when a crash or an abort ended
+its stage first. Those records are listed under segments_without_evidence, with
+their kind.
 
 Numbers, as the runner recorded them:
 
@@ -44,8 +53,9 @@ Numbers, as the runner recorded them:
   segments_without_evidence  Segment records with no evidence field, by kind, with
                    their paths.
 
-Exit status: 0 when every record that exists was read, 1 when any record, link,
-directory or receipt was refused (named under errors), 2 for a bad command line.
+Exit status: 0 when every record that exists was read and no copy differs from
+its original, 1 when any record, link, directory, receipt or copy was refused
+(named under errors), 2 for a bad command line.
 """
 import argparse
 import json
@@ -95,8 +105,8 @@ def new_totals():
 
 
 def run_directories(root, errors):
-    """Every canonical run under root, found without following any link and without entering a run."""
-    runs, aliases = [], 0
+    """Every canonical run under root, found without following any link and without entering a run; and the manifest files seen."""
+    runs, aliases, manifests = [], 0, []
     stack = [Path(root)]
     while stack:
         folder = stack.pop()
@@ -109,6 +119,9 @@ def run_directories(root, errors):
             path = Path(entry.path)
             if entry.is_symlink():
                 errors.append({'path': str(path), 'reason': 'link refused'})
+                continue
+            if entry.is_file(follow_symlinks=False) and entry.name == 'manifest.json':
+                manifests.append(path)
                 continue
             if not entry.is_dir(follow_symlinks=False):
                 continue
@@ -125,7 +138,32 @@ def run_directories(root, errors):
                 runs.extend(found)
             else:
                 stack.append(path)
-    return runs, aliases
+    return runs, aliases, manifests
+
+
+def campaign_manifests(manifests, errors):
+    """Campaign roots among the manifest files: a manifest with a qualification_id beside its integrity record."""
+    found = []
+    for path in sorted(manifests):
+        if not (path.parent / 'integrity.json').is_file():
+            continue
+        try:
+            body = read_record(path)
+        except (OSError, ValueError) as exc:
+            errors.append({'path': str(path), 'reason': str(exc)})
+            continue
+        if isinstance(body.get('qualification_id'), str):
+            found.append(str(path))
+    return found
+
+
+def fingerprint(scratch):
+    """What a run contributes to the numbers, without where it was found; a copy must match its original."""
+    without = {}
+    for entry in scratch['segments_without_evidence']:without[entry['kind']] = without.get(entry['kind'], 0) + 1
+    return json.dumps({'tool_calls': scratch['tool_calls'], 'provider_retries': scratch['provider_retries'],
+                       'longest_run': scratch['longest_run'], 'segments_analysed': scratch['segments_analysed'],
+                       'segments_by_kind': scratch['segments_by_kind'], 'without_evidence': without}, sort_keys=True)
 
 
 def list_dir(folder, errors):
@@ -310,10 +348,10 @@ def collect(root):
     """Every number of the campaign under root, read without writing; errors are named."""
     root = Path(root)
     errors = []
-    runs, aliases = run_directories(root, errors)
+    runs, aliases, manifests = run_directories(root, errors)
     runs = sorted(runs)
     totals = new_totals()
-    seen, counted, duplicates, renamed = {}, [], [], []
+    seen, counted, duplicates, renamed, without_identity, fingerprints = {}, [], [], [], [], {}
     for run in runs:
         # A run is read into its own counters first, so a copy adds nothing.
         scratch = new_totals()
@@ -323,9 +361,13 @@ def collect(root):
         keys = {('name', identity['name'])} | {('run_id', value) for value in declared} | {('inode', value) for value in identity['inodes']}
         hit = next((seen[key] for key in sorted(keys, key=repr) if key in seen), None)
         if hit is not None:
-            duplicates.append({'path': str(run), 'of': hit});continue
+            if fingerprint(scratch) == fingerprints[hit]:duplicates.append({'path': str(run), 'of': hit})
+            else:errors.append({'path': str(run), 'reason': 'copy of ' + hit + ' with different counts'})
+            continue
         for key in keys:seen[key] = str(run)
-        if identity['ids'] and identity['ids'] != {identity['name']}:renamed.append(str(run))
+        fingerprints[str(run)] = fingerprint(scratch)
+        if not identity['ids']:without_identity.append(str(run))
+        elif identity['ids'] != {identity['name']}:renamed.append(str(run))
         counted.append(run)
         for tool, outcome in scratch['tool_calls'].items():
             merged = totals['tool_calls'].setdefault(tool, {'ok': 0, 'error': 0})
@@ -337,12 +379,14 @@ def collect(root):
         totals['segments_without_evidence'] += scratch['segments_without_evidence']
         for kind, number in scratch['segments_by_kind'].items():
             totals['segments_by_kind'][kind] = totals['segments_by_kind'].get(kind, 0) + number
+    campaigns = campaign_manifests(manifests, errors)
     gateway = gateway_receipts(root, errors)
     missing = sorted(totals['segments_without_evidence'], key=lambda e: e['path'])
     by_kind = {}
     for entry in missing:by_kind[entry['kind']] = by_kind.get(entry['kind'], 0) + 1
     return {'schema': 1, 'runs_counted': len(counted), 'unsealed_runs': totals['unsealed_runs'],
             'latest_aliases_skipped': aliases, 'run_duplicates': duplicates, 'runs_renamed': sorted(renamed),
+            'runs_without_identity': sorted(without_identity), 'campaign_manifests': campaigns,
             'tool_calls': dict(sorted(totals['tool_calls'].items())),
             'provider_retries': totals['provider_retries'],
             'repeated_calls': {'longest_run': totals['longest_run'], 'limit': LOOP_GUARD_LIMIT,
@@ -356,6 +400,9 @@ def collect(root):
 
 def text(report):
     lines = [f"runs counted: {report['runs_counted']}  unsealed: {report['unsealed_runs']}  latest aliases skipped: {report['latest_aliases_skipped']}  copies of runs: {len(report['run_duplicates'])}"]
+    lines.append(f"campaigns under the root: {len(report['campaign_manifests'])}" + (' (every number below is the sum over all of them)' if len(report['campaign_manifests']) > 1 else ''))
+    lines += [f"  {path}" for path in report['campaign_manifests']]
+    lines += [f"run without identity (copies cannot be recognised): {path}" for path in report['runs_without_identity']]
     lines.append('tool calls (ok / error):')
     lines += [f"  {tool}: {c['ok']} / {c['error']}" for tool, c in report['tool_calls'].items()] or ['  none']
     lines.append(f"provider retries: {report['provider_retries']}")

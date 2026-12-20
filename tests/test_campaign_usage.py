@@ -324,6 +324,45 @@ class TypedFieldTests(unittest.TestCase):
         self.assertEqual(report['runs_counted'],2)
 
 
+class IdentityAndCampaignTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=Path(tempfile.mkdtemp());self.addCleanup(shutil.rmtree,self.tmp,ignore_errors=True)
+
+    def test_a_run_that_declares_no_identity_is_named(self):
+        root=build(self.tmp/'anonymous')
+        runs=root/'batches/b1/experiment/runs';anon=runs/str(uuid.UUID(int=77))
+        shutil.copytree(runs/RUN2,anon);(anon/'result.json').unlink()
+        for path in list(anon.rglob('*.json')):
+            body=json.loads(path.read_text());body.pop('run_id',None);body.pop('attempt_id',None);path.write_text(json.dumps(body))
+        report=usage.collect(root)
+        self.assertEqual(report['runs_without_identity'],[str(anon)])
+        self.assertEqual(report['errors'],[])
+        self.assertIn('run without identity',usage.text(report))
+
+    def test_a_copy_with_different_numbers_is_an_error_and_not_a_duplicate(self):
+        root=build(self.tmp/'different')
+        runs=root/'batches/b1/experiment/runs';copy=root/'batches/b2/experiment/runs'/RUN1
+        shutil.copytree(runs/RUN1,copy)
+        path=copy/'stages/s1/segments'/(SEG1+'.json');body=json.loads(path.read_text());body['evidence']['successful_tools']['read']=50;path.write_text(json.dumps(body))
+        report=usage.collect(root)
+        self.assertEqual(report['run_duplicates'],[])
+        self.assertTrue(any(e['path']==str(copy) and 'different counts' in e['reason'] for e in report['errors']))
+        self.assertEqual(usage.main(['--root',str(root)]),1)
+
+    def test_each_campaign_root_is_listed_and_the_numbers_are_their_sum(self):
+        root=build(self.tmp/'campaigns')
+        def campaign(folder,identifier):
+            write(folder/'manifest.json',{'qualification_id':identifier});write(folder/'integrity.json',{})
+        campaign(root,'11111111-1111-1111-1111-111111111111')
+        self.assertEqual(usage.collect(root)['campaign_manifests'],[str(root/'manifest.json')])
+        second=root/'second';campaign(second,'22222222-2222-2222-2222-222222222222')
+        write(root/'elsewhere/manifest.json',{'qualification_id':'x'})
+        report=usage.collect(root)
+        self.assertEqual(report['campaign_manifests'],sorted([str(root/'manifest.json'),str(second/'manifest.json')]))
+        self.assertIn('sum over all of them',usage.text(report))
+        self.assertEqual(report['repeated_calls']['segments_analysed'],4)
+        self.assertIn('every number is the sum over all of them',usage.__doc__)
+
 class GlobSiteTests(unittest.TestCase):
     """Each former single-star glob matched the latest alias as a second run; the shared enumeration does not."""
     def setUp(self):
@@ -348,6 +387,16 @@ class GlobSiteTests(unittest.TestCase):
             self.assertEqual(parallel.live_agents_observed(self.plain,observed),[])
         self.assertIn('Invalid canonical run directory',observed['inventory_refused'])
         with self.assertRaises(RuntimeError):parallel.count_segments(self.plain)
+
+    def test_a_batch_whose_monitor_refused_the_inventory_raises_at_its_end(self):
+        class Authority:
+            store=self.tmp/'store';config={}
+            def snapshot(self):return {'effects':[],'requests':[]}
+        refused={'exit_code':0,'observation':{'inventory_refused':'Invalid canonical run directory'}}
+        batch={'id':'b1','kind':'coding','real_model':True,'release':'1.5.2','cells':1}
+        with patch.object(parallel,'invoke',return_value=refused):
+            with self.assertRaisesRegex(RuntimeError,'Run inventory refused during the batch: Invalid canonical run directory'):
+                parallel.run_batch(self.tmp/'root',batch,{},Authority(),definition_builder=lambda *a:(self.tmp/'folder',self.plain))
 
     def test_sealed_primaries_resume_check_lists_each_run_once(self):
         self.assertEqual(len(parallel.sealed_results(self.plain)),2)
