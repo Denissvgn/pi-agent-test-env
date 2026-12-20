@@ -532,9 +532,9 @@ does not exist holds no record: neither protects, except as `cleanup-unconfirmed
 | `record-damaged` | has an `identity.json` or `result.json` that is missing, unreadable, a link, of another type, too large, not JSON, not sealed, of another document type or schema, without `experiment_id` and `trial_id`, with a start or finish time that is no time, or that does not say which agents and checks ran; or is a directory with a run id as its name and nothing in it |
 | `identity-mismatch` | has a name, an `identity.json` and a result that disagree: it was renamed or copied (a moved results directory is no mismatch) |
 | `link`, `other-owner`, `other-device`, `unreadable` | is a link, belongs to another user, lies on another file system (or holds a mount), or cannot be opened |
-| `unreadable-tree` | has a directory that its owner cannot open, a tree deeper than 200 levels, or a tree that changes while it is read. Nothing is repaired: give yourself access (`chmod -R u+rwX` on the run directory) or remove the run yourself |
-| `stages-damaged` | has a `stages/` that is no directory or cannot be opened or listed, more than 256 stages, an entry in it that is no directory, a stage directory that cannot be opened, or a `descriptor.json` that is missing, unreadable, no object or without an absolute `admission_lock_file`; or lacks the descriptor of a stage that the rest of the run names: the lease that guards the run is not known. Give yourself access if only that is missing; otherwise remove the run yourself when no run is working, no container of it is left and it is no application run |
-| `cleanup-unconfirmed` | says in its result or in a receipt of its image probe that a container was not confirmed gone, while the registry of its lease does not exist, or no stage recorded which lease that is. See whether a container of the run still exists (`docker ps -a`), remove it, then remove the run yourself. With a registry that can be read, its records decide |
+| `unreadable-tree` | has a directory that its owner cannot open, a tree deeper than 200 levels, or a tree that changes while it is read. Nothing is repaired: give yourself access (`chmod -R u+rwX` on the run directory) or, if this is the only reason shown, remove the run yourself |
+| `stages-damaged` | has a `stages/` that is no directory or cannot be opened or listed, more than 256 stages, an entry in it that is no directory, a stage directory that cannot be opened, or a `descriptor.json` that is missing, unreadable, no object or without an absolute `admission_lock_file`; or lacks the descriptor of a stage that the rest of the run names: the lease that guards the run is not known. If you only lack access, give yourself access and list the runs again; otherwise leave the run as it is, see below |
+| `cleanup-unconfirmed` | says in its result or in a receipt of its image probe that a container was not confirmed gone, while the registry of its lease does not exist, or no stage recorded which lease that is. See whether a container of the run still exists (`docker ps -a`), remove it, then, if this is the only reason shown, remove the run yourself. With a registry that can be read, its records decide |
 | `latest`, `latest-unknown` | is named by the `latest` link (a broken link names the run by its last component), or the link cannot be read |
 | `experiment` | belongs to an experiment, or the results directory lies inside one (`experiment.json` in it or above, or a path that cannot be looked at) |
 | `registry-pending`, `registry-unknown` | is named by a record of the host registry that is not released, or by a released owner-proof or application-helper record; or that registry cannot be read. A pending record of the network of an `endpoint-only` run names no run and does not protect it: the next admission removes that network without the run directory. A record that is not released is settled by the next run or by `registry-recover`; for the others see below |
@@ -551,6 +551,11 @@ There is no safe way to free the space of such a run. A later admission reads it
 owner proof each time and with a helper record alone whenever another record is pending, and refuses to
 start when they are gone or differ from the proof. So removing or changing such a run by hand, or its record,
 can stop every later run under that lease. Leave it as it is.
+
+The same holds for `stages-damaged`. Such a run can have one of these records in the registry of a lease that
+it no longer names, and nothing can rule that out: `registry-inspect --lock-file FILE` answers only for the
+lease you give it, so it reports `application_helpers: 0` for one lease while another holds the record, and it
+prints launch ids and never the run that a record belongs to.
 
 Age is measured on the host clock, which `runs prune` prints as `reference_time`. A clock that was set
 back protects the runs that now lie in its future. A clock that was set forward makes every run old, and

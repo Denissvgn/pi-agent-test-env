@@ -24,7 +24,7 @@ import pi_lab as lab
 import run_changes
 import run_store
 import test_run_changes as changes
-from test_runs_command import Case, hold, record_lease, write_record
+from test_runs_command import Case, failure_lines, hold, record_lease, write_record
 
 SCRIPTS = str(fixtures.ROOT / 'scripts')
 
@@ -260,7 +260,7 @@ class HiddenDirectoryTests(Case):
         code, out, err = self.store.cli('runs', 'prune', '--keep', '1', '--yes', '--lock-file', str(self.store.lease))
         self.assertEqual(code, 2)
         self.assertIn('Removed ' + runs[0].name, out)
-        self.assertEqual(err.split(':')[0], 'INCOMPLETE [prune-incomplete]')
+        self.assertEqual(failure_lines(err), ['INCOMPLETE [prune-incomplete]'])
         code, document, out, err = self.store.prune('--keep', '1', '--yes')
         self.assertEqual((document['status'], json.loads(err)['status']), ('INCOMPLETE', 'INCOMPLETE'))
         with hold(self.store.lease):  # nothing was begun
@@ -382,7 +382,7 @@ class ApplyExcludesPruneTests(changes.Base):
             before = tree(self.top / 'project')
             for flags in (('--yes',), ('--check',)):
                 code, out, err = self.cli('apply', *flags)
-                self.assertEqual((code, err.split(':')[0]), (2, 'BLOCKED [run-busy]'), err)
+                self.assertEqual((code, failure_lines(err)), (2, ['BLOCKED [run-busy]']), err)
             self.assertEqual(tree(self.top / 'project'), before)
             self.assertFalse((run / 'apply.json').exists())
         finally:

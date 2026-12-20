@@ -304,6 +304,26 @@ class TableTests(Case):
                 with hold(third):
                     self.assertEqual(self.kept(old), ['stages-damaged'])
 
+    def test_a_run_whose_lease_is_not_known_is_left_alone_because_no_command_can_tell_what_needs_it(self):
+        """An application-helper record keeps a run for good. Once the lease is not known, prune cannot see that
+        record, and registry-inspect answers for the lease that it is given and names no run."""
+        old, new, lease = self.prepared()
+        write_record(self.store, old, 'released', application_helper=True, lease=lease)
+        self.assertEqual(self.kept(old), ['registry-pending'])
+        truncated(self.stage(old, 'check-1-oracle') / 'descriptor.json')
+        self.assertEqual(self.kept(old), ['stages-damaged'])
+        helpers = []
+        for path in (self.store.lease, lease):
+            code, out, err = self.store.cli('registry-inspect', '--lock-file', str(path), results=False)
+            self.assertEqual(code, 0, err)
+            helpers.append(json.loads(out)['before']['application_helpers'])
+            self.assertNotIn(old.name, out)
+        self.assertEqual(helpers, [0, 1])
+        code, out, err = self.store.cli('runs', 'prune', '--keep', '0', '--lock-file', str(self.store.lease))
+        (row,) = [line for line in out.splitlines() if line.startswith(f'Kept {old.name}')]
+        self.assertIn('leave the run as it is', row)
+        self.assertNotIn('remove', row)
+
     def test_each_place_that_names_a_stage_is_asked(self):
         def nothing(old):
             self.edit(old, lambda value: (value.update(agents=[], checks=[]), value['invocation'].update(attempted_stages=0)))

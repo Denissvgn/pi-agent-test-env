@@ -40,16 +40,17 @@ REASONS = {
     'other-device': 'it is on another file system than the results directory',
     'unreadable': 'it cannot be opened',
     'unreadable-tree': ('a directory in its tree cannot be opened, the tree is deeper than 200 levels or it changes '
-                        'while it is read: give the owner access (chmod -R u+rwX on the run directory) or remove '
-                        'the run yourself'),
+                        'while it is read: give the owner access (chmod -R u+rwX on the run directory) or, if '
+                        'this is the only reason shown, remove the run yourself'),
     'stages-damaged': ('its stages/ directory, a stage directory or a stage descriptor cannot be read completely, '
                        'has more than 256 stages, has no absolute lease path, or does not hold every stage that the '
-                       'rest of the run names, so the lease that guards the run is not known: give yourself access if '
-                       'only that is missing; otherwise, when no run is working, no container of this run is left '
-                       '(`docker ps -a`) and it is no application run, remove it yourself'),
+                       'rest of the run names, so the lease that guards the run is not known: if you only lack access, give '
+                       'yourself access and list the runs again; otherwise leave the run as it is, because no command '
+                       'can tell whether later runs still need its files'),
     'cleanup-unconfirmed': ('its records say that a container was not confirmed gone, and the registry that could tell '
                             'what became of it is missing or not known: see whether a container of this run still '
-                            'exists (`docker ps -a`), remove it, then remove the run yourself'),
+                            'exists (`docker ps -a`), remove it, then, if this is the only reason shown, remove the run '
+                            'yourself'),
     'record-damaged': 'a record of it (identity.json, result.json) is missing, damaged or not of a known form',
     'identity-mismatch': 'its name, its identity.json and its result disagree: it was moved, renamed or copied',
     'latest': 'the latest link names it',
