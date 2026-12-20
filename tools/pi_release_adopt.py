@@ -43,6 +43,7 @@ PROFILES = 'skill/assets/profiles/fixture-lookup'
 IDENTITIES = 'tests/fixtures/reviewed-identities.json'
 COMMAND = 'python3 tools/pi_release_adopt.py apply'
 MAX_JSON = 32 << 20
+MAX_DEPTH = 64
 BUDGET_LIST = re.compile(r'(?m)^(// BEGIN REVIEWED PI RELEASES[^\n]*\n)(.*?)^(// END REVIEWED PI RELEASES)$', re.S)
 BUDGET_USE = '!PI_RELEASES.includes(value.pi_release)'
 PACKAGE_VERSION = re.compile(r'[0-9A-Za-z][0-9A-Za-z.+-]{0,63}')
@@ -86,6 +87,12 @@ def same(one, other):
     return json.dumps(one, sort_keys=True) == json.dumps(other, sort_keys=True)
 
 
+def nested_deeper(value, depth):
+    if type(value) not in (dict, list):
+        return False
+    return depth == 0 or any(nested_deeper(item, depth - 1) for item in (value.values() if type(value) is dict else value))
+
+
 def parse_json(raw, name):
     def unique(pairs):
         value = dict(pairs)
@@ -100,7 +107,11 @@ def parse_json(raw, name):
         if len(raw) > MAX_JSON:
             raise ValueError('it is too large')
         value = json.loads(raw.decode('utf-8'), object_pairs_hook=unique, parse_constant=refuse)
-    except (ValueError, RecursionError) as exc:
+        if nested_deeper(value, MAX_DEPTH):
+            raise RecursionError
+    except RecursionError:
+        raise AdoptionError(f'{name} is nested deeper than {MAX_DEPTH} levels') from None
+    except ValueError as exc:
         raise AdoptionError(f'{name} is not usable JSON: {exc}') from None
     if not isinstance(value, dict):
         raise AdoptionError(f'{name} does not hold a JSON object')
@@ -284,19 +295,32 @@ def _confirmed_entry(report, draft, contracts, intake):
                  if not same(entry[field], value)]
     if differing:
         raise AdoptionError('registry_entry differs from what the intake found: ' + ', '.join(differing))
+    # A draft from before this field existed names nothing as dropped.
+    dropped_pins = draft.get('dropped_pins', {field: [] for field in intake.PIN_FIELDS})
+    if type(dropped_pins) is not dict or set(dropped_pins) != set(intake.PIN_FIELDS) \
+            or any(type(paths) is not list for paths in dropped_pins.values()):
+        raise TypeError('dropped_pins must list paths for ' + ' and '.join(intake.PIN_FIELDS))
     notes, found = [], {item['path']: item['target_sha256'] for item in report['pinned_files']}
     for field in intake.PIN_FIELDS:
         pins = entry[field]
         gone = [path for path in pins if path in found and found[path] is None]
         if gone:
-            raise AdoptionError(f'{field} pins files that Pi {release} does not have; take them out or pin what '
-                                'replaced them: ' + ', '.join(map(printable, gone)))
+            raise AdoptionError(f'{field} pins files that Pi {release} does not have; take them out, name them in '
+                                'dropped_pins and pin what replaced them: ' + ', '.join(map(printable, gone)))
         wrong = [path for path in pins if path in found and pins[path] != found[path]]
         if wrong:
             raise AdoptionError(f'{field} differs from what the intake found: ' + ', '.join(map(printable, wrong)))
         added, dropped = sorted(pins.keys() - found.keys()), sorted(reviewed[field].keys() - pins.keys())
+        unnamed = [path for path in dropped if path not in dropped_pins[field]]
+        if unnamed:
+            raise AdoptionError(f'{field} drops files that Pi {base} pins: ' + ', '.join(unnamed) + '. Put them back, or '
+                                f'name each one in dropped_pins.{field} of draft-contract.json when that is on purpose')
+        kept = [path for path in dropped_pins[field] if path not in dropped]
+        if kept:
+            raise AdoptionError(f'dropped_pins.{field} names files that were not dropped: '
+                                + ', '.join(map(printable, kept)))
         notes += [f'{field} pins {printable(path)}, which the intake did not fetch.' for path in added]
-        notes += [f'{field} no longer pins {path}.' for path in dropped]
+        notes += [f'{field} no longer pins {path}, dropped on purpose.' for path in dropped]
         # JSON sorted the paths; keep the order of the reviewed entries.
         order = [path for path in reviewed[field] if path in pins] + added
         entry[field] = {path: pins[path] for path in order}
@@ -394,7 +418,10 @@ def plan(root, directory=None, dump=None):
     return stale_files(root, overlay), notes
 
 
-def show(root, changes):
+def show(root, changes, notes):
+    """The diff, after what a reader could not see in it."""
+    for note in notes if changes else ():
+        print('# ' + note)
     for name, raw in changes.items():
         old = current(root, name)
         sys.stdout.writelines(difflib.unified_diff(
@@ -405,9 +432,7 @@ def show(root, changes):
 
 def apply(root, directory=None, dump=None):
     changes, notes = plan(root, directory, dump)
-    show(root, changes)
-    for note in notes:
-        print('Note: ' + note, file=sys.stderr)
+    show(root, changes, notes)
     with FileTransaction() as transaction:
         for name, raw in changes.items():
             transaction.write(root / name, raw)

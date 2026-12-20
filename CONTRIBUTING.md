@@ -110,7 +110,8 @@ entry loads as written and whether step 3 is needed. Then:
    contract finding. A blocking finding needs a new intake.
 2. Confirm the entry in `draft-contract.json`: decide each carried-over field in
    `registry_entry`, then take its name out of `unreviewed_fields`, and take each
-   resolved finding out of `open_items`. The adoption refuses what is left there.
+   resolved finding out of `open_items`. The adoption refuses what is left there. It
+   also refuses an entry that lacks a pin of the base, unless `dropped_pins` names it.
 3. Only when the sources of the tool declarations changed, dump the live
    `getAllTools()` of an image built for the release (**needs Docker** to build
    and run that image):
@@ -122,6 +123,9 @@ entry loads as written and whether step 3 is needed. Then:
    python3 tools/pi_tools_dump.py --image pi-review:1.6.0 > /tmp/pi-tools-1.6.0.json
    ```
 
+   These two commands were never run against a real image so far: the dump tool was
+   tested with a fake docker only. Compare its first real dump with the upstream sources.
+
 4. Run the adoption, with `--tools-dump /tmp/pi-tools-1.6.0.json` after step 3:
 
    ```bash
@@ -132,6 +136,11 @@ entry loads as written and whether step 3 is needed. Then:
    as [PI-1.5.2.md](skill/references/PI-1.5.2.md) does, and name the release where the
    reviewed releases are listed. Add a changelog fragment and regenerate
    `skill/MANIFEST.sha256`, because steps 4 and 5 change files under `skill/`.
+
+One hand edit stays: `test_there_are_three_reviewed_releases` in
+`tests/test_contributor_rules.py` fails after an adoption. Change its number together
+with every sentence of this document that counts the reviewed releases, and compute the
+campaign numbers for all reviewed releases again; the tests beside it check them.
 
 `apply` adds the entry to `skill/runtime/release_contracts.py`, the tool
 declarations, the fixture profile, the release list in `tool-budget.mjs` and the

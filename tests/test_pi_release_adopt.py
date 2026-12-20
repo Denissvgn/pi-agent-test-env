@@ -251,7 +251,7 @@ class ApplyTests(AdoptionFixture):
         grep['parameters']['properties']['maximum'] = {'type': 'number', 'minimum': 1.5, 'enum': [2, True, None]}
         dump = self.dump(grep=grep)
         result = self.command('apply', '--intake', packet, '--tools-dump', dump)
-        self.assertIn('declares grep differently', result.stderr)
+        self.assertIn('# The dump declares grep differently', result.stdout)
         source = (self.root / adopt.DECLARATIONS).read_text(encoding='utf-8')
         self.assertEqual(adopt.table_values(source, '_ADOPTED_TOOLS')[TARGET], (BASE, {'grep': grep}))
         self.suite()
@@ -289,6 +289,12 @@ class ApplyTests(AdoptionFixture):
         def pin(path, digest):
             return 'draft-contract.json', lambda value: value['registry_entry']['native_tool_sources'].update({path: digest})
 
+        def dropped(path, **named):
+            def change(value):
+                value['registry_entry']['application_runtime_sources'].pop(path)
+                value['dropped_pins'].update(named)
+            return 'draft-contract.json', change
+
         bad_text = "1.0'}; import os; {'\n"
         cases = {
             'one field left': ([draft(unreviewed_fields=['sampling'])], 'unreviewed: sampling'),
@@ -296,13 +302,13 @@ class ApplyTests(AdoptionFixture):
             'open finding': ([draft(open_items=['The CLI parser\x1b[2J changed'])], r'CLI parser\x1b[2J changed'),
             'blocking finding': ([('intake.json', lambda value: value['findings'].append(
                 {'severity': 'blocking', 'text': 'Tarball differs'}))], 'Tarball differs'),
-            'path in version': (both('7.2.0/../x'), 'not an exact X.Y.Z release'),
-            'quote in version': (both("7.2.0', 'x"), 'not an exact X.Y.Z release'),
-            'newline in version': (both('7.2.0\n'), 'not an exact X.Y.Z release'),
+            'path in version': (both(f'{TARGET}/../x'), 'not an exact X.Y.Z release'),
+            'quote in version': (both(f"{TARGET}', 'x"), 'not an exact X.Y.Z release'),
+            'newline in version': (both(f'{TARGET}\n'), 'not an exact X.Y.Z release'),
             'other digits in version': (both('7.2.\u0660'), 'not an exact X.Y.Z release'),
             'number as version': ([draft(release=7)], 'not an exact X.Y.Z release'),
             'older release': (both('1.0.0'), 'ascending version order'),
-            'two releases': ([draft(release='7.3.0')], 'different releases'),
+            'two releases': ([draft(release='9999.0.0')], 'different releases'),
             'unknown base': ([draft(derived_from='1.0.0'), ('intake.json', lambda value: value['base'].update(
                 release='1.0.0'))], 'unsupported'),
             'another base commit': ([('intake.json', lambda value: value['base'].update(
@@ -314,6 +320,11 @@ class ApplyTests(AdoptionFixture):
                              'plain version'),
             'validator pin': ([entry(pi_schema=None)], 'pi_schema'),
             'tool pin': ([pin(GREP, '0' * 64)], GREP),
+            'dropped pin': ([dropped(SESSION)], f'drops files that Pi {BASE} pins: {SESSION}'),
+            'dropped pin of the other field': ([dropped(SESSION, native_tool_sources=[SESSION])], 'were not dropped'),
+            'named pin that is kept': ([draft(dropped_pins={'native_tool_sources': [], 'application_runtime_sources': [SESSION]})],
+                                       'were not dropped'),
+            'malformed dropped pins': ([draft(dropped_pins=[SESSION])], 'dropped_pins must list paths'),
             'escaping pin': ([pin("../x'", '0' * 64)], 'native_tool_sources'),
             'missing source': ([('intake.json', lambda value: next(
                 item for item in value['pinned_files'] if item['path'] == GREP).update(target_sha256=None))], GREP),
@@ -335,6 +346,37 @@ class ApplyTests(AdoptionFixture):
                     adopt.plan(self.root, directory)
                 self.assertIn(expected, str(caught.exception))
                 self.assertTrue(str(caught.exception).isprintable())
+        self.assertEqual(tree(self.root), before)
+
+    def test_a_pin_is_dropped_only_when_the_draft_names_it_and_the_output_says_so(self):
+        packet = self.packet()
+
+        def change(value):
+            value['registry_entry']['application_runtime_sources'].pop(SESSION)
+            value['dropped_pins']['application_runtime_sources'].append(SESSION)
+
+        edit(packet / 'draft-contract.json', change)
+        output = self.quiet_apply(packet)
+        self.assertTrue(output.startswith(f'# application_runtime_sources no longer pins {SESSION}, dropped on purpose.\n--- a/'), output[:200])
+        table = adopt.table_values((self.root / adopt.REGISTRY).read_text(), '_REVIEWED')
+        self.assertNotIn(SESSION, table[TARGET]['application_runtime_sources'])
+        self.assertIn(SESSION, table[TARGET]['native_tool_sources'])
+        self.assertEqual(self.quiet_apply(packet), '')
+
+    def test_a_draft_from_before_dropped_pins_is_read_as_dropping_none(self):
+        packet = self.packet()
+        edit(packet / 'draft-contract.json', lambda value: value.pop('dropped_pins'))
+        self.assertIn(adopt.REGISTRY, adopt.plan(self.root, packet)[0])
+
+    def test_a_dump_of_any_depth_is_refused_with_a_message(self):
+        before, packet, dump = tree(self.root), self.packet('changed'), self.dump()
+        text = dump.read_text()
+        for depth in (70, 900, 5000, 200000):
+            with self.subTest(depth=depth):
+                dump.write_text(text.replace('"parameters": {', '"parameters": {"deep": ' + '[' * depth + ']' * depth + ', ', 1))
+                result = self.command('apply', '--intake', packet, '--tools-dump', dump, code=1)
+                self.assertEqual((result.stdout, len(result.stderr.splitlines())), ('', 1))
+                self.assertIn('nested deeper than 64 levels', result.stderr)
         self.assertEqual(tree(self.root), before)
 
     def test_a_dump_must_come_from_the_release_and_hold_the_known_tools(self):

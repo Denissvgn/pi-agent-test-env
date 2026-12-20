@@ -688,6 +688,7 @@ def intake(upstream, target, baseline, *, check_tarball=True, repository=None):
                | {'provenance_commits': (npm['provenance'] or {}).get('commits')},
         'registry_entry': entry,
         'unreviewed_fields': report['draft_entry']['unreviewed_fields'],
+        'dropped_pins': {field: [] for field in PIN_FIELDS},
         'registry_check': check,
         'registry_entry_source': report['draft_entry']['source'],
         'open_items': [item['text'] for item in report['findings'] if item['severity'] != 'review'],
@@ -787,7 +788,7 @@ def render_packet(report):
               '- [ ] Resolve every blocking and contract finding above, and take each resolved one out of `open_items` in '
               '`draft-contract.json`. A blocking finding needs a new intake.',
               '- [ ] Confirm or correct each carried-over field in `registry_entry` there, and take its name out of '
-              '`unreviewed_fields`.',
+              '`unreviewed_fields`. Name a pin that you take out on purpose in `dropped_pins`.',
               dump,
               '- [ ] Run `python3 tools/pi_release_adopt.py apply --intake DIR' + (' --tools-dump FILE' if changed_tools else '')
               + '` with the directory of this packet.',

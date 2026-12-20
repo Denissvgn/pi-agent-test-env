@@ -107,7 +107,8 @@ class ToolsDumpTests(unittest.TestCase):
 
     def test_a_failure_prints_no_dump_and_says_why(self):
         cases = {'exit code': ({'exit': 1}, 'unknown option --no-mcp'), 'no output': ({'tools': None}, 'without writing'),
-                 'bad output': ({'tools': '{'}, 'unreadable'), 'version': ({'version': '7.2.0-rc.1'}, 'exact release'),
+                 'bad output': ({'tools': '{'}, 'unreadable'),
+                 'deep output': ({'tools': '[' * 200000 + ']' * 200000}, 'unreadable'), 'version': ({'version': '7.2.0-rc.1'}, 'exact release'),
                  'two images': ({'id': IMAGE_ID + '\n' + IMAGE_ID}, 'not one local image')}
         for name, (answers, expected) in cases.items():
             with self.subTest(case=name):
@@ -118,6 +119,16 @@ class ToolsDumpTests(unittest.TestCase):
                 self.assertNotIn('Traceback', result.stderr)
         (self.state / 'bin/docker').unlink()
         self.assertIn('docker was not found', self.run_tool().stderr)
+
+    def test_nested_declarations_end_in_a_dump_or_a_message_never_in_a_traceback(self):
+        # How deep Python can go differs between versions; the adoption has a limit of its own.
+        for depth in (900, 2500, 5000, 20000):
+            with self.subTest(depth=depth):
+                self.answer(tools='[' * depth + ']' * depth)
+                result = self.run_tool()
+                self.assertNotIn('Traceback', result.stderr)
+                self.assertEqual(result.returncode == 0, bool(result.stdout))
+                self.assertEqual(result.returncode == 0, result.stderr == '')
 
     def test_a_container_that_does_not_end_is_removed(self):
         self.answer(seconds=30)

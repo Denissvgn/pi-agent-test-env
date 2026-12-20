@@ -8,6 +8,9 @@ model request. The JSON on stdout is the input of
 
 The image needs no reviewed release; build it from skill/docker/Dockerfile. This
 describes one image. It does not review, admit or qualify the release.
+
+So far this tool was tested only with a fake docker and a stand-in for Pi, never with a
+real image: compare its first real dump with the upstream sources.
 """
 import argparse
 import json
@@ -108,7 +111,7 @@ def dump(image, timeout=120):
             raise DumpError('Pi ended without writing its tool declarations')
         try:
             tools = json.loads(found.read_text(encoding='utf-8'))
-        except ValueError:
+        except (ValueError, RecursionError):
             raise DumpError('Pi wrote unreadable tool declarations') from None
     return {'schema': 1, 'document_type': 'pi_tools_dump', 'image_id': identity, 'pi_release': release, 'tools': tools}
 
@@ -119,11 +122,14 @@ def main(argv=None):
     parser.add_argument('--image', required=True, help='local image that carries the Pi release')
     arguments = parser.parse_args(argv)
     try:
-        value = dump(arguments.image)
+        text = json.dumps(dump(arguments.image), indent=2, ensure_ascii=False)
+    except RecursionError:
+        print('pi_tools_dump: Pi wrote tool declarations that are nested too deeply', file=sys.stderr)
+        return 1
     except (DumpError, OSError, subprocess.SubprocessError) as exc:
         print(f'pi_tools_dump: {exc}', file=sys.stderr)
         return 1
-    print(json.dumps(value, indent=2, ensure_ascii=False))
+    print(text)
     return 0
 
 
