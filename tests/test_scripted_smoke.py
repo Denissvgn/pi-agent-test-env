@@ -18,8 +18,9 @@ from unittest import mock
 import urllib.error
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'tools/ci'), str(ROOT / 'tools/qualification'), str(ROOT / 'tests')]
+sys.path[:0] = [str(ROOT / 'tools/ci'), str(ROOT / 'tools/qualification'), str(ROOT / 'tests'), str(ROOT / 'skill/runtime')]
 import fake_docker
+import release_contracts
 import scripted_agent
 import scripted_smoke
 import service
@@ -27,7 +28,7 @@ import service
 WORKFLOW = ROOT / '.github/workflows/amd64-smoke.yml'
 MACHINE = {'arm64': 'aarch64', 'aarch64': 'aarch64', 'amd64': 'x86_64', 'x86_64': 'x86_64'}[platform.machine()]
 NATIVE = {'aarch64': 'linux/arm64', 'x86_64': 'linux/amd64'}[MACHINE]
-NEWEST = '1.5.2'
+NEWEST = max(release_contracts.RELEASES, key=lambda release: [int(part) for part in release.split('.')])
 
 
 class SmokeModeTests(unittest.TestCase):
