@@ -1,17 +1,28 @@
 #!/usr/bin/env python3
 """Count what a campaign's retained evidence shows. Reads only; never writes.
 
-Runs are read from their sealed-attempt directories: segment records under
-stages/*/segments/*.json and stage descriptors under stages/*/descriptor.json.
-Gateway receipts (gateway-receipt.json) are found anywhere under the root. Every
-file is read through a link-free walk, a run is counted once whatever links or
-copies reach it, and a receipt is counted once by its launch_id and by its file.
-A record that cannot be read, or whose evidence is present but malformed, is
-named under errors and makes the exit status 1; it is never counted as zero.
+Runs are read from their directories: the result, identity and stage records
+(result.json, identity.json, stages/*/descriptor.json) and the segment records
+(stages/*/segments/*.json). Gateway receipts (gateway-receipt.json) are found
+anywhere under the root. Every file is read through a link-free walk.
 
-A segment record without an evidence field is not an error: the runner wrote no
-analysis for it, which happens when a crash or an abort ended its stage first.
-Those records are listed under segments_without_evidence, with their kind.
+A run is recognised by its identities: its directory name, the run_id that its
+result, identity, stage and segment records declare (each a UUID), and the inodes
+of its result. A directory that shares an identity with a run already counted
+is a copy: it is listed under run_duplicates and is not counted again. A
+directory under another name that declares no shared identity is counted, and
+listed under runs_renamed. Declared identities that disagree inside one
+directory are an error, and that directory is recognised by its name alone. A
+receipt is recognised by its launch_id and its file; copies are listed under
+gateway.duplicates the same way. Copies are not errors.
+
+Errors name the path and the reason, and make the exit status 1; nothing is
+counted as zero in silence. A record that cannot be read, a field of the wrong
+type, a link where a record should be, a directory that cannot be listed, and
+run identities that disagree inside one directory are all errors. A segment
+record without an evidence field is not an error: the runner wrote no analysis
+for it, which happens when a crash or an abort ended its stage first. Those
+records are listed under segments_without_evidence, with their kind.
 
 Numbers, as the runner recorded them:
 
@@ -20,20 +31,21 @@ Numbers, as the runner recorded them:
   provider_retries Provider retries that Pi started, summed over analysed segments
                    (evidence.provider_retries.attempts).
   repeated_calls   longest_run: the longest run of identical consecutive tool
-                   calls seen by the loop guard in any one analysed segment (same
-                   tool, arguments, result text and error flag). limit: the run
-                   length above which the worker stops a stage. segments_analysed:
-                   segment records that carry an evidence field.
+                   calls that the loop guard saw in one analysed segment (same tool,
+                   arguments, result text and error flag). limit: the run length
+                   above which the worker stops a stage. segments_analysed: segment
+                   records that carry an evidence field.
   gateway          Gateway receipts read: receipts (distinct launches),
                    forwarded_requests and completed_requests (the gateway's own
-                   counts for each launch, summed), and duplicates (copies of a
-                   receipt already counted, by path).
-  segments_by_kind Every segment record, by the kind of its stage descriptor.
+                   counts for each launch, summed), and duplicates.
+  segments_by_kind Every readable segment record, by the kind of its stage
+                   descriptor; a descriptor without a kind counts as unknown and a
+                   kind that is not a non-empty string is an error.
   segments_without_evidence  Segment records with no evidence field, by kind, with
                    their paths.
 
-Exit status: 0 when every record that exists was read, 1 when any record, link or
-receipt was refused (named under errors), 2 for a bad command line.
+Exit status: 0 when every record that exists was read, 1 when any record, link,
+directory or receipt was refused (named under errors), 2 for a bad command line.
 """
 import argparse
 import json
@@ -46,14 +58,18 @@ REPO = HERE.parents[1]
 SKILL = REPO / 'skill'
 sys.path[:0] = [str(HERE), str(SKILL / 'scripts'), str(SKILL / 'runtime')]
 import campaign_runs
+import stage_control as controls
+from tool_repetition import REPEATED_TOOL_CALL_LIMIT
 
-LOOP_GUARD_LIMIT = 5
+LOOP_GUARD_LIMIT = REPEATED_TOOL_CALL_LIMIT
 RECEIPT = 'gateway-receipt.json'
 
 
 def read_record(path):
     try:
         value = json.loads(Path(path).read_bytes())
+    except RecursionError:
+        raise ValueError('unreadable record: nested too deeply') from None
     except (OSError, ValueError) as exc:
         raise ValueError('unreadable record: ' + type(exc).__name__) from None
     if type(value) is not dict:
@@ -64,6 +80,12 @@ def read_record(path):
 def count(value, name):
     if type(value) is not int or value < 0:
         raise ValueError(name + ' is missing or not a count')
+    return value
+
+
+def text_field(value, name):
+    if type(value) is not str or not value:
+        raise ValueError(name + ' is not a non-empty string')
     return value
 
 
@@ -78,7 +100,12 @@ def run_directories(root, errors):
     stack = [Path(root)]
     while stack:
         folder = stack.pop()
-        for entry in sorted(os.scandir(folder), key=lambda e: e.name):
+        try:
+            entries = sorted(os.scandir(folder), key=lambda e: e.name)
+        except OSError as exc:
+            errors.append({'path': str(folder), 'reason': 'directory cannot be listed: ' + type(exc).__name__})
+            continue
+        for entry in entries:
             path = Path(entry.path)
             if entry.is_symlink():
                 errors.append({'path': str(path), 'reason': 'link refused'})
@@ -91,6 +118,9 @@ def run_directories(root, errors):
                 except RuntimeError as exc:
                     errors.append({'path': str(path), 'reason': str(exc)})
                     continue
+                except OSError as exc:
+                    errors.append({'path': str(path), 'reason': 'directory cannot be listed: ' + type(exc).__name__})
+                    continue
                 aliases += int((path / 'latest').is_symlink())
                 runs.extend(found)
             else:
@@ -98,77 +128,134 @@ def run_directories(root, errors):
     return runs, aliases
 
 
-def read_run(run, errors, totals):
-    """Add one run's records to totals; every refused record is named in errors."""
-    identity = {'name': run.name}
-    result = run / 'result.json'
-    if result.is_symlink():
-        errors.append({'path': str(result), 'reason': 'link refused'})
-    elif result.exists():
+def list_dir(folder, errors):
+    try:
+        return sorted(folder.iterdir())
+    except OSError as exc:
+        errors.append({'path': str(folder), 'reason': 'directory cannot be listed: ' + type(exc).__name__})
+        return None
+
+
+def segment_numbers(evidence):
+    """Validated counts of one analysed segment: tool outcomes, retries and the longest identical run."""
+    if type(evidence) is not dict:
+        raise ValueError('evidence is present but is not an object')
+    successful = evidence.get('successful_tools', {})
+    if type(successful) is not dict:
+        raise ValueError('successful_tools is not an object of tool counts')
+    failed = evidence.get('failed_tools', [])
+    if type(failed) is not list or any(type(tool) is not str or not tool for tool in failed):
+        raise ValueError('failed_tools is not a list of tool names')
+    calls = {}
+    for tool, ok in successful.items():
+        calls.setdefault(tool, {'ok': 0, 'error': 0})['ok'] += count(ok, 'successful_tools.' + tool)
+    for tool in failed:
+        calls.setdefault(tool, {'ok': 0, 'error': 0})['error'] += 1
+    retries_block = evidence.get('provider_retries')
+    if type(retries_block) is not dict:
+        raise ValueError('provider_retries is missing or not an object')
+    retries = count(retries_block.get('attempts'), 'provider_retries.attempts')
+    repetition = evidence.get('tool_repetition')
+    if type(repetition) is not dict:
+        raise ValueError('tool_repetition is missing or not an object')
+    longest = count(repetition.get('longest_identical_run'), 'tool_repetition.longest_identical_run')
+    return calls, retries, longest
+
+
+def declare(identity, value, path, errors):
+    """Add a run_id that a record declares; a value that is not a run identifier is named."""
+    if value is None:
+        return
+    if not controls.valid_id(value):
+        errors.append({'path': str(path), 'reason': 'run_id is not a run identifier'})
+        return
+    identity['ids'].add(value)
+
+
+def read_stage(stage, identity, errors, totals):
+    """Read one stage's descriptor and segment records into totals."""
+    if stage.is_symlink():
+        errors.append({'path': str(stage), 'reason': 'link refused'})
+        return
+    if not stage.is_dir():
+        return
+    kind = 'unknown'
+    descriptor = stage / 'descriptor.json'
+    try:
+        body = read_record(descriptor)
+        declare(identity, body.get('run_id'), descriptor, errors)
+        if body.get('kind') is not None:
+            kind = text_field(body['kind'], 'descriptor kind')
+    except (OSError, ValueError) as exc:
+        errors.append({'path': str(descriptor), 'reason': str(exc)})
+    segments = stage / 'segments'
+    if segments.is_symlink():
+        errors.append({'path': str(segments), 'reason': 'link refused'})
+        return
+    if not segments.is_dir():
+        return
+    for record in list_dir(segments, errors) or []:
+        if record.is_symlink():
+            errors.append({'path': str(record), 'reason': 'link refused'})
+            continue
+        if record.suffix != '.json':
+            continue
+        if not record.is_file():
+            errors.append({'path': str(record), 'reason': 'not a regular file'})
+            continue
         try:
-            identity['run_id'] = read_record(result).get('run_id')
-            identity['inode'] = (result.stat().st_dev, result.stat().st_ino)
+            body = read_record(record)
         except (OSError, ValueError) as exc:
-            errors.append({'path': str(result), 'reason': str(exc)})
-    else:
-        totals['unsealed_runs'] += 1
-    stages = run / 'stages'
-    if stages.is_symlink():
-        errors.append({'path': str(stages), 'reason': 'link refused'})
-        return identity
-    if not stages.is_dir():
-        return identity
-    for stage in sorted(stages.iterdir()):
-        if stage.is_symlink() or not stage.is_dir():
-            if stage.is_symlink():errors.append({'path': str(stage), 'reason': 'link refused'})
+            errors.append({'path': str(record), 'reason': str(exc)})
             continue
-        kind = 'unknown'
-        descriptor = stage / 'descriptor.json'
+        declare(identity, body.get('run_id'), record, errors)
+        totals['segments_by_kind'][kind] = totals['segments_by_kind'].get(kind, 0) + 1
+        if 'evidence' not in body:
+            totals['segments_without_evidence'].append({'path': str(record), 'kind': kind})
+            continue
         try:
-            kind = read_record(descriptor).get('kind') or 'unknown'
+            calls, retries, longest = segment_numbers(body['evidence'])
         except ValueError as exc:
-            errors.append({'path': str(descriptor), 'reason': str(exc)})
-        segments = stage / 'segments'
-        if segments.is_symlink():
-            errors.append({'path': str(segments), 'reason': 'link refused'})
+            errors.append({'path': str(record), 'reason': str(exc)})
             continue
-        if not segments.is_dir():
-            continue
-        for record in sorted(segments.iterdir()):
+        for tool, outcome in calls.items():
+            merged = totals['tool_calls'].setdefault(tool, {'ok': 0, 'error': 0})
+            merged['ok'] += outcome['ok'];merged['error'] += outcome['error']
+        totals['provider_retries'] += retries
+        totals['longest_run'] = max(totals['longest_run'], longest)
+        totals['segments_analysed'] += 1
+
+
+def read_run(run, errors, totals):
+    """Add one run's records to totals and return the identities it declares; refused records are named in errors."""
+    identity = {'name': run.name, 'ids': set(), 'inodes': set(), 'path': str(run)}
+    for record in (run / 'result.json', run / 'identity.json'):
+        try:
             if record.is_symlink():
                 errors.append({'path': str(record), 'reason': 'link refused'})
                 continue
-            if record.suffix != '.json' or not record.is_file():
+            if not record.exists():
+                if record.name == 'result.json':
+                    totals['unsealed_runs'] += 1
                 continue
-            try:
-                body = read_record(record)
-            except ValueError as exc:
-                errors.append({'path': str(record), 'reason': str(exc)})
-                continue
-            totals['segments_by_kind'][kind] = totals['segments_by_kind'].get(kind, 0) + 1
-            if 'evidence' not in body:
-                totals['segments_without_evidence'].append({'path': str(record), 'kind': kind})
-                continue
-            try:
-                evidence = body['evidence']
-                if type(evidence) is not dict:raise ValueError('evidence is present but is not an object')
-                calls = {}
-                for tool, ok in evidence.get('successful_tools', {}).items():
-                    calls.setdefault(tool, {'ok': 0, 'error': 0})['ok'] += count(ok, 'successful_tools')
-                for tool in evidence.get('failed_tools', []):
-                    if type(tool) is not str:raise ValueError('failed_tools entry is not a tool name')
-                    calls.setdefault(tool, {'ok': 0, 'error': 0})['error'] += 1
-                retries = count((evidence.get('provider_retries') or {}).get('attempts'), 'provider_retries.attempts')
-                longest = count((evidence.get('tool_repetition') or {}).get('longest_identical_run'), 'tool_repetition.longest_identical_run')
-            except ValueError as exc:
-                errors.append({'path': str(record), 'reason': str(exc)})
-                continue
-            for tool, outcome in calls.items():
-                merged = totals['tool_calls'].setdefault(tool, {'ok': 0, 'error': 0})
-                merged['ok'] += outcome['ok'];merged['error'] += outcome['error']
-            totals['provider_retries'] += retries
-            totals['longest_run'] = max(totals['longest_run'], longest)
-            totals['segments_analysed'] += 1
+            body = read_record(record)
+            declare(identity, body.get('run_id'), record, errors)
+            if record.name == 'result.json':
+                stat = record.stat()
+                identity['inodes'].add((stat.st_dev, stat.st_ino))
+        except (OSError, ValueError) as exc:
+            errors.append({'path': str(record), 'reason': str(exc)})
+    stages = run / 'stages'
+    try:
+        if stages.is_symlink():
+            errors.append({'path': str(stages), 'reason': 'link refused'})
+        elif stages.is_dir():
+            for stage in list_dir(stages, errors) or []:
+                read_stage(stage, identity, errors, totals)
+    except OSError as exc:
+        errors.append({'path': str(stages), 'reason': 'directory cannot be listed: ' + type(exc).__name__})
+    if len(identity['ids']) > 1:
+        errors.append({'path': str(run), 'reason': 'run identities disagree inside this directory: ' + ', '.join(sorted(identity['ids']))})
     return identity
 
 
@@ -178,7 +265,12 @@ def gateway_receipts(root, errors):
     stack = [Path(root)]
     while stack:
         folder = stack.pop()
-        for entry in sorted(os.scandir(folder), key=lambda e: e.name):
+        try:
+            entries = sorted(os.scandir(folder), key=lambda e: e.name)
+        except OSError as exc:
+            errors.append({'path': str(folder), 'reason': 'directory cannot be listed: ' + type(exc).__name__})
+            continue
+        for entry in entries:
             path = Path(entry.path)
             if entry.is_symlink():
                 if entry.name == RECEIPT:errors.append({'path': str(path), 'reason': 'link refused'})
@@ -191,8 +283,7 @@ def gateway_receipts(root, errors):
             body = read_record(path)
             observed = body.get('observed')
             if type(observed) is not dict:raise ValueError('receipt has no observed object')
-            launch = observed.get('launch_id')
-            if type(launch) is not str or not launch:raise ValueError('receipt observed.launch_id is missing')
+            launch = text_field(observed.get('launch_id'), 'observed.launch_id')
             forwarded = count(observed.get('forwarded_requests'), 'observed.forwarded_requests')
             completed = count(observed.get('completed_requests'), 'observed.completed_requests')
             stat = path.stat()
@@ -220,23 +311,21 @@ def collect(root):
     root = Path(root)
     errors = []
     runs, aliases = run_directories(root, errors)
+    runs = sorted(runs)
     totals = new_totals()
-    seen_names, seen_ids, seen_inodes = {}, {}, {}
-    counted = []
+    seen, counted, duplicates, renamed = {}, [], [], []
     for run in runs:
-        # A run is read into its own counters first, so a run reached a second time adds nothing.
+        # A run is read into its own counters first, so a copy adds nothing.
         scratch = new_totals()
         identity = read_run(run, errors, scratch)
-        duplicate = None
-        if identity['name'] in seen_names:duplicate = seen_names[identity['name']]
-        elif identity.get('run_id') and identity['run_id'] in seen_ids:duplicate = seen_ids[identity['run_id']]
-        elif identity.get('inode') and identity['inode'] in seen_inodes:duplicate = seen_inodes[identity['inode']]
-        if duplicate:
-            errors.append({'path': str(run), 'reason': 'same run reached again, counted once at ' + str(duplicate)})
-            continue
-        seen_names[identity['name']] = str(run)
-        if identity.get('run_id'):seen_ids[identity['run_id']] = str(run)
-        if identity.get('inode'):seen_inodes[identity['inode']] = str(run)
+        # Declared identities that disagree inside one directory are named, and do not identify it as another run.
+        declared = identity['ids'] if len(identity['ids']) == 1 else set()
+        keys = {('name', identity['name'])} | {('run_id', value) for value in declared} | {('inode', value) for value in identity['inodes']}
+        hit = next((seen[key] for key in sorted(keys, key=repr) if key in seen), None)
+        if hit is not None:
+            duplicates.append({'path': str(run), 'of': hit});continue
+        for key in keys:seen[key] = str(run)
+        if identity['ids'] and identity['ids'] != {identity['name']}:renamed.append(str(run))
         counted.append(run)
         for tool, outcome in scratch['tool_calls'].items():
             merged = totals['tool_calls'].setdefault(tool, {'ok': 0, 'error': 0})
@@ -253,7 +342,7 @@ def collect(root):
     by_kind = {}
     for entry in missing:by_kind[entry['kind']] = by_kind.get(entry['kind'], 0) + 1
     return {'schema': 1, 'runs_counted': len(counted), 'unsealed_runs': totals['unsealed_runs'],
-            'latest_aliases_skipped': aliases,
+            'latest_aliases_skipped': aliases, 'run_duplicates': duplicates, 'runs_renamed': sorted(renamed),
             'tool_calls': dict(sorted(totals['tool_calls'].items())),
             'provider_retries': totals['provider_retries'],
             'repeated_calls': {'longest_run': totals['longest_run'], 'limit': LOOP_GUARD_LIMIT,
@@ -266,7 +355,7 @@ def collect(root):
 
 
 def text(report):
-    lines = [f"runs counted: {report['runs_counted']}  unsealed: {report['unsealed_runs']}  latest aliases skipped: {report['latest_aliases_skipped']}"]
+    lines = [f"runs counted: {report['runs_counted']}  unsealed: {report['unsealed_runs']}  latest aliases skipped: {report['latest_aliases_skipped']}  copies of runs: {len(report['run_duplicates'])}"]
     lines.append('tool calls (ok / error):')
     lines += [f"  {tool}: {c['ok']} / {c['error']}" for tool, c in report['tool_calls'].items()] or ['  none']
     lines.append(f"provider retries: {report['provider_retries']}")

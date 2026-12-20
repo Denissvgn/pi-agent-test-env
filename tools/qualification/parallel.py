@@ -414,6 +414,15 @@ def stage_descriptors(exp):
     return [path for run in canonical_runs(exp/'runs') for path in sorted((run/'stages').glob('*/descriptor.json'))]
 
 
+def live_agents_observed(exp,observed):
+    """Live agents for the process monitor. An inventory refused by the shared enumeration is recorded in the observation and
+    not raised here, so it cannot replace the outcome of the process being watched; the batch's own count of its runs
+    (count_segments) reads the same tree afterwards and raises there."""
+    try:return live_agents(exp)
+    except RuntimeError as exc:
+        observed['inventory_refused']=str(exc);return []
+
+
 def sealed_results(exp):
     return [run/'result.json' for run in canonical_runs(exp/'runs') if (run/'result.json').is_file()]
 
@@ -552,7 +561,7 @@ def run_batch(root,batch,manifest,authority,collection_deadline=None,definition_
     def control(process,observed):
         nonlocal crashed
         enforce_launch_ceiling(root,manifest)
-        active=live_agents(exp)
+        active=live_agents_observed(exp,observed)
         if len(active)>=2:
             identities=[d['stage_id'] for run,d,data in active]
             for run,desc,data in active:

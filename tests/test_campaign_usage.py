@@ -31,8 +31,8 @@ def build(root,latest=False):
                         (RUN2,{'s2':('agent',{SEG3:segment({'write':4},['write','write'],0,2)})})):
         run=runs/name;write(run/'result.json',{'run_id':name,'status':'PASS'})
         for stage,(kind,segments) in stages.items():
-            write(run/'stages'/stage/'descriptor.json',{'kind':kind,'container':'c-'+name[-4:]+stage})
-            for seg,body in segments.items():write(run/'stages'/stage/'segments'/(seg+'.json'),body)
+            write(run/'stages'/stage/'descriptor.json',{'kind':kind,'container':'c-'+name[-4:]+stage,'run_id':name,'attempt_id':name})
+            for seg,body in segments.items():write(run/'stages'/stage/'segments'/(seg+'.json'),{**body,'run_id':name,'attempt_id':name})
     if latest:os.symlink(runs/RUN2,runs/'latest')
     # Three gateway receipts, one inside a run, one in an experiment root, one in a gate directory.
     write(runs/RUN1/'gateway-receipt.json',receipt('L1',5,4))
@@ -157,8 +157,21 @@ class CounterTests(unittest.TestCase):
         shutil.copytree(root/'batches/b1/experiment/runs'/RUN1,root/'batches/b2/experiment/runs'/RUN1,symlinks=True)
         report=usage.collect(root)
         self.assertEqual(report['runs_counted'],2)
-        self.assertTrue(any('counted once' in e['reason'] for e in report['errors']))
+        self.assertEqual([d['path'] for d in report['run_duplicates']],[str(root/'batches/b2/experiment/runs'/RUN1)])
+        self.assertEqual(report['errors'],[])
         self.assertEqual(report['repeated_calls']['segments_analysed'],4)
+        self.assertEqual(usage.main(['--root',str(root)]),0)
+
+    def test_an_unsealed_copy_under_another_name_is_counted_once(self):
+        root=build(self.tmp/'unsealed-copy')
+        runs=root/'batches/b1/experiment/runs';other=str(uuid.UUID(int=255))
+        shutil.copytree(runs/RUN1,runs/other);(runs/other/'result.json').unlink()
+        report=usage.collect(root)
+        self.assertEqual(report['runs_counted'],2)
+        self.assertEqual(report['repeated_calls']['segments_analysed'],4)
+        self.assertEqual([d['path'] for d in report['run_duplicates']],[str(runs/other)])
+        self.assertEqual(report['errors'],[])
+        self.assertEqual(usage.main(['--root',str(root)]),0)
 
     def test_linked_stage_and_linked_record_are_refused_and_named(self):
         root=build(self.tmp/'links')
@@ -182,7 +195,7 @@ class CounterTests(unittest.TestCase):
         del body['evidence']['provider_retries']
         write(root/'batches/b1/experiment/runs'/RUN1/'stages/s1/segments'/(SEG1+'.json'),body)
         report=usage.collect(root)
-        self.assertTrue(any('provider_retries.attempts is missing' in e['reason'] for e in report['errors']))
+        self.assertTrue(any('provider_retries is missing' in e['reason'] for e in report['errors']))
 
     def test_invalid_latest_alias_is_named(self):
         root=build(self.tmp/'alias')
@@ -195,6 +208,120 @@ class CounterTests(unittest.TestCase):
         result=subprocess.run([sys.executable,str(ROOT/'tools/qualification/usage.py'),'--root',str(self.tmp/'absent')],
                               capture_output=True,text=True,env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},timeout=120)
         self.assertEqual(result.returncode,2)
+
+
+# Every field the counter reads: the record that holds it, its path in that record, a valid value, and
+# every value of a JSON type that the field must refuse. null is allowed where the record may omit the field.
+ANY=[None,True,-1,1.5,'text','',[],[1],{},{'a':1}]
+FIELDS=[
+    ('result.json','run_id',('run_id',),RUN1,[True,-1,1.5,'text','',[],[1],{},{'a':1}]),
+    ('identity.json','run_id',('run_id',),RUN1,[True,-1,1.5,'text','',[],[1],{},{'a':1}]),
+    ('descriptor.json','kind',('kind',),'agent',[True,-1,1.5,'',[],[1],{},{'a':1}]),
+    ('descriptor.json','run_id',('run_id',),RUN1,[True,-1,1.5,'text','',[],[1],{},{'a':1}]),
+    ('segment','run_id',('run_id',),RUN1,[True,-1,1.5,'text','',[],[1],{},{'a':1}]),
+    ('segment','evidence',('evidence',),None,ANY),
+    ('segment','successful_tools',('evidence','successful_tools'),{'read':2},[None,True,-1,1.5,'text','',[],[1],{'a':'x'},{'a':-1}]),
+    ('segment','failed_tools',('evidence','failed_tools'),['bash'],[None,True,-1,1.5,'text','',{},{'a':1},[1],[None]]),
+    ('segment','provider_retries',('evidence','provider_retries'),{'attempts':1,'retried_errors':[]},ANY),
+    ('segment','attempts',('evidence','provider_retries','attempts'),1,ANY),
+    ('segment','tool_repetition',('evidence','tool_repetition'),{'longest_identical_run':3,'limit':5},ANY),
+    ('segment','longest_identical_run',('evidence','tool_repetition','longest_identical_run'),3,ANY),
+    ('receipt','observed',('observed',),{'launch_id':'L2','forwarded_requests':2,'completed_requests':2},ANY),
+    ('receipt','launch_id',('observed','launch_id'),'L2',[None,True,-1,1.5,'',[],[1],{},{'a':1}]),
+    ('receipt','forwarded_requests',('observed','forwarded_requests'),2,ANY),
+    ('receipt','completed_requests',('observed','completed_requests'),2,ANY),
+]
+
+
+def target_path(root,which):
+    run=root/'batches/b1/experiment/runs'/RUN1
+    return {'result.json':run/'result.json','identity.json':run/'identity.json',
+            'descriptor.json':run/'stages/s1/descriptor.json','segment':run/'stages/s1/segments'/(SEG1+'.json'),
+            'receipt':root/'batches/b1/experiment/gateway-receipt.json'}[which]
+
+
+def set_nested(body,path,value):
+    cursor=body
+    for key in path[:-1]:cursor=cursor[key]
+    cursor[path[-1]]=value
+
+
+class TypedFieldTests(unittest.TestCase):
+    """Every field the counter reads, with every JSON type it must refuse: named under its path, never a crash."""
+    def setUp(self):
+        self.tmp=Path(tempfile.mkdtemp());self.addCleanup(shutil.rmtree,self.tmp,ignore_errors=True)
+
+    def test_every_field_accepts_its_valid_value(self):
+        for which,label,path,valid,_ in FIELDS:
+            with self.subTest(field=label,file=which):
+                root=build(self.tmp/f'ok-{which}-{label}')
+                target=target_path(root,which)
+                if which=='identity.json':write(target,{'run_id':RUN1})
+                if valid is not None:
+                    body=json.loads(target.read_text());set_nested(body,path,valid);target.write_text(json.dumps(body))
+                self.assertEqual(usage.collect(root)['errors'],[])
+
+    def test_every_field_with_every_json_type_is_named_and_never_crashes(self):
+        for which,label,path,valid,refused in FIELDS:
+            for bad in refused:
+                with self.subTest(field=label,file=which,value=repr(bad)):
+                    root=build(self.tmp/f'bad-{which}-{label}-{abs(hash(repr(bad)))}')
+                    target=target_path(root,which)
+                    if which=='identity.json':write(target,{'run_id':RUN1})
+                    body=json.loads(target.read_text())
+                    set_nested(body,path,bad);target.write_text(json.dumps(body))
+                    report=usage.collect(root)
+                    named=[e for e in report['errors'] if e['path']==str(target)]
+                    self.assertTrue(named,f'{label} = {bad!r} was not named under its path: {report["errors"]}')
+                    self.assertEqual(usage.main(['--root',str(root)]),1)
+
+    def test_a_truncated_record_is_named(self):
+        root=build(self.tmp/'truncated')
+        target=target_path(root,'segment');text=target.read_text();target.write_text(text[:len(text)//2])
+        report=usage.collect(root)
+        self.assertTrue(any(e['path']==str(target) and 'unreadable record' in e['reason'] for e in report['errors']))
+
+    def test_a_very_deep_record_is_named_not_a_crash(self):
+        root=build(self.tmp/'deep')
+        target=target_path(root,'segment');target.write_text('['*200000+']'*200000)
+        report=usage.collect(root)
+        self.assertTrue(any(e['path']==str(target) and 'nested too deeply' in e['reason'] for e in report['errors']))
+
+    def test_a_directory_that_cannot_be_listed_is_named_and_the_walk_goes_on(self):
+        root=build(self.tmp/'unlistable')
+        blocked=root/'batches/b1/experiment/runs'/RUN2/'stages/s2/segments'
+        os.chmod(blocked,0)
+        self.addCleanup(os.chmod,blocked,0o700)
+        report=usage.collect(root)
+        self.assertTrue(any(e['path']==str(blocked) and 'cannot be listed' in e['reason'] for e in report['errors']))
+        self.assertEqual(report['runs_counted'],2)
+        self.assertEqual(usage.main(['--root',str(root)]),1)
+
+    def test_a_gateway_directory_that_cannot_be_listed_is_named(self):
+        root=build(self.tmp/'unlistable-gateway')
+        blocked=root/'batches/b1/routing'
+        os.chmod(blocked,0)
+        self.addCleanup(os.chmod,blocked,0o700)
+        report=usage.collect(root)
+        self.assertTrue(any(e['path']==str(blocked) and 'cannot be listed' in e['reason'] for e in report['errors']))
+        self.assertEqual(report['gateway']['receipts'],2)
+
+    def test_a_file_that_disappears_during_the_walk_is_named(self):
+        root=build(self.tmp/'vanishing')
+        target=target_path(root,'segment');real=usage.read_record
+        def vanish(path):
+            if Path(path)==target:target.unlink()
+            return real(path)
+        with patch.object(usage,'read_record',side_effect=vanish):
+            report=usage.collect(root)
+        self.assertTrue(any(e['path']==str(target) for e in report['errors']))
+
+    def test_identities_that_disagree_inside_one_directory_are_named(self):
+        root=build(self.tmp/'disagree')
+        target=root/'batches/b1/experiment/runs'/RUN1/'identity.json';write(target,{'run_id':RUN2})
+        report=usage.collect(root)
+        self.assertTrue(any('disagree inside this directory' in e['reason'] for e in report['errors']))
+        self.assertEqual(report['runs_counted'],2)
 
 
 class GlobSiteTests(unittest.TestCase):
@@ -213,6 +340,14 @@ class GlobSiteTests(unittest.TestCase):
         # The former glob read the alias as a second run: the aliased agent stage was listed twice.
         former=[p for p in (self.linked/'runs').glob('*/stages/*/descriptor.json') if json.loads(p.read_text())['kind']=='agent']
         self.assertEqual(len(former),len(linked)+1)
+
+    def test_a_refused_run_inventory_is_observed_by_the_monitor_and_still_fails_the_batch(self):
+        (self.plain/'runs'/'not-a-run').mkdir()
+        observed={}
+        with patch.object(parallel,'command',side_effect=AssertionError('no docker in a fixture')):
+            self.assertEqual(parallel.live_agents_observed(self.plain,observed),[])
+        self.assertIn('Invalid canonical run directory',observed['inventory_refused'])
+        with self.assertRaises(RuntimeError):parallel.count_segments(self.plain)
 
     def test_sealed_primaries_resume_check_lists_each_run_once(self):
         self.assertEqual(len(parallel.sealed_results(self.plain)),2)
