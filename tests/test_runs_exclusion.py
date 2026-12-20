@@ -192,5 +192,150 @@ class ReportTests(Case):
             self.assertNotIn(document['status'], ('RUNNING', 'DRY_RUN'), situation)
 
 
+class ApplyExcludesPruneTests(changes.Base):
+    """One run is never applied and pruned at once."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.top / 'home'
+        self.home.mkdir()
+        patcher = mock.patch.dict(os.environ, {'HOME': str(self.home), 'XDG_STATE_HOME': str(self.home / 'state')})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.store = Store(self.top)
+
+    def prune(self, *options):
+        done = prune_process(self.store, '--keep', '0', '--yes', *options)
+        return done.returncode, json.loads(done.stdout) if done.stdout.strip() else None, done.stderr
+
+    def test_a_run_that_apply_holds_is_not_pruned_and_apply_succeeds(self):
+        run = self.make()
+        self.store.start(run, 30)
+        newer = Store(self.top)  # the same results directory and lease
+        newer.count = 100
+        latest = newer.make(age_days=1)
+        newer.latest(latest)
+        seen = {}
+        real = run_changes.write_changes
+
+        def while_applying(*args, **kw):
+            seen['prune'] = self.prune()
+            return real(*args, **kw)
+        with mock.patch.object(run_changes, 'write_changes', side_effect=while_applying):
+            code, out, err = self.cli('apply', '--yes')
+        self.assertEqual(code, 0, err)
+        code, document, perr = seen['prune']
+        self.assertEqual((code, document['removed']), (0, []))
+        self.assertEqual([row['id'] for row in document['skipped']], [run.name])
+        self.assertTrue(run.exists())
+        self.assertEqual(self.applied()['status'], 'APPLIED')
+
+    def test_apply_refuses_a_run_that_prune_is_removing(self):
+        run = self.make()
+        child = subprocess.Popen([sys.executable, '-c', textwrap.dedent(f"""
+            import fcntl, os, sys, time
+            fd = os.open({str(run)!r}, os.O_RDONLY | os.O_DIRECTORY)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            print('held', flush=True)
+            sys.stdin.readline()
+            """)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), 'held')
+            before = tree(self.top / 'project')
+            for flags in (('--yes',), ('--check',)):
+                code, out, err = self.cli('apply', *flags)
+                self.assertEqual((code, err.split(':')[0]), (2, 'BLOCKED [run-busy]'), err)
+            self.assertEqual(tree(self.top / 'project'), before)
+            self.assertFalse((run / 'apply.json').exists())
+        finally:
+            child.stdin.write('\n')
+            child.stdin.close()
+            child.wait(timeout=30)
+        code, out, err = self.cli('apply', '--yes')
+        self.assertEqual(code, 0, err)
+
+    def test_without_a_working_flock_prune_looks_at_apply_json_after_the_rename_and_gives_the_name_back(self):
+        run = self.make()
+        newer = Store(self.top)
+        newer.count = 100
+        latest = newer.make(age_days=1)
+        newer.latest(latest)
+        self.store.start(run, 30)
+        real = run_store.walk
+
+        def apply_begins(fd, strict=False):
+            result = real(fd, strict)
+            if strict:  # the strict walk is the last step before the rename
+                (run / 'apply.json').write_text(json.dumps({'status': 'APPLYING'}))
+            return result
+        inode = os.stat(run).st_ino
+        real_flock = fcntl.flock
+
+        def no_locks_on_runs(fd, operation):
+            if os.fstat(fd).st_ino == inode:
+                raise OSError(errno.ENOLCK, 'no locks available')  # the file system of the run has none
+            return real_flock(fd, operation)
+        with mock.patch.object(run_store, 'walk', side_effect=apply_begins), \
+                mock.patch.object(run_store.fcntl, 'flock', side_effect=no_locks_on_runs):
+            code, document, out, err = self.store.prune('--keep', '0', '--yes')
+        self.assertEqual((code, [row['id'] for row in document['skipped']]), (0, [run.name]))
+        self.assertTrue((run / 'result.json').exists() and (run / 'workspace').is_dir())
+        self.assertEqual([path.name for path in self.store.results.iterdir() if path.name.startswith('.pruning')], [])
+
+
+class TwoPrunesTests(Case):
+    def test_a_second_prune_in_the_same_results_directory_is_refused_whatever_its_lease(self):
+        runs = self.sealed(3, start=20)
+        self.store.latest(runs[-1])
+        other = Store(self.top)
+        other.lease = self.top / 'second-lease'
+        other.lease.write_text('')
+        os.chmod(other.lease, 0o600)
+        fd = os.open(self.store.results, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the first prune's lock on the results directory
+        before = tree(self.store.results)
+        code, document, out, err = other.prune('--keep', '0', '--yes')
+        self.assertEqual((code, document['status'], document['reason']), (2, 'BLOCKED', 'run-busy'))
+        self.assertEqual(tree(self.store.results), before)
+
+    def test_a_hidden_run_is_not_touched_by_a_prune_that_does_not_hold_the_directory(self):
+        runs = self.sealed(3, start=20)
+        self.store.latest(runs[-1])
+        husk = self.store.results / ('.pruning-' + 'b' * 32)
+        husk.mkdir()
+        (husk / 'x').write_text('x')
+        fd = os.open(self.store.results, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        code, document, out, err = self.store.prune('--keep', '0', '--yes')
+        self.assertEqual(code, 2)
+        self.assertTrue((husk / 'x').exists())
+
+    def test_the_rename_back_of_a_second_prune_cannot_leave_an_empty_directory_with_a_run_name(self):
+        # Two prunes under two leases, started in the window between the rename and the removal of the seal.
+        runs = self.sealed(3, start=20)
+        self.store.latest(runs[-1])
+        first = Store(self.top)
+        second = Store(self.top)
+        second.lease = self.top / 'second-lease'
+        second.lease.write_text('')
+        os.chmod(second.lease, 0o600)
+        real = os.unlink
+        results = {}
+
+        def window(name, **kw):
+            if name == 'result.json' and 'second' not in results:
+                results['second'] = second.prune('--keep', '0', '--yes')
+            return real(name, **kw)
+        with mock.patch.object(run_store.os, 'unlink', side_effect=window):
+            code, document, out, err = first.prune('--keep', '0', '--yes')
+        self.assertEqual(results['second'][1]['reason'], 'run-busy')
+        for run in runs[:2]:
+            self.assertFalse(run.exists())
+        self.assertEqual([path.name for path in self.store.results.iterdir() if path.name.startswith('.pruning')], [])
+        self.assertEqual(sorted(self.store.names()), sorted([runs[2].name, 'latest']))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -8,6 +8,8 @@ needs, whose supervisor may be working, or whose record or ownership is not as e
 whatever cannot be told counts as protected, and the report names the reason.
 """
 import argparse
+import contextlib
+import fcntl
 import math
 import os
 from pathlib import Path
@@ -214,6 +216,24 @@ def prune_runs(lab, args, report):
         raise
 
 
+@contextlib.contextmanager
+def _results_lock(fd):
+    """One prune at a time in a results directory, whatever lease each of them holds."""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise LabError('Another `runs prune` is working in this results directory', 'run-busy') from None
+    except OSError:
+        pass  # no locks on this file system: the host lease is all there is
+    try:
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+
+
 def _prune(lab, args, report):
     with Results(args.results_dir) as results:
         if results.path is None:
@@ -225,7 +245,8 @@ def _prune(lab, args, report):
         if not args.yes:
             runs, other, partial = run_store.listing(_context(results, args, False))
             return _report_selection(lab, args, report, runs, partial)
-        with maintenance.existing_lease(args.lock_file, args.lock_wait_seconds) as (_, _, lease):
+        with maintenance.existing_lease(args.lock_file, args.lock_wait_seconds) as (_, _, lease), \
+                _results_lock(results.fd):
             context = _context(results, args, True, lease)
             removed = []
             try:
@@ -247,7 +268,7 @@ def _prune(lab, args, report):
                                **({'left': exc.partial} if hasattr(exc, 'partial') else {})}
                         # A run that changed since it was read, or that another command works on, is left
                         # alone: that is the check working.
-                        report['skipped' if exc.reason == 'changed' else 'failed'].append(row)
+                        report['skipped' if exc.reason in ('changed', 'busy') else 'failed'].append(row)
                     except OSError as exc:  # run_store promises StoreError only; a run is never lost to a surprise
                         report['failed'].append({'id': run.name, 'error': run_store.error_name(exc),
                                                  'message': f'{run.name} was not removed ({run_store.error_name(exc)})'})

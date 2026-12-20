@@ -14,6 +14,7 @@ does not follow links and does not enter a directory on another device.
 import dataclasses
 import datetime as dt
 import errno
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -785,16 +786,25 @@ def remove_run(context, chosen, done):
 
 
 def _remove_run(context, chosen, done):
-    context.read_latest()  # what the link names now, not what it named when the run was selected
-    now = examine(chosen.name, context, measure=False)
-    if (now is None or not now.sealed or now.protected or now.ident != chosen.ident
-            or now.attempt_id != chosen.attempt_id or now.started != chosen.started):
-        why = ','.join(now.reasons) if now is not None and now.reasons else 'changed'
-        raise StoreError(f'{chosen.name} is no longer a run that may be removed ({why})', 'changed')
     # The directory that was selected, not whatever has the name now.
     selected = types.SimpleNamespace(st_dev=chosen.ident[0], st_ino=chosen.ident[1], st_uid=context.uid, st_mode=0)
     fd = _open_child(context.results_fd, chosen.name, selected)
     try:
+        # apply holds a shared lock on the run directory from before it reads the record until its record is
+        # written: while it works the run is not removed, and once this lock is held no apply can begin. A file
+        # system without locks gives no answer here; apply.json is then looked at again after the rename.
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise StoreError(f'{chosen.name} is in use by another command (apply?) and is left alone', 'busy') from None
+        except OSError:
+            pass  # no locks on this file system
+        context.read_latest()  # what the link names now, not what it named when the run was selected
+        now = examine(chosen.name, context, measure=False)
+        if (now is None or not now.sealed or now.protected or now.ident != chosen.ident
+                or now.attempt_id != chosen.attempt_id or now.started != chosen.started):
+            why = ','.join(now.reasons) if now is not None and now.reasons else 'changed'
+            raise StoreError(f'{chosen.name} is no longer a run that may be removed ({why})', 'changed')
         try:
             walk(fd, strict=True)
         except StoreError as exc:
@@ -819,6 +829,14 @@ def _remove_run(context, chosen, done):
                 if _restore(context, husk, chosen.name):
                     raise StoreError(f'{chosen.name} was replaced while it was removed', 'changed')
                 raise _hidden(f'{chosen.name} could not be put back and is left whole, hidden as {husk}', husk)
+            begun = Run(name=chosen.name, path='')
+            _examine_apply(begun, fd)
+            if begun.protected:
+                # An apply began after the look and could not be kept out by a lock: give the name back.
+                if _restore(context, husk, chosen.name):
+                    raise StoreError(f'an apply of {chosen.name} has begun: it is left whole', 'changed')
+                raise _hidden(f'an apply of {chosen.name} has begun and the run could not be put back: it is whole, '
+                              f'hidden as {husk}; the next prune gives it its name back', husk)
             try:
                 os.unlink('result.json', dir_fd=fd)
             except OSError as exc:
