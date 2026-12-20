@@ -177,8 +177,10 @@ def read_lines(path):
 
 def run_command_line(argv, *, home, environment, cwd=None, stdin=None, pass_fds=(), timeout=120, prelude='', input=None):
     """The real pi_lab.py with a fake docker first on PATH and a private home; returns the CompletedProcess."""
+    # XDG_CONFIG_HOME would put the saved environment and the secrets of a test into the caller's directory: a test
+    # that wants one passes it in `environment`.
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith(('PI_APP_', 'PI_LAB_')) and key not in ('PI_API_KEY', 'DOCKER_HOST', 'PATH')}
+           if not key.startswith(('PI_APP_', 'PI_LAB_', 'XDG_')) and key not in ('PI_API_KEY', 'DOCKER_HOST', 'PATH')}
     env.update(PYTHONPATH=str(SCRIPTS), PYTHONDONTWRITEBYTECODE='1', HOME=str(home), **environment)
     return subprocess.run([sys.executable, '-c', prelude + WRAPPER.format(scripts=str(SCRIPTS)), *[str(item) for item in argv]],
                           env=env, cwd=cwd, stdin=stdin, capture_output=True, text=True, timeout=timeout, pass_fds=pass_fds, input=input)

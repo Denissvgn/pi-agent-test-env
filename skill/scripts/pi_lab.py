@@ -3025,6 +3025,206 @@ def _platform_check(native: str) -> dict:
     return item
 
 
+def _tilde(path) -> str:
+    """The path with the home directory written as ~, when it lies under the home directory."""
+    text = str(path)
+    try:
+        home = str(Path.home())
+    except (RuntimeError, OSError):
+        return text
+    if text == home or text.startswith(home + os.sep):
+        return '~' + text[len(home):]
+    return text
+
+
+def _package_check() -> dict:
+    """The installed package against its release manifest. Reads only; a difference warns and never blocks."""
+    import package_integrity
+    root = Path(__file__).resolve().parents[1]
+    try:
+        result = package_integrity.check(root)
+    except OSError as exc:
+        result = {'state': 'damaged-manifest', 'files': 0, 'problems': [], 'reason': f'it cannot be read: {exc}'}
+    shown, state = _tilde(root), result['state']
+    item = {'check': 'package-integrity', 'status': 'ok'}
+    if state == 'development-checkout':
+        item['detail'] = (f'{shown} is a development checkout: files that are being edited differ from '
+                          'MANIFEST.sha256 until it is regenerated, so they are not compared')
+    elif state == 'package' and not result['problems']:
+        item['detail'] = f'{shown} matches MANIFEST.sha256 ({result["files"]} files)'
+    else:
+        if state == 'no-manifest':
+            detail = f'MANIFEST.sha256 is missing from {shown}; the package cannot be verified'
+        elif state == 'damaged-manifest':
+            detail = f'MANIFEST.sha256 in {shown} is damaged: {result.get("reason", "")}'
+        else:
+            detail = f'{shown} differs from MANIFEST.sha256: {package_integrity.describe(result)}'
+        item.update(status='warn', detail=detail, reason='package-integrity', remedy=remedy('package-integrity'))
+    return item
+
+
+class _Unreadable(Exception):
+    """A directory could not be looked at (not merely absent): which name is in use is then not known."""
+
+
+def _present(path) -> bool:
+    """Does the path exist? A permission or other system error is not "no": it raises _Unreadable."""
+    try:
+        os.stat(path)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise _Unreadable(f'{_tilde(path)}: {exc.strerror or type(exc).__name__}') from None
+
+
+def _name_row(label: str, locate) -> tuple[str, str, dict]:
+    """(situation, text, where) for the state or the configuration directory.
+
+    situation: 'set' (a variable names it), 'current', 'earlier' (the earlier name is in use because the current one
+    does not exist), 'both' (the current one is in use, the earlier one also exists) or 'unreadable'."""
+    try:
+        where = locate()
+        if where['source'].startswith('PI_LAB_'):
+            return 'set', f'{label}: {_tilde(where["path"])} (set by {where["source"]})', where
+        _present(where['current'])
+        both = _present(where['earlier'])
+    except (_Unreadable, OSError) as exc:
+        problem = exc if isinstance(exc, _Unreadable) else f'{_tilde(exc.filename) if exc.filename else label}: {exc.strerror}'
+        return 'unreadable', f'{label}: cannot be read ({problem})', {}
+    current, earlier = _tilde(where['current']), _tilde(where['earlier'])
+    if where['source'] == 'earlier-name':
+        return 'earlier', f'{label}: {earlier} (earlier name)', where
+    if both:
+        return 'both', f'{label}: {current} (current name; {earlier} also exists)', where
+    return 'current', f'{label}: {current} (current name)', where
+
+
+def _runs_row(home: Path) -> tuple[str, str]:
+    """(situation, text) for the results directory, from the directories alone: no variable moves it.
+
+    default_runs_dir picks the earlier runs directory only while the current one does not exist. The situation is
+    'none' (no earlier state directory), 'earlier-with-runs', 'earlier-no-runs', 'both' or 'unreadable'."""
+    state = home / '.local/state'
+    current, earlier = state / lab_env.CURRENT_NAME, state / lab_env.EARLIER_NAME
+    try:
+        if not _present(earlier):
+            return 'none', f'results: {_tilde(current / "runs")} (current name)'
+        earlier_runs, current_runs = _present(earlier / 'runs'), _present(current / 'runs')
+        if _present(current):
+            if earlier_runs and not current_runs:
+                return 'both', f'results: {_tilde(earlier / "runs")} (earlier name)'
+            also = f'; {_tilde(earlier / "runs")} also exists' if earlier_runs else ''
+            return 'both', f'results: {_tilde(current / "runs")} (current name{also})'
+        if earlier_runs:
+            return 'earlier-with-runs', f'results: {_tilde(earlier / "runs")} (earlier name)'
+        return 'earlier-no-runs', f'results: {_tilde(current / "runs")} (current name, not created yet)'
+    except _Unreadable as exc:
+        return 'unreadable', f'results: cannot be read ({exc})'
+
+
+def _state_remedy(situation: str, home: Path) -> str:
+    """One plain remedy per situation of the state directory names; it does not depend on any variable."""
+    earlier, current = _tilde(home / '.local/state' / lab_env.EARLIER_NAME), _tilde(home / '.local/state' / lab_env.CURRENT_NAME)
+    if situation == 'earlier-with-runs':
+        return f'Nothing needs doing. Never rename, move or delete {earlier}.'
+    if situation == 'earlier-switch':
+        return (f'The results directory is inside {current}, which does not exist yet: the first run creates it, and the current '
+                f'name is in use from then on. Choose a results directory outside it. Never rename, move or delete {earlier}. See HARNESSES.md.')
+    if situation == 'earlier-no-runs':
+        return (f'Once, run: mkdir -m 700 {earlier}/runs. Otherwise the next command that creates a run directory creates '
+                f'{current}/runs, and the current name is in use from then on. Never rename, move or delete either directory. '
+                'See HARNESSES.md.')
+    return (f'The directories shown are in use; {earlier} also exists and may hold older runs and sessions. '
+            'Never rename, move or delete either directory. See HARNESSES.md.')
+
+
+def _config_remedy(situation: str, where: dict) -> str:
+    earlier = _tilde(where['earlier'])
+    if situation == 'earlier':
+        return f'Nothing needs doing: {earlier} is in use. Never rename, move or delete it.'
+    return (f'{earlier} also exists and may hold an environment saved earlier. Never rename, move or delete either '
+            'configuration directory. See HARNESSES.md.')
+
+
+def _results_set_by(args):
+    """(directory, where) when a defaults file or PI_LAB_RESULTS_DIR sets the results directory of the commands that write
+    runs, else None. doctor has no --results-dir of its own; this is the directory a `run` would use."""
+    if getattr(args, '_defaults_refusal', None) is not None:
+        return None  # the defaults were refused: every check, this one too, uses the built-in and typed values
+    try:
+        outcome = cli_defaults.resolve(sys.modules[__name__], ['results_dir'], {'results_dir': default_runs_dir()}, {}, args=args)
+    except (LabError, OSError):
+        return None  # a refused defaults file is reported by its own check
+    source = outcome.sources.get('results_dir')
+    if source in (None, cli_defaults.BUILT_IN):
+        return None
+    origin = outcome.origins.get(source, {}).get('results_dir') or ''
+    where = origin if source == cli_defaults.ENVIRONMENT else f'{cli_defaults.LAYER_TEXT[source]}: {_tilde(origin)}' if origin else cli_defaults.LAYER_TEXT[source]
+    return outcome.values['results_dir'], where
+
+
+def _inside_current_state(directory, home: Path) -> bool:
+    """Is `directory` the current-name state directory or below it? By resolved path (letter case ignored where the file
+    system ignores it) and by identity of every folder that exists, not by the spelling that was typed."""
+    state = home / '.local/state' / lab_env.CURRENT_NAME
+    try:  # does the file system ignore letter case? asked of it: the same folder under a swapped spelling
+        parent, swapped = os.stat(state.parent), os.stat(str(state.parent).swapcase())
+        ignores_case = (parent.st_dev, parent.st_ino) == (swapped.st_dev, swapped.st_ino)
+    except OSError:
+        ignores_case = False
+    parts = lambda path: [part.casefold() if ignores_case else part for part in Path(os.path.realpath(path)).parts]
+    wanted, got = parts(state), parts(directory)
+    if got[:len(wanted)] == wanted:
+        return True
+    try:
+        info = os.stat(state)
+    except OSError:
+        return False
+    for ancestor in (Path(os.path.realpath(directory)), *Path(os.path.realpath(directory)).parents):
+        try:
+            here = os.stat(ancestor)
+        except OSError:
+            continue
+        if (here.st_dev, here.st_ino) == (info.st_dev, info.st_ino):
+            return True
+    return False
+
+
+def _state_directory_check(args=None) -> dict:
+    """Name the per-user state, configuration and results directories in effect; warn about the earlier names."""
+    item = {'check': 'state-directory', 'status': 'ok'}
+    try:
+        home = Path.home()
+    except (RuntimeError, OSError):
+        return {**item, 'status': 'warn',
+                'detail': 'No home directory is available to locate the state and configuration directories; set PI_LAB_STATE_DIR and PI_LAB_CONFIG_DIR'}
+    state, state_text, _ = _name_row('state', lab_env.state_location)
+    config, config_text, config_where = _name_row('configuration', lab_env.config_location)
+    runs, runs_text = _runs_row(home)
+    set_by = _results_set_by(args) if args is not None else None
+    if set_by:  # a variable or a file moves the results directory: the row says so, and the advice for it falls away
+        runs_text = f'results: {_tilde(set_by[0])} (set by {set_by[1]})'
+        if runs in ('earlier-with-runs', 'earlier-no-runs'):  # only the earlier name exists: is the set directory inside the current one?
+            runs = 'earlier-switch' if _inside_current_state(set_by[0], home) else 'earlier-with-runs'
+        else:
+            runs = 'both' if runs == 'both' else 'none'
+    item['detail'] = '; '.join((state_text, config_text, runs_text))
+    remedies = []
+    if runs in ('earlier-with-runs', 'earlier-no-runs', 'earlier-switch', 'both'):
+        remedies.append(_state_remedy(runs, home))
+    if config in ('earlier', 'both'):
+        remedies.append(_config_remedy(config, config_where))
+    if remedies:
+        item.update(status='warn', reason='state-directory-earlier-name')
+    if 'unreadable' in (state, config, runs):
+        remedies.append('Give this user read access to the directory named and the folders above it.')
+        item['status'] = 'warn'
+    if remedies:
+        item['remedy'] = ' '.join(remedies)
+    return item
+
+
 def cmd_doctor(args) -> int:
     """Check every prerequisite and report all blockers at once, each with a remedy."""
     checks = []
@@ -3042,6 +3242,11 @@ def cmd_doctor(args) -> int:
 
     python_status, python_detail = python_floor_check()
     add('python', python_status, python_detail, 'python-version' if python_status == 'fail' else '')
+    refused = getattr(args, '_defaults_refusal', None)
+    if refused is not None:  # refused before doctor started: the message and the remedy that every other command prints
+        message = str(refused).rstrip()
+        add('defaults', 'fail', f'{message}{"" if message.endswith(".") else "."} The other checks use the built-in and typed values.', refused.reason)
+        checks[-1]['remedy'] = refused.remedy or remedy(refused.reason)
     docker_ok = False
     old_engine = unknown_engine = ''
     try:
@@ -3155,6 +3360,8 @@ def cmd_doctor(args) -> int:
             add('project-secrets', 'ok', 'No key-like files in the project')
 
     checks.append(_host_lock_check(args))
+    checks.append(_package_check())
+    checks.append(_state_directory_check(args))
     import registry_maintenance
     try:
         checks.append(registry_maintenance.doctor_check(args.lock_file))
@@ -3247,7 +3454,7 @@ def default_runs_dir() -> str:
         return '~/.local/state/pi-agent-test-env/runs'
     new_dir = home / '.local/state/pi-agent-test-env/runs'
     old_dir = home / '.local/state/pi-agentic-development/runs'
-    if not new_dir.exists() and old_dir.exists():
+    if lab_env.certainly_missing(new_dir) and not lab_env.certainly_missing(old_dir):
         return str(old_dir)
     return str(new_dir)
 
@@ -3256,7 +3463,7 @@ def host_lock_file() -> str:
     """The shared per-user host lease used when no explicit lease is selected."""
     new_lock = Path.home() / '.local/state/pi-agent-test-env/operation.lock'
     old_lock = Path.home() / '.local/state/pi-agentic-development/operation.lock'
-    if not new_lock.parent.exists() and old_lock.parent.exists():
+    if lab_env.certainly_missing(new_lock.parent) and not lab_env.certainly_missing(old_lock.parent):
         return str(old_lock)
     return str(new_lock)
 
@@ -3674,8 +3881,11 @@ def main(argv=None):
     args._explicit_options={value.split('=',1)[0] for value in (sys.argv[1:] if argv is None else argv) if value.startswith('--')}
     try:cli_defaults.apply(sys.modules[__name__],args,parser,sys.argv[1:] if argv is None else argv)
     except LabError as exc:
-        if json_output() and (document:=cli_defaults.failure_document(args,classify_failure(exc))) is not None:emit_document(document)
-        raise
+        if args.op == 'doctor':  # doctor has to say what is wrong: it goes on with the built-in and typed values and reports the refusal
+            args._defaults_refusal = exc
+        else:
+            if json_output() and (document:=cli_defaults.failure_document(args,classify_failure(exc))) is not None:emit_document(document)
+            raise
     import resources;resources.describe_holder(op=args.op)
     handler = getattr(args, 'handler', None)
     if handler is not None:

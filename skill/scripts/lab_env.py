@@ -58,25 +58,61 @@ class EnvError(RuntimeError):
 
 # --------------------------------------------------------------------------- paths
 
-def config_dir() -> Path:
+EARLIER_NAME = 'pi-agentic-development'
+CURRENT_NAME = 'pi-agent-test-env'
+
+
+def certainly_missing(path) -> bool:
+    """True only when the path is certainly not there (FileNotFoundError, NotADirectoryError).
+
+    Anything else that keeps it from being looked at (no permission, a link loop, an I/O error) means it is there but
+    cannot be examined, and a name that is there must not be passed over for the other name: Path.exists() answers
+    False for that from Python 3.14 on and raises before. This is the one test that chooses between the earlier and
+    the current name, for the state, the configuration, the runs directory, the lease and the secrets."""
+    try:
+        os.stat(path)
+        return False
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+
+
+def _pick(current: Path, earlier: Path) -> tuple[Path, str]:
+    """The earlier-named directory only while the current name does not exist and the earlier one does."""
+    if certainly_missing(current) and not certainly_missing(earlier):
+        return earlier, 'earlier-name'
+    return current, 'current-name'
+
+
+def config_location() -> dict:
+    """Where the saved environment lives, and why: path, source, and both candidate names."""
     if os.environ.get('PI_LAB_CONFIG_DIR'):
-        return Path(os.environ['PI_LAB_CONFIG_DIR']).expanduser()
-    base = os.environ.get('XDG_CONFIG_HOME') or str(Path.home() / '.config')
-    new_dir = Path(base).expanduser() / 'pi-agent-test-env' / 'environment'
-    old_dir = Path(base).expanduser() / 'pi-agentic-development' / 'environment'
-    if not new_dir.exists() and old_dir.exists():
-        return old_dir
-    return new_dir
+        path = Path(os.environ['PI_LAB_CONFIG_DIR']).expanduser()
+        return {'path': path, 'source': 'PI_LAB_CONFIG_DIR', 'current': path, 'earlier': None}
+    base = Path(os.environ.get('XDG_CONFIG_HOME') or str(Path.home() / '.config')).expanduser()
+    current, earlier = base / CURRENT_NAME / 'environment', base / EARLIER_NAME / 'environment'
+    path, source = _pick(current, earlier)
+    return {'path': path, 'source': source, 'current': current, 'earlier': earlier}
+
+
+def state_location() -> dict:
+    """Where the session records and the host state live, and why: path, source, and both candidate names."""
+    if os.environ.get('PI_LAB_STATE_DIR'):
+        path = Path(os.environ['PI_LAB_STATE_DIR']).expanduser()
+        return {'path': path, 'source': 'PI_LAB_STATE_DIR', 'current': path, 'earlier': None}
+    current = Path.home() / '.local/state' / CURRENT_NAME
+    earlier = Path.home() / '.local/state' / EARLIER_NAME
+    path, source = _pick(current, earlier)
+    return {'path': path, 'source': source, 'current': current, 'earlier': earlier}
+
+
+def config_dir() -> Path:
+    return config_location()['path']
 
 
 def state_dir() -> Path:
-    if os.environ.get('PI_LAB_STATE_DIR'):
-        return Path(os.environ['PI_LAB_STATE_DIR']).expanduser()
-    new_dir = Path.home() / '.local/state/pi-agent-test-env'
-    old_dir = Path.home() / '.local/state/pi-agentic-development'
-    if not new_dir.exists() and old_dir.exists():
-        return old_dir
-    return new_dir
+    return state_location()['path']
 
 
 def endpoint_path() -> Path:

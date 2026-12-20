@@ -47,10 +47,59 @@ exits nonzero for any conflict/failure. Existing real directories, files, unrela
 links, broken links and commands survive. Linked parent directories are refused.
 Claude's optional legacy command is created only after its skill succeeds.
 
+`--install-only` (with `--install`) links the skill and writes no `MANIFEST.sha256` and
+no archive, so the checkout and the output directory stay byte-identical. It needs
+`--target-dir` naming the project explicitly; a target that is the checkout root, the
+skill source, or a folder inside either (also through a link, `..` or another letter
+case: the folders are compared, not their spelling) is refused with exit 2 before anything
+is written. An empty `--target-dir` is refused too. Besides the link, `claude` also writes its command file
+(`.claude/commands/pi-agent-test-env.md`) into the target project, as `--install` does.
+A missing target project is reported in one line and nothing is created.
+
+`doctor` checks the installed package against its `MANIFEST.sha256` (`package-integrity`):
+a release archive or an unchanged copy passes, a changed, missing or extra file is
+named, and this project's own Git checkout is reported as a development checkout and not
+compared (files being edited differ from the manifest until it is regenerated). Files a
+run creates, such as `__pycache__`, are ignored. `doctor` also names the state,
+configuration and results directories in effect (`state-directory`) and warns when the
+earlier name is in use or both names exist; see the next section. Neither check changes
+doctor's exit code, and doctor never writes into the package or creates the directories
+it names. If a defaults file or a `PI_LAB_` variable is refused, `doctor` still reports,
+with the refusal as a failed check `defaults`; every other command stops.
+
 There is no automatic replacement/update option. Review the old destination,
 move it to a backup yourself only with authorization, then repeat installation.
 A correct link points to live checkout content; it does not freeze a version.
 No command here changes global configuration automatically.
+
+### Earlier and current names
+
+The per-user directories were renamed from `pi-agentic-development` to `pi-agent-test-env`
+(`~/.local/state/<name>` and `~/.config/<name>/environment`). Never rename, move or delete
+either directory, and never create the current-name directory by hand: the host registry and
+the run records hold absolute paths, so a renamed directory blocks every run with
+`host-registry-unsafe`, and an empty current-name directory takes over.
+
+- Only the earlier state directory, with a `runs` directory in it: nothing needs doing.
+- Only the earlier state directory, without a `runs` directory: the next command that
+  creates a run directory (`run`, `smoke`, `preflight` and `browser-check` do) creates
+  `~/.local/state/pi-agent-test-env/runs`, and the current name is in use from then on.
+  Once, before that: `mkdir -m 700 ~/.local/state/pi-agentic-development/runs` (the mode
+  the tool gives its own directories).
+- Both state directories: the current name is in use, and the earlier one may hold older
+  runs and sessions. A run is read by the path of its directory, which is in the earlier
+  `runs` directory, or in the current one for the run that created it. A session is read
+  with `PI_LAB_STATE_DIR` naming the earlier directory, which moves only the sessions.
+
+```bash
+R="$HOME/.local/state/pi-agentic-development/runs"
+python3 "$SKILL_DIR/scripts/pi_lab.py" status --run "$R/RUN_ID"
+PI_LAB_STATE_DIR="$HOME/.local/state/pi-agentic-development" python3 "$SKILL_DIR/scripts/pi_lab.py" env status --session SESSION
+```
+
+- Configuration directory: with only the earlier `environment` directory it stays in use.
+  With both, the current one is used; `PI_LAB_CONFIG_DIR` naming the earlier `environment`
+  directory reaches the environment saved there.
 
 ## Archive installation
 

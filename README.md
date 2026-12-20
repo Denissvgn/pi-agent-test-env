@@ -277,7 +277,8 @@ actual duration depends on your model and environment.
 ### 5. Inspect the result
 
 The command prints the run directory, normally under
-`~/.local/state/pi-agent-test-env/runs/`. Open `result.json`, the reviewer output,
+`~/.local/state/pi-agent-test-env/runs/` (a state directory that still has the earlier name
+`pi-agentic-development` keeps its runs in its own `runs/`; `doctor` shows which one is in use). Open `result.json`, the reviewer output,
 `check-*/` logs, `changes.json` and the resulting `workspace/` copy. Inspect a
 specific run from the terminal with:
 
@@ -364,7 +365,9 @@ python3 skill/scripts/export_skill.py --output-dir /tmp/pi-agent-packages \
 ```
 
 Replace `codex` with `claude` or `antigravity` as appropriate. Existing installations
-are preserved; the link follows this checkout, so keep it available. For portable
+are preserved; the link follows this checkout, so keep it available. Add `--install-only`
+and `--target-dir` to link without writing a manifest or archives; the checkout stays byte-identical, and
+the `claude` harness also writes its command file into the target project. The target must be outside the checkout. For portable
 archives, use the [release downloads](https://github.com/Denissvgn/pi-agent-test-env/releases)
 and [installation guide](skill/references/HARNESSES.md) for staging, checksums and
 discovery scope.
