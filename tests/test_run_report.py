@@ -174,6 +174,8 @@ class ReportTests(Base):
         self.assertEqual([bare(row[0]) for row in stage_rows], [agent['name'] for agent in result['agents']])
         self.assertEqual([bare(row[0]) for row in check_rows], [check['name'] for check in result['checks']])
         self.assertEqual(sorted(bare(row[0]) for row in path_rows), sorted(changes))
+        self.assertEqual({bare(row[0]): bare(row[1]) for row in path_rows},
+                         {'edit.txt': 'modified', 'gone.txt': 'deleted', 'new/added.txt': 'added', 'tool.sh': 'mode only'})
         self.assertEqual(len(path_rows), result['changes']['added'] + result['changes']['modified']
                          + result['changes']['deleted'] + result['changes']['mode_only'])
         self.assertIn(result['endpoint']['model'], markdown)
@@ -470,6 +472,44 @@ class ReportTests(Base):
                 code, out = self.render()
                 self.assertEqual((code, out), (2, ''))
                 self.assertTrue(self.err.startswith('BLOCKED [change-record-invalid]'), self.err)
+
+    def test_a_name_or_a_log_that_is_no_text_is_refused_and_damaged_routes_do_not_end_in_an_internal_error(self):
+        self.make()
+        result_path = self.run_dir / 'result.json'
+        original = result_path.read_text()
+        for key, field, value in (('agents', 'name', ['x']), ('agents', 'logs', {'a': 1}), ('checks', 'name', 5),
+                                  ('checks', 'logs', ['x']), ('agents', 'name', None)):
+            with self.subTest(key=key, field=field, value=value):
+                result = json.loads(original)
+                result[key][0][field] = value
+                result_path.write_text(json.dumps(result))
+                code, out = self.render()
+                self.assertEqual((code, out), (2, ''))
+                self.assertTrue(self.err.startswith('BLOCKED [change-record-invalid]'), self.err)
+        for path, value in ((('endpoint', 'routes'), 5), (('usage_summary', 'stages', 0, 'stage'), ['x']),
+                            (('usage_summary', 'stages', 0, 'limits', 'effective'), None)):
+            with self.subTest(path=path):
+                result = json.loads(original)
+                target = result
+                for key in path[:-1]:
+                    target = target[key]
+                target[path[-1]] = value
+                result_path.write_text(json.dumps(result))
+                code, out = self.render()
+                self.assertIn(code, (0, 2), self.err)
+                self.assertNotIn('INTERNAL', self.err)
+
+    def test_a_stage_that_only_the_usage_summary_names_is_a_row_too(self):
+        self.make()
+        result_path = self.run_dir / 'result.json'
+        result = json.loads(result_path.read_text())
+        result['usage_summary']['stages'].append({'stage': 'setup-1-deps', 'kind': 'setup', 'turns': 0})
+        result_path.write_text(json.dumps(result))
+        code, markdown = self.render()
+        self.assertEqual(code, 0, self.err)
+        rows = next(rows for rows in tables(markdown) if rows[0][0] == 'Stage')[1:]
+        self.assertEqual([bare(row[0]) for row in rows], ['dev', 'setup-1-deps'])
+        self.assertEqual([row[2] for row in rows][1], 'not applicable')
 
     def test_escaping_keeps_markup_and_pipes_inside_the_cell(self):
         for text in ('plain', 'a|b', 'tick`s', '`', '<img src=x>', '[link](x)', '@someone', 'trail\\', ''):

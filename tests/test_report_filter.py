@@ -44,6 +44,7 @@ ROWS = (
     ('Error: password=hunter2', f'Error: password={R}', ['hunter2']), ('note: token=hunter2', f'note: token={R}', ['hunter2']),
     ('env: API_KEY=hunter2 npm test', f'env: API_KEY={R} npm test', ['hunter2']),
     ('config: {password: hunter2}', f'config: {{password: {R}}}', ['hunter2']),
+    ('monkey=password=hunter2', f'monkey=password={R}', ['hunter2']), ('tokenizer: password=hunter2', f'tokenizer: password={R}', ['hunter2']),
     ('user=bob&password=hunter2', f'user=bob&password={R}', ['hunter2']), ('foo=password=hunter2', f'foo=password={R}', ['hunter2']),
     ('password=xq9;user=bob', f'password={R};user=bob', ['xq9']), ('password=ab;cd1', f'password={R}', ['cd1']),
     ('echo "password=hunter2"', f'echo "password={R}"', ['hunter2']),
