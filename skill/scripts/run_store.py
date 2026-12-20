@@ -608,10 +608,7 @@ def examine(name, context, measure=True):
 
 
 def uuid_name(name):
-    try:
-        return str(uuid.UUID(name)) == name
-    except ValueError:
-        return False
+    return controls.valid_id(name)
 
 
 def _has(fd, name):
@@ -738,13 +735,16 @@ def finish_partial(context, names, removed, restored):
 
     A hidden directory that still has its result.json lost nothing: it gets its run name back (its
     identity.json names it), and the rules decide again whether it goes. Every other one is emptied and
-    removed. Returns the failures."""
+    removed. Returns the failures, one row each: whatever is wrong with one of them never stops the others."""
     failed = []
+
+    def refuse(name, error, message):
+        failed.append({'id': name, 'error': error, 'message': message, 'left': name})
     for name in names:
         try:
             info = os.stat(name, dir_fd=context.results_fd, follow_symlinks=False)
             if not stat.S_ISDIR(info.st_mode) or info.st_uid != context.uid or info.st_dev != context.device:
-                failed.append({'id': name, 'error': 'not-ours'})
+                refuse(name, 'not-ours', f'{name} is no directory of this user on this file system')
                 continue
             child = _open_child(context.results_fd, name, info)
             try:
@@ -758,17 +758,22 @@ def finish_partial(context, names, removed, restored):
                 os.close(child)
             if whole:
                 run_id = identity.get('run_id') if isinstance(identity, dict) else None
+                if not uuid_name(run_id):
+                    refuse(name, 'record-damaged', f'{name} is a whole run whose identity.json names no run id')
+                    continue
                 with resources.deferred_interrupts():
-                    if not uuid_name(run_id or '') or not _restore(context, name, run_id):
-                        failed.append({'id': name, 'error': 'whole-run-hidden'})
-                    else:
+                    if _restore(context, name, run_id):
                         restored.append(run_id)
+                    else:
+                        refuse(name, 'whole-run-hidden', f'{name} is the whole run {run_id}, which cannot be given its '
+                                                         'name back: something else has the name, or the rename failed')
                 continue
             with resources.deferred_interrupts():
                 remove_entry(context.results_fd, name)
                 removed.append(name)  # inside: a signal that was held is raised only after this line
-        except (OSError, StoreError) as exc:
-            failed.append({'id': name, 'error': error_name(exc) if isinstance(exc, OSError) else exc.reason})
+        except Exception as exc:
+            cause = exc.reason if isinstance(exc, StoreError) else error_name(exc)
+            refuse(name, cause, f'{name} could not be finished or given back ({cause})')
     return failed
 
 

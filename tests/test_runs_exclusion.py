@@ -250,6 +250,33 @@ class ReportTests(Case):
         self.assertIn('Finished a removal that was cut short: ' + husk.name, out)
 
 
+class HiddenDirectoryTests(Case):
+    def test_a_hidden_run_with_a_damaged_identity_is_one_failed_row_and_the_others_go_on(self):
+        for damage in ('{"run_id": 5}', '{"run_id": null}', '{"run_id": ["x"]}', '{"run_id": "notes"}',
+                       '{"run_id": "../elsewhere"}', '[]', '{', None):
+            with self.subTest(damage):
+                self.setUp()
+                first, second, third, latest = self.sealed(4, start=20)
+                self.store.latest(latest)
+                husk, cut_short = (self.store.results / ('.pruning-' + letter * 32) for letter in 'ab')
+                first.rename(husk)
+                if damage is None:
+                    (husk / 'identity.json').unlink()
+                else:
+                    (husk / 'identity.json').write_text(damage)
+                second.rename(cut_short)
+                (cut_short / 'result.json').unlink()
+                before = tree(husk)
+                code, document, out, err = self.store.prune('--keep', '0', '--yes')
+                self.assertEqual((code, document['status'], document['reason']), (2, 'INCOMPLETE', 'prune-incomplete'))
+                (row,) = document['failed']
+                self.assertEqual((row['id'], row['left']), (husk.name, husk.name))
+                self.assertIn(husk.name, row['message'])
+                self.assertEqual(document['partial_finished'], [cut_short.name])
+                self.assertEqual([item['id'] for item in document['removed']], [third.name])
+                self.assertEqual(tree(husk), before, 'it still has its seal, so nothing of it is removed')
+
+
 class ApplyExcludesPruneTests(changes.Base):
     """One run is never applied and pruned at once."""
 
