@@ -123,8 +123,9 @@ record the result in a `PI-<release>.md` reference. Then:
 
 The maintainer suite fails until steps 1–4 are complete. A stable claim still
 needs a native campaign on exact images (**needs Docker** and a person; see
-below). With three reviewed releases, select releases for the indexed campaign
-with `--release`: qualifying all of them at once exceeds its launch ceiling.
+below). The native campaigns qualify only the newest reviewed release unless
+`--release` names others (see the campaign table); qualifying every reviewed
+release at once exceeds the indexed campaign's launch ceiling.
 
 ## Native qualification campaigns
 
@@ -153,14 +154,16 @@ frozen campaign manifest (the approval file described below) before `run`.
 
 | Tool | Gates | Covers |
 |---|---|---|
-| `tools/qualification/pi_release.py` | `freeze --evidence NEW --session S`, then `images`, `collect`, `status` | Serial matrix for each reviewed Pi release: smoke, coding/review, fixture lookup, scoped credentials, sandboxed browser and fault lanes |
-| `tools/qualification/parallel.py` | `freeze --root NEW --images I --endpoint E --session S`, then `infrastructure`, `collect` | Opt-in two-trial parallel execution |
+| `tools/qualification/pi_release.py` | `freeze --evidence NEW --session S [--release R]...`, then `images`, `collect`, `status` | Serial matrix for the selected Pi release, by default the newest reviewed one: smoke, coding/review, fixture lookup, scoped credentials, sandboxed browser and fault lanes |
+| `tools/qualification/parallel.py` | `freeze --root NEW --images I --endpoint E --session S [--release R]...`, then `infrastructure`, `collect` | Opt-in two-trial parallel execution on the selected Pi release, by default the newest reviewed one |
 | `tools/qualification/indexed.py` | `freeze --root NEW --profiles P --images I --session S [--release R]... [--lock-file L]`, `inspect`, `run --approval A`, `finish --inspection J` | Indexed, serial, parallel and legacy-endpoint runs, experiments, fixture lookup, credentials, browser and all fault lanes on each selected Pi release |
 
-The indexed campaign qualifies every reviewed Pi release unless `--release`
-selects a subset. With the three reviewed releases the default selection is 330
-cells and exceeds the planning hard launch ceiling (1,600 container launches or
-256 networks), so the indexed `freeze` refuses it; select one or two releases.
+The campaigns qualify the newest reviewed Pi release unless `--release` selects
+others. `--release` may be repeated, and `--release all` selects every reviewed
+release and cannot be combined with a name. With the three reviewed releases,
+`--release all` selects 330 cells and exceeds the planning hard launch ceiling
+(1,600 container launches or 256 networks), so the indexed `freeze` refuses it;
+name one or two releases instead.
 One release is 110 cells, 724 planned container launches and up to 822 registry
 records; two are 220 cells, 1,437 launches and up to 1,633 records. The frozen manifest records the selection, and
 its cell, segment and inspection totals are derived from that matrix. A release
