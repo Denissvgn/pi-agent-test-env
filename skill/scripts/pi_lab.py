@@ -3144,7 +3144,22 @@ def _config_remedy(situation: str, where: dict) -> str:
             'configuration directory. See HARNESSES.md.')
 
 
-def _state_directory_check() -> dict:
+def _results_set_by(args):
+    """(directory, where) when a defaults file or PI_LAB_RESULTS_DIR sets the results directory of the commands that write
+    runs, else None. doctor has no --results-dir of its own; this is the directory a `run` would use."""
+    try:
+        outcome = cli_defaults.resolve(sys.modules[__name__], ['results_dir'], {'results_dir': default_runs_dir()}, {}, args=args)
+    except (LabError, OSError):
+        return None  # a refused defaults file is reported by its own check
+    source = outcome.sources.get('results_dir')
+    if source in (None, cli_defaults.BUILT_IN):
+        return None
+    origin = outcome.origins.get(source, {}).get('results_dir') or ''
+    where = origin if source == cli_defaults.ENVIRONMENT else f'{cli_defaults.LAYER_TEXT[source]}: {_tilde(origin)}' if origin else cli_defaults.LAYER_TEXT[source]
+    return outcome.values['results_dir'], where
+
+
+def _state_directory_check(args=None) -> dict:
     """Name the per-user state, configuration and results directories in effect; warn about the earlier names."""
     item = {'check': 'state-directory', 'status': 'ok'}
     try:
@@ -3155,6 +3170,10 @@ def _state_directory_check() -> dict:
     state, state_text, _ = _name_row('state', lab_env.state_location)
     config, config_text, config_where = _name_row('configuration', lab_env.config_location)
     runs, runs_text = _runs_row(home)
+    set_by = _results_set_by(args) if args is not None else None
+    if set_by:  # a variable or a file moves the results directory: the row says so, and the advice for it falls away
+        runs_text = f'results: {_tilde(set_by[0])} (set by {set_by[1]})'
+        runs = 'earlier-with-runs' if runs in ('earlier-with-runs', 'earlier-no-runs') else 'both' if runs == 'both' else 'none'
     item['detail'] = '; '.join((state_text, config_text, runs_text))
     remedies = []
     if runs in ('earlier-with-runs', 'earlier-no-runs', 'both'):
@@ -3188,6 +3207,10 @@ def cmd_doctor(args) -> int:
 
     python_status, python_detail = python_floor_check()
     add('python', python_status, python_detail, 'python-version' if python_status == 'fail' else '')
+    refused = getattr(args, '_defaults_refusal', None)
+    if refused is not None:  # refused before doctor started: the message and the remedy that every other command prints
+        add('defaults', 'fail', str(refused), refused.reason)
+        checks[-1]['remedy'] = refused.remedy or remedy(refused.reason)
     docker_ok = False
     old_engine = unknown_engine = ''
     try:
@@ -3302,7 +3325,7 @@ def cmd_doctor(args) -> int:
 
     checks.append(_host_lock_check(args))
     checks.append(_package_check())
-    checks.append(_state_directory_check())
+    checks.append(_state_directory_check(args))
     import registry_maintenance
     try:
         checks.append(registry_maintenance.doctor_check(args.lock_file))
@@ -3822,8 +3845,11 @@ def main(argv=None):
     args._explicit_options={value.split('=',1)[0] for value in (sys.argv[1:] if argv is None else argv) if value.startswith('--')}
     try:cli_defaults.apply(sys.modules[__name__],args,parser,sys.argv[1:] if argv is None else argv)
     except LabError as exc:
-        if json_output() and (document:=cli_defaults.failure_document(args,classify_failure(exc))) is not None:emit_document(document)
-        raise
+        if args.op == 'doctor':  # doctor has to say what is wrong: it goes on with the built-in and typed values and reports the refusal
+            args._defaults_refusal = exc
+        else:
+            if json_output() and (document:=cli_defaults.failure_document(args,classify_failure(exc))) is not None:emit_document(document)
+            raise
     import resources;resources.describe_holder(op=args.op)
     handler = getattr(args, 'handler', None)
     if handler is not None:

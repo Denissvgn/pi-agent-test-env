@@ -72,7 +72,10 @@ class Workspace:
                             '--endpoint', self.root / 'endpoint.json', *extra, **variables)
 
     def save_environment(self, base_url=None, **variables):
-        flags = [base_url if flag == ENDPOINT['base_url'] and base_url else flag for flag in SAVE_FLAGS]
+        flags = list(SAVE_FLAGS)
+        if base_url:  # a loopback address is not reachable from a container: the container uses the host name, this host the loopback
+            flags[flags.index(ENDPOINT['base_url'])] = base_url.replace('127.0.0.1', 'host.docker.internal')
+            flags += ['--host-base-url', base_url, '--host-gateway']
         done = self.command('env', 'save', *flags, '--session', SESSION, **variables)
         assert done.returncode == 0, done.stderr[-300:]
 
@@ -233,6 +236,25 @@ class StateDirectoryNameTests(unittest.TestCase):
         self.assertEqual((where['earlier']['lease'], where['earlier']['session']), (True, True))
         self.assertFalse(self.w.current.exists())
         self.assertEqual(self.w.environment_status(), self.baseline)
+
+    def test_a_results_directory_from_a_variable_or_a_file_keeps_the_earlier_name_without_the_mkdir(self):
+        # Why the advice for the results directory falls away when a variable or a file names it: nothing creates the
+        # current-name runs directory, so nothing switches. The control is the same runs with the default directory.
+        self.earlier_only_with_a_saved_session()
+        named = self.w.root / 'named-results'
+        for number in range(2):
+            self.assertEqual(self.w.run_plan(PI_LAB_RESULTS_DIR=str(named)).returncode, 0)
+        where = self.w.where()
+        self.assertEqual((where['earlier']['lease'], where['earlier']['session']), (True, True))
+        self.assertFalse(self.w.current.exists())
+        self.assertEqual(self.w.environment_status(), self.baseline)
+        user_file = self.w.home / '.config/pi-agent-test-env/environment/defaults.json'
+        user_file.write_text(json.dumps({'schema': 1, 'results_dir': str(named)}))
+        self.assertEqual(self.w.run_plan().returncode, 0)
+        self.assertFalse(self.w.current.exists())
+        user_file.unlink()
+        self.assertEqual(self.w.run_plan().returncode, 0)  # control: the default results directory switches
+        self.assertTrue((self.w.current / 'runs').is_dir())
 
     def test_doctor_tells_the_two_earlier_name_situations_apart(self):
         self.w.earlier.mkdir(parents=True)

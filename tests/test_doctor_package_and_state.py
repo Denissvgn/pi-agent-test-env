@@ -55,6 +55,12 @@ class DoctorRunner:
         report = json.loads(done.stdout)
         return done.returncode, {row['check']: row for row in report['checks']}
 
+    def other(self, *argv, **variables):
+        """Another command of the real command line, with the same home and fake docker."""
+        environment = {'HOME': str(self.home), 'PYTHONDONTWRITEBYTECODE': '1', **self.docker_environment, **variables}
+        environment = {name: value for name, value in environment.items() if value is not None}
+        return subprocess.run([sys.executable, str(SKILL / 'scripts/pi_lab.py'), *argv], env=environment, capture_output=True, text=True)
+
 
 class StateDirectoryDoctorTests(unittest.TestCase):
     def setUp(self):
@@ -200,12 +206,34 @@ class StateDirectoryDoctorTests(unittest.TestCase):
                     os.chmod(base, 0o755)
                 row = rows['state-directory']
                 self.assertEqual(row['status'], 'warn')
+                if label == 'configuration':  # the defaults file cannot be read either: doctor says so in a row of its own
+                    self.assertEqual(rows['defaults']['status'], 'fail')
+                    self.assertEqual(rows['defaults']['reason'], 'invalid-defaults')
                 self.assertIn(f'{label}: cannot be read', row['detail'])
                 self.assertNotIn(f'{label}: ~/.', row['detail'].split('; ')[0] if label == 'state' else row['detail'].split('; ')[1])
                 self.assertIn('read access to the directory named and the folders above it', row['remedy'])
         row = self.runner.run()[1]['state-directory']
         self.assertEqual(row['status'], 'warn', 'control: readable again, and the earlier names warn')
         self.assertNotIn('cannot be read', row['detail'])
+
+    def test_a_variable_or_a_file_that_sets_the_results_directory_is_named_and_its_advice_falls_away(self):
+        self.earlier_state.mkdir(parents=True)  # the earlier name without a runs directory
+        control = self.runner.run()[1]['state-directory']
+        self.assertIn('mkdir -m 700', control['remedy'])
+        self.assertIn('results: ~/.local/state/pi-agent-test-env/runs (current name, not created yet)', control['detail'])
+        named = self.temp / 'named-results'
+        by_variable = self.runner.run(PI_LAB_RESULTS_DIR=str(named))[1]['state-directory']
+        self.assertIn(f'results: {named} (set by PI_LAB_RESULTS_DIR)', by_variable['detail'])
+        self.assertNotIn('mkdir', by_variable['remedy'])
+        self.assertEqual(by_variable['status'], 'warn', 'the earlier name is still in use')
+        user_file = self.home / '.config/pi-agent-test-env/environment/defaults.json'
+        user_file.parent.mkdir(parents=True)
+        user_file.write_text(json.dumps({'schema': 1, 'results_dir': str(named)}))
+        by_file = self.runner.run()[1]['state-directory']
+        self.assertIn(f'results: {named} (set by the user file: ~/.config/pi-agent-test-env/environment/defaults.json)', by_file['detail'])
+        self.assertNotIn('mkdir', by_file['remedy'])
+        self.current_state.mkdir(parents=True)  # both names: the older runs and sessions may still be out of sight
+        self.assertIn('may hold older runs and sessions', self.runner.run(PI_LAB_RESULTS_DIR=str(named))[1]['state-directory']['remedy'])
 
     def test_the_new_rows_never_block_the_run(self):
         # The exit code is the same whether or not the earlier names are present.
@@ -215,6 +243,66 @@ class StateDirectoryDoctorTests(unittest.TestCase):
         code_earlier, rows_earlier = self.runner.run()
         self.assertEqual(code_clean, code_earlier)
         self.assertNotEqual(rows_earlier['state-directory']['status'], 'fail')
+
+
+class DoctorDefaultsTests(unittest.TestCase):
+    """A refused defaults file or variable stops every other command; doctor goes on and reports the refusal."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='pi-doctor-defaults-')
+        self.addCleanup(temporary.cleanup)
+        self.temp = Path(temporary.name).resolve()
+        self.runner = DoctorRunner(self.temp)
+        self.user_file = self.runner.home / '.config/pi-agent-test-env/environment/defaults.json'
+        self.user_file.parent.mkdir(parents=True)
+
+    def assert_reported_like_the_other_commands(self, variables=None):
+        variables = variables or {}
+        other = self.runner.other('ensure-image', **variables)
+        self.assertNotEqual(other.returncode, 0)
+        self.assertIn('invalid-defaults', other.stderr)
+        code, rows = self.runner.run(**variables)
+        row = rows['defaults']
+        self.assertEqual((row['status'], row['reason']), ('fail', 'invalid-defaults'))
+        message = row['detail']
+        self.assertTrue(message and message in other.stderr, (message, other.stderr))
+        self.assertTrue(row['remedy'] and row['remedy'] in other.stderr, (row['remedy'], other.stderr))
+        self.assertEqual(code, 2, 'a failed check ends doctor like any other failed check')
+        self.assertIn('python', rows)  # the other checks ran
+        self.assertIn('state-directory', rows)
+
+    def test_a_defaults_file_that_is_not_json_is_reported_by_doctor(self):
+        self.user_file.write_text('{not json')
+        self.assert_reported_like_the_other_commands()
+
+    def test_a_defaults_file_that_is_a_link_is_reported_by_doctor(self):
+        real = self.temp / 'real-defaults.json'
+        real.write_text(json.dumps({'schema': 1, 'profile': 'core'}))
+        self.user_file.symlink_to(real)
+        self.assert_reported_like_the_other_commands()
+
+    def test_a_refused_variable_is_reported_by_doctor(self):
+        self.assert_reported_like_the_other_commands({'PI_LAB_PLATFORM': 'linux/nope'})
+        self.assert_reported_like_the_other_commands({'PI_LAB_NO_DEFAULTS': '2'})
+
+    def test_with_good_defaults_there_is_no_defaults_row_and_the_values_are_used(self):
+        # The control: nothing refused, no row; the file's value reaches doctor (the image it looks for).
+        self.user_file.write_text(json.dumps({'schema': 1, 'image': 'pi-agent-tests:from-file'}))
+        code, rows = self.runner.run()
+        self.assertNotIn('defaults', rows)
+        self.assertIn('pi-agent-tests:from-file', rows['image']['detail'])
+
+    def test_the_built_in_values_are_used_while_the_defaults_are_refused(self):
+        self.user_file.write_text('{not json')
+        code, rows = self.runner.run()
+        self.assertIn('pi-agent-tests:', rows['image']['detail'])
+        self.assertNotIn('from-file', rows['image']['detail'])
+
+    def test_defaults_show_still_stops_at_a_refused_file(self):
+        self.user_file.write_text('{not json')
+        shown = self.runner.other('defaults', 'show')
+        self.assertNotEqual(shown.returncode, 0)
+        self.assertIn('invalid-defaults', shown.stderr + shown.stdout)
 
 
 class PackageDoctorTests(unittest.TestCase):

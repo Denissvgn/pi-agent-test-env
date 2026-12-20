@@ -64,7 +64,8 @@ run creates, such as `__pycache__`, are ignored. `doctor` also names the state,
 configuration and results directories in effect (`state-directory`) and warns when the
 earlier name is in use or both names exist; see the next section. Neither check changes
 doctor's exit code, and doctor never writes into the package or creates the directories
-it names.
+it names. If a defaults file or a `PI_LAB_` variable is refused, `doctor` still reports,
+with the refusal as a failed check `defaults`; every other command stops.
 
 There is no automatic replacement/update option. Review the old destination,
 move it to a backup yourself only with authorization, then repeat installation.
