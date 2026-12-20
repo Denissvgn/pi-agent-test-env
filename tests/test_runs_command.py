@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import stat
 import sys
 import types
 import unittest
@@ -674,6 +675,212 @@ class InterruptionTests(Case):
         self.assertTrue(runs[1].is_symlink())
         self.assertTrue((self.top / 'parked' / 'result.json').exists())
         self.assertEqual([row['id'] for row in document['skipped']], [runs[1].name])
+
+
+class RefusalTests(Case):
+    """Every step of a removal that the system can refuse: nothing is lost, and the report says what happened."""
+
+    def setup_runs(self, count=4):
+        runs = self.sealed(count, start=20)
+        self.store.latest(runs[-1])
+        return runs
+
+    def failed(self, document):
+        return {row['id']: row for row in document['failed']}
+
+    @unittest.skipIf(AS_ROOT, 'root may write to any directory')
+    def test_a_results_directory_that_cannot_be_written_fails_every_run_and_tries_them_all(self):
+        runs = self.setup_runs(4)
+        before = tree(self.store.results)
+        os.chmod(self.store.results, 0o500)
+        self.addCleanup(os.chmod, self.store.results, 0o700)
+        code, document, out, err = self.store.prune('--keep', '0', '--yes')
+        self.assertEqual((code, document['status'], document['reason']), (2, 'INCOMPLETE', 'prune-incomplete'))
+        self.assertEqual(json.loads(err)['reason'], 'prune-incomplete')
+        self.assertEqual(sorted(self.failed(document)), sorted(run.name for run in runs[:3]))
+        self.assertEqual({row['error'] for row in document['failed']}, {'EACCES'})
+        self.assertEqual(document['removed'], [])
+        self.assertEqual(tree(self.store.results), before)
+        self.assertEqual([row for row in document['failed'] if 'left' in row], [])
+
+    def test_a_rename_that_is_refused_leaves_the_run_whole_and_the_others_are_still_tried(self):
+        runs = self.setup_runs(4)
+        real = os.rename
+
+        def refuse_first(source, target, **kw):
+            if source == runs[0].name and str(target).startswith('.pruning-'):
+                raise OSError(5, 'input/output error')
+            return real(source, target, **kw)
+        before = self.snapshot(runs)
+        with mock.patch.object(run_store.os, 'rename', side_effect=refuse_first):
+            code, document, _, _ = self.store.prune('--keep', '0', '--yes')
+        self.assertEqual((code, document['status']), (2, 'INCOMPLETE'))
+        self.assertEqual(self.failed(document)[runs[0].name]['error'], 'EIO')
+        self.assertEqual(self.ids(document), [runs[1].name, runs[2].name])
+        self.stays([runs[0], runs[3]], before)
+        self.assertEqual([path.name for path in self.store.results.iterdir() if path.name.startswith('.pruning')], [])
+
+    def test_a_seal_that_cannot_be_removed_gives_the_run_its_name_back(self):
+        runs = self.setup_runs(3)
+        real = os.unlink
+
+        def refuse_seal(name, **kw):
+            if name == 'result.json':
+                raise PermissionError(1, 'operation not permitted')
+            return real(name, **kw)
+        before = self.snapshot(runs)
+        with mock.patch.object(run_store.os, 'unlink', side_effect=refuse_seal):
+            code, document, _, _ = self.store.prune('--keep', '0', '--yes')
+        self.assertEqual((code, {row['error'] for row in document['failed']}), (2, {'EPERM'}))
+        self.assertEqual(document['removed'], [])
+        self.stays(runs, before)
+        self.assertEqual([path.name for path in self.store.results.iterdir() if path.name.startswith('.pruning')], [])
+
+    def hidden_whole(self, break_step):
+        """A prune where the step `break_step` fails and the rename back fails too. Returns (runs, before, document)."""
+        runs = self.setup_runs(4)
+        before = self.snapshot(runs)
+        real_rename, real_unlink, real_fstat = os.rename, os.unlink, os.fstat
+        state = {'renamed': False}
+
+        def rename(source, target, **kw):
+            if str(target).startswith('.pruning-'):
+                state['renamed'] = True
+                return real_rename(source, target, **kw)
+            raise OSError(5, 'input/output error')  # every rename back
+
+        def unlink(name, **kw):
+            if name == 'result.json' and break_step == 'seal':
+                raise PermissionError(1, 'operation not permitted')
+            return real_unlink(name, **kw)
+
+        def fstat(fd):
+            if state['renamed'] and break_step == 'identity':
+                state['renamed'] = False
+                raise OSError(5, 'input/output error')
+            return real_fstat(fd)
+        with mock.patch.object(run_store.os, 'rename', side_effect=rename), \
+                mock.patch.object(run_store.os, 'unlink', side_effect=unlink), \
+                mock.patch.object(run_store.os, 'fstat', side_effect=fstat):
+            code, document, _, err = self.store.prune('--keep', '1', '--yes')
+        self.assertEqual((code, document['reason']), (2, 'prune-incomplete'))
+        return runs, before, document
+
+    def test_a_run_that_cannot_be_put_back_stays_whole_and_hidden_and_the_next_prune_restores_it(self):
+        for step in ('seal', 'identity'):
+            with self.subTest(step):
+                self.setUp()
+                runs, before, document = self.hidden_whole(step)
+                rows = [row for row in document['failed'] if 'left' in row]
+                self.assertEqual(len(rows), 2, document['failed'])  # both runs that were selected
+                for row in rows:
+                    husk = self.store.results / row['left']
+                    self.assertTrue((husk / 'result.json').exists() and (husk / 'identity.json').exists())
+                    self.assertEqual(row['error'], 'partial')
+                self.assertFalse(runs[0].exists() or runs[1].exists())
+                # nothing was lost: no later command takes it for a half removed run
+                code, out, err = self.store.cli('runs', 'list', '--lock-file', str(self.store.lease), '--format', 'json')
+                self.assertEqual(len(json.loads(out)['partial_removals']), 2)
+                code, document, _, _ = self.store.prune('--keep', '5', '--yes')
+                self.assertEqual((code, sorted(document['partial_restored'])), (0, sorted([runs[0].name, runs[1].name])))
+                self.assertEqual(document['removed'], [])
+                self.stays(runs, before)
+                self.assertEqual([path.name for path in self.store.results.iterdir() if path.name.startswith('.pruning')], [])
+
+    def test_a_directory_that_cannot_be_removed_at_the_end_is_hidden_without_its_seal(self):
+        runs = self.setup_runs(4)
+        real = os.rmdir
+
+        def refuse(name, **kw):
+            if str(name).startswith('.pruning-'):
+                raise OSError(16, 'busy')
+            return real(name, **kw)
+        with mock.patch.object(run_store.os, 'rmdir', side_effect=refuse):
+            code, document, _, _ = self.store.prune('--keep', '1', '--yes')
+        self.assertEqual({row['error'] for row in document['failed']}, {'partial'})
+        for row in document['failed']:
+            self.assertEqual(sorted(path.name for path in (self.store.results / row['left']).iterdir()), [])
+        code, document, _, _ = self.store.prune('--keep', '1', '--yes')
+        self.assertEqual((code, len(document['partial_finished'])), (0, 2))
+
+    def test_an_error_while_a_run_is_looked_at_again_or_read_is_one_failed_row_and_the_others_go_on(self):
+        for target in ('examine', 'walk'):
+            with self.subTest(target):
+                self.setUp()
+                runs = self.setup_runs(4)
+                real = getattr(run_store, target)
+                before = self.snapshot([runs[1], runs[3]])
+                with mock.patch.object(run_store, target, side_effect=self.raiser(target, runs[1], real)):
+                    code, document, _, _ = self.store.prune('--keep', '0', '--yes')
+                self.assertEqual((code, self.failed(document)[runs[1].name]['error']), (2, 'EIO'))
+                self.assertEqual(self.ids(document), [runs[0].name, runs[2].name])
+                self.stays([runs[1], runs[3]], before)
+
+    def raiser(self, target, run, real):
+        identity = os.stat(run).st_ino
+
+        def raising(*args, **kw):
+            if target == 'examine':
+                if args[0] == run.name and args[2:] == () and kw.get('measure', True) is False:
+                    raise OSError(5, 'input/output error')
+            elif kw.get('strict') or (len(args) > 1 and args[1]):
+                if os.fstat(args[0]).st_ino == identity:
+                    raise OSError(5, 'input/output error')
+            return real(*args, **kw)
+        return raising
+
+    def test_a_listing_that_fails_is_a_blocked_command_and_removes_nothing(self):
+        runs = self.setup_runs(3)
+        before = tree(self.store.results)
+        with mock.patch.object(run_store.os, 'listdir', side_effect=OSError(5, 'input/output error')):
+            code, document, _, err = self.store.prune('--keep', '0', '--yes')
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(err)['status'], 'BLOCKED')
+        self.assertEqual(tree(self.store.results), before)
+
+
+class LinkRepairTests(Case):
+    """A directory of ours that its owner cannot open is repaired by name only while the name is still that directory."""
+
+    def swapped(self, follow_supported):
+        outside = self.top / 'outside'
+        outside.mkdir()
+        os.chmod(outside, 0o500)
+        self.addCleanup(os.chmod, outside, 0o700)
+        parent = self.top / 'parent'
+        parent.mkdir()
+        locked = parent / 'locked'
+        locked.mkdir()
+        info = os.lstat(locked)
+        fd = os.open(parent, run_store.OPEN_DIR)
+        self.addCleanup(os.close, fd)
+        real_open = os.open
+        swapped = []
+
+        def swapping(path, flags, *args, **kw):
+            if path == 'locked' and not swapped:
+                swapped.append(True)
+                raise PermissionError(13, 'denied')  # the first open is refused, as for a closed directory
+            return real_open(path, flags, *args, **kw)
+        # between the lstat and the repair the name becomes a link to the outside directory
+        locked.rename(self.top / 'moved')
+        os.symlink(outside, locked)
+        supported = set(os.supports_follow_symlinks) if follow_supported else set(os.supports_follow_symlinks) - {os.chmod}
+        with mock.patch.object(run_store.os, 'open', side_effect=swapping), \
+                mock.patch.object(run_store.os, 'supports_follow_symlinks', supported):
+            with self.assertRaises(run_store.StoreError):
+                run_store._open_child(fd, 'locked', info, repair=True)
+        return outside
+
+    @unittest.skipIf(AS_ROOT, 'root opens every directory')
+    def test_a_name_swapped_for_a_link_does_not_change_the_mode_of_its_target(self):
+        for follow_supported in (False, True):
+            with self.subTest(follow_supported=follow_supported):
+                if follow_supported and os.chmod not in os.supports_follow_symlinks:
+                    self.skipTest('this platform cannot change the mode of a link itself')
+                self.setUp()
+                outside = self.swapped(follow_supported)
+                self.assertEqual(stat.S_IMODE(os.lstat(outside).st_mode), 0o500)
 
 
 class CommandLineTests(Case):

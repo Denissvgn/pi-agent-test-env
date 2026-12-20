@@ -82,6 +82,25 @@ def _entries(fd, repair=False):
     return []
 
 
+def _grant_owner(fd, name, info):
+    """Give the owner rwx on the directory `name` of the open directory `fd`, which lstat saw as `info`.
+
+    Where the platform can change the mode of the name itself (`follow_symlinks=False`), a name that was
+    swapped for a link changes the link and nothing else. Elsewhere (Linux has no such chmod) the name is
+    looked at once more right before the call. What remains there is the time between that look and the
+    chmod: a name swapped for a link in that moment gives the owner access to the target, if it is ours,
+    and changes nothing else; nothing is read or removed through it, because the open that follows refuses
+    a link and the identity check refuses another directory."""
+    mode = stat.S_IMODE(info.st_mode) | 0o700
+    if os.chmod in os.supports_follow_symlinks:
+        os.chmod(name, mode, dir_fd=fd, follow_symlinks=False)
+        return
+    now = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    if not stat.S_ISDIR(now.st_mode) or (now.st_dev, now.st_ino) != (info.st_dev, info.st_ino):
+        raise PermissionError(errno.EACCES, 'the directory was replaced')
+    os.chmod(name, mode, dir_fd=fd)
+
+
 def _open_child(fd, name, info, repair=False):
     """An open descriptor of the directory `name`, which must still be the one that lstat saw.
 
@@ -92,7 +111,7 @@ def _open_child(fd, name, info, repair=False):
         except PermissionError:
             if not repair or info.st_uid != os.geteuid():
                 raise
-            os.chmod(name, stat.S_IMODE(info.st_mode) | 0o700, dir_fd=fd)
+            _grant_owner(fd, name, info)
             child = os.open(name, OPEN_DIR, dir_fd=fd)
     except PermissionError as exc:
         raise StoreError(f'{name!r} cannot be opened ({error_name(exc)})', 'unreadable') from None
@@ -588,14 +607,57 @@ def listing(context, measure=True):
     return runs, other, partial
 
 
-def finish_partial(context, names, removed):
-    """Remove the hidden remains of earlier removals that were cut short. Returns the failures."""
+def _restore(context, husk, name):
+    """Give a hidden run its name back, if the name is free. True when it has it."""
+    try:
+        os.stat(name, dir_fd=context.results_fd, follow_symlinks=False)
+        return False  # something else is there now
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    try:
+        os.rename(husk, name, src_dir_fd=context.results_fd, dst_dir_fd=context.results_fd)
+    except OSError:
+        return False
+    return True
+
+
+def _hidden(message, husk):
+    error = StoreError(message, 'partial')
+    error.partial = husk
+    return error
+
+
+def finish_partial(context, names, removed, restored):
+    """Finish the removals that were cut short, or give back a run that was hidden but is whole.
+
+    A hidden directory that still has its result.json lost nothing: it gets its run name back (its
+    identity.json names it), and the rules decide again whether it goes. Every other one is emptied and
+    removed. Returns the failures."""
     failed = []
     for name in names:
         try:
             info = os.stat(name, dir_fd=context.results_fd, follow_symlinks=False)
             if not stat.S_ISDIR(info.st_mode) or info.st_uid != context.uid or info.st_dev != context.device:
                 failed.append({'id': name, 'error': 'not-ours'})
+                continue
+            child = _open_child(context.results_fd, name, info)
+            try:
+                try:
+                    os.stat('result.json', dir_fd=child, follow_symlinks=False)
+                    whole = True
+                except FileNotFoundError:
+                    whole = False
+                identity = _read(child, 'identity.json')[0] if whole else None
+            finally:
+                os.close(child)
+            if whole:
+                run_id = identity.get('run_id') if isinstance(identity, dict) else None
+                if not uuid_name(run_id or '') or not _restore(context, name, run_id):
+                    failed.append({'id': name, 'error': 'whole-run-hidden'})
+                else:
+                    restored.append(run_id)
                 continue
             with resources.deferred_interrupts():
                 remove_entry(context.results_fd, name)
@@ -608,8 +670,17 @@ def finish_partial(context, names, removed):
 def remove_run(context, chosen, done):
     """Remove the run `chosen` after looking at it again. Appends to `done` once the run is gone.
 
-    Raises StoreError when the run is no longer one that may go (nothing was changed) or when its removal
-    stopped half way (`partial` names what is left, hidden)."""
+    Raises StoreError and nothing else. Its reason is `changed` when the run is no longer one that may go,
+    an errno name when the system refused a step, and `partial` when the run is left hidden (`partial`
+    names it). Before the rename nothing has changed whatever the reason; after it the run is either
+    given its name back, or hidden: whole, with its seal, or without it and half emptied."""
+    try:
+        _remove_run(context, chosen, done)
+    except OSError as exc:  # a step that no handler below knew, before anything was renamed
+        raise StoreError(f'{chosen.name} was not removed ({error_name(exc)})', error_name(exc)) from None
+
+
+def _remove_run(context, chosen, done):
     context.read_latest()  # what the link names now, not what it named when the run was selected
     now = examine(chosen.name, context, measure=False)
     if (now is None or not now.sealed or now.protected or now.ident != chosen.ident
@@ -619,46 +690,49 @@ def remove_run(context, chosen, done):
     # The directory that was selected, not whatever has the name now.
     selected = types.SimpleNamespace(st_dev=chosen.ident[0], st_ino=chosen.ident[1], st_uid=context.uid, st_mode=0)
     fd = _open_child(context.results_fd, chosen.name, selected)
-    husk = None
     try:
         walk(fd, strict=True)
         with resources.deferred_interrupts():
             husk = '.pruning-' + uuid.uuid4().hex
-            os.rename(chosen.name, husk, src_dir_fd=context.results_fd, dst_dir_fd=context.results_fd)
-            there = os.stat(husk, dir_fd=context.results_fd, follow_symlinks=False)
-            mine = os.fstat(fd)
-            if (there.st_dev, there.st_ino) != (mine.st_dev, mine.st_ino):
-                # Another object had taken the name: put it back and touch nothing.
-                try:
-                    os.rename(husk, chosen.name, src_dir_fd=context.results_fd, dst_dir_fd=context.results_fd)
-                except OSError:
-                    pass
-                husk = None
-                raise StoreError(f'{chosen.name} was replaced while it was removed', 'changed')
+            try:
+                os.rename(chosen.name, husk, src_dir_fd=context.results_fd, dst_dir_fd=context.results_fd)
+            except OSError as exc:
+                raise StoreError(f'{chosen.name} cannot be renamed, so it is left whole ({error_name(exc)})',
+                                 error_name(exc)) from None
+            # From here the run has a hidden name and still its seal.
+            try:
+                there = os.stat(husk, dir_fd=context.results_fd, follow_symlinks=False)
+                mine = os.fstat(fd)
+                same = (there.st_dev, there.st_ino) == (mine.st_dev, mine.st_ino)
+            except OSError:
+                same = False
+            if not same:
+                # Another object had the name, or the check failed: put the object back and touch nothing.
+                if _restore(context, husk, chosen.name):
+                    raise StoreError(f'{chosen.name} was replaced while it was removed', 'changed')
+                raise _hidden(f'{chosen.name} could not be put back and is left whole, hidden as {husk}', husk)
             try:
                 os.unlink('result.json', dir_fd=fd)
             except OSError as exc:
-                # Still sealed and whole: give it its name back.
-                os.rename(husk, chosen.name, src_dir_fd=context.results_fd, dst_dir_fd=context.results_fd)
-                husk = None
-                raise StoreError(f'the seal of {chosen.name} cannot be removed ({error_name(exc)})', 'unsafe') from None
+                if _restore(context, husk, chosen.name):  # still sealed and whole: give it its name back
+                    raise StoreError(f'the seal of {chosen.name} cannot be removed ({error_name(exc)})',
+                                     error_name(exc)) from None
+                raise _hidden(f'the seal of {chosen.name} cannot be removed ({error_name(exc)}) and the run could '
+                              f'not be put back: it is whole, hidden as {husk}; the next prune gives it its name back',
+                              husk) from None
             try:
                 _unlink(fd, 'identity.json')
                 remove_contents(fd)
             except (OSError, StoreError) as exc:
                 cause = error_name(exc) if isinstance(exc, OSError) else exc.reason
-                error = StoreError(f'{chosen.name} is only partly removed ({cause}); it is hidden as {husk}', 'partial')
-                error.partial = husk
-                raise error from None
+                raise _hidden(f'{chosen.name} is only partly removed ({cause}); it is hidden as {husk}', husk) from None
             os.close(fd)
             fd = None
             try:
                 os.rmdir(husk, dir_fd=context.results_fd)
             except OSError as exc:
-                error = StoreError(f'{chosen.name} is only partly removed ({error_name(exc)}); it is hidden as {husk}',
-                                   'partial')
-                error.partial = husk
-                raise error from None
+                raise _hidden(f'{chosen.name} is only partly removed ({error_name(exc)}); it is hidden as {husk}',
+                              husk) from None
             done.append(chosen)
     finally:
         if fd is not None:

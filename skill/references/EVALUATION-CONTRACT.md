@@ -530,8 +530,12 @@ each run it renames the directory to a hidden name (`.pruning-` and 32 hex digit
 are held until the run in hand is gone, so an interrupt leaves whole runs, or none (exit code 130
 and the report lists what was removed). A process that is killed outright can leave one hidden
 directory that has no seal and is no run; `runs list` names it and the next `runs prune --yes` finishes
-it. A directory that cannot be removed (for example files of another user in it) fails with exit code 2
-and `prune-incomplete`; the report lists it under `failed`. Hard links lose only their name in the
+it. A step that the system refuses (a results directory without write permission, a file of another user,
+an input/output error) fails that run only: it is one row under `failed` with the errno name (`EACCES`,
+`EIO`, ...) or `partial`, the command goes on with the other selected runs, and ends with exit code 2 and
+`prune-incomplete`. Before the first rename a failed run is untouched. After it the run is given its
+name back; if even that is refused, it stays whole, with its seal, under its hidden name (`left` in the
+row), and the next `runs prune --yes` gives it its name back (`partial_restored`) instead of removing it. Hard links lose only their name in the
 run. Two prunes under one lease cannot overlap; under two leases the second finds the first run gone and
 skips it.
 

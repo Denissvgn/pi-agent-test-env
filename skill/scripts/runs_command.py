@@ -203,7 +203,7 @@ def prune_runs(lab, args, report):
                        'Pass --keep N to spare the newest runs, --older-than DAYS to remove old ones, or both.')
     report.update(status='DRY_RUN' if not args.yes else 'RUNNING', dry_run=not args.yes, keep=args.keep,
                   older_than_days=args.older_than, results_dir=None, reference_time=None, selected=[], removed=[],
-                  failed=[], skipped=[], kept=[], freed_bytes=0, partial_finished=[], partial_removals=[])
+                  failed=[], skipped=[], kept=[], freed_bytes=0, partial_finished=[], partial_restored=[], partial_removals=[])
     with Results(args.results_dir) as results:
         if results.path is None:
             lab.note('The results directory does not exist: nothing to remove.')
@@ -216,10 +216,10 @@ def prune_runs(lab, args, report):
             return _report_selection(lab, args, report, runs, partial)
         with maintenance.existing_lease(args.lock_file, args.lock_wait_seconds) as (_, _, lease):
             context = _context(results, args, True, lease)
-            finished = []
+            finished, restored = [], []
             report['failed'] += run_store.finish_partial(context, [name for name in os.listdir(results.fd)
-                                                                   if run_store.HUSK.fullmatch(name)], finished)
-            report['partial_finished'] = finished
+                                                                   if run_store.HUSK.fullmatch(name)], finished, restored)
+            report['partial_finished'], report['partial_restored'] = finished, restored
             # Nothing from an earlier look is trusted: the state is read again under the lease.
             runs, other, partial = run_store.listing(context)
             chosen = _report_selection(lab, args, report, runs, partial, quiet=True)
@@ -233,6 +233,9 @@ def prune_runs(lab, args, report):
                                **({'left': exc.partial} if hasattr(exc, 'partial') else {})}
                         # A run that changed since it was read is left alone: that is the check working.
                         report['skipped' if exc.reason == 'changed' else 'failed'].append(row)
+                    except OSError as exc:  # run_store promises StoreError only; a run is never lost to a surprise
+                        report['failed'].append({'id': run.name, 'error': run_store.error_name(exc),
+                                                 'message': f'{run.name} was not removed ({run_store.error_name(exc)})'})
             except KeyboardInterrupt:
                 report['status'] = 'INTERRUPTED'
                 raise
@@ -280,6 +283,8 @@ def _print_prune(lab, report):
             print(f'Kept {row["id"]}: {_reasons_text(row["protected"])}')
     if report['partial_removals'] and dry:
         print(f'{len(report["partial_removals"])} partly removed run(s) are finished by `--yes`.')
+    for item in report['partial_restored']:
+        print(f'Gave a whole run its name back: {item}')
     for item in report['partial_finished']:
         print(f'Finished a removal that was cut short: {item}')
     for row in report['skipped']:
