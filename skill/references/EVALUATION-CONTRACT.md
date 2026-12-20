@@ -353,7 +353,9 @@ removed as soon as the container of its check is confirmed gone (and once its pr
 compared): after the check ended, after a check whose directory is missing (it never started), and
 after a check that was cancelled when the stage's own record says that its container is gone.
 `score-workspace` is removed when scoring has ended, also after a cancellation and also when scoring
-failed. A copy whose container is not confirmed gone stays: a container may still hold it. `workspace/`, `changes.json` and every log stay; `diff` and `apply` read only `workspace/`,
+failed. A copy that was cut short while it was made (an interrupt, a project that is too large) is removed
+as well: no container was started for it. A copy whose container is not confirmed gone stays: a container
+may still hold it. `workspace/`, `changes.json` and every log stay; `diff` and `apply` read only `workspace/`,
 and scoring after a cancellation makes its own copies from `workspace/`. `run --keep-score-copies`
 keeps all of them. The result says what happened under `score_copies`: `kept` (true with the
 option), `removed` (names), `failed` (name and errno name) and `stayed`, every copy that is still in
@@ -506,22 +508,28 @@ missing lease is `admission-lock-unavailable` and prune never creates one), read
 selects, and checks each selected run once more immediately before it removes it. A run that changed
 meanwhile is left alone and listed under `skipped`.
 
-Never removed, whatever the rules say; the reason is shown under `protected`. **Unknown protects**:
-whatever of a run exists and cannot be read completely, or has a form that this version does not write,
-protects the run; only a part that is missing for a reason the code can name does not (no `apply.json`:
-nothing was applied; no `stages/`, or an empty one: no stage was started).
+Never removed, whatever the rules say; the reason is shown under `protected`. **Unknown protects**: a
+directory of the run that cannot be opened, and a record that decides (`identity.json`, `result.json`,
+`apply.json`, the stage descriptors, the receipts in `image-probes/`) that cannot be read or has a form that
+this version does not write, protect the run. The content of other files decides nothing: a log, a file of
+`workspace/` or `summary.json` that cannot be read does not protect. A part that is missing protects unless
+the rest of the run agrees that there was nothing: without `apply.json` nothing was applied, and without
+`stages/`, or with an empty one, no stage was started only if the result, the number of stages it attempted
+and the log directories name none. A lease file that does not exist is held by nobody, and a registry that
+does not exist holds no record: neither protects, except as `cleanup-unconfirmed` says.
 
 | Reason | The run |
 | --- | --- |
 | `unsealed` | has no sealed result, or a result that is damaged |
-| `record-damaged` | has an `identity.json` or `result.json` that is missing, unreadable, a link, of another type, too large, not JSON, not sealed, of another document type or schema, without `experiment_id` and `trial_id`, or with a start or finish time that is no time; or is a directory with a run id as its name and nothing in it |
+| `record-damaged` | has an `identity.json` or `result.json` that is missing, unreadable, a link, of another type, too large, not JSON, not sealed, of another document type or schema, without `experiment_id` and `trial_id`, with a start or finish time that is no time, or that does not say which agents and checks ran; or is a directory with a run id as its name and nothing in it |
 | `identity-mismatch` | has a name, an `identity.json` and a result that disagree: it was renamed or copied (a moved results directory is no mismatch) |
 | `link`, `other-owner`, `other-device`, `unreadable` | is a link, belongs to another user, lies on another file system (or holds a mount), or cannot be opened |
 | `unreadable-tree` | has a directory that its owner cannot open, a tree deeper than 200 levels, or a tree that changes while it is read. Nothing is repaired: give yourself access (`chmod -R u+rwX` on the run directory) or remove the run yourself |
-| `stages-damaged` | has a `stages/` that is no directory or cannot be opened or listed, more than 256 stages, an entry in it that is no directory, a stage directory that cannot be opened, or a `descriptor.json` that is missing, unreadable, no object or without an absolute `admission_lock_file`: the lease that guards the run is not known |
+| `stages-damaged` | has a `stages/` that is no directory or cannot be opened or listed, more than 256 stages, an entry in it that is no directory, a stage directory that cannot be opened, or a `descriptor.json` that is missing, unreadable, no object or without an absolute `admission_lock_file`; or lacks the descriptor of a stage that the rest of the run names: the lease that guards the run is not known |
+| `cleanup-unconfirmed` | says in its result or in a receipt of its image probe that a container was not confirmed gone, while the registry of its lease does not exist, or no stage recorded which lease that is. See whether a container of the run still exists (`docker ps -a`), remove it, then remove the run yourself. With a registry that can be read, its records decide |
 | `latest`, `latest-unknown` | is named by the `latest` link (a broken link names the run by its last component), or the link cannot be read |
 | `experiment` | belongs to an experiment, or the results directory lies inside one (`experiment.json` in it or above, or a path that cannot be looked at) |
-| `registry-pending`, `registry-unknown` | is named by a record of the host registry that is not released, or by a released owner-proof or application-helper record; or that registry cannot be read |
+| `registry-pending`, `registry-unknown` | is named by a record of the host registry that is not released, or by a released owner-proof or application-helper record; or that registry cannot be read. A pending record of the network of an `endpoint-only` run names no run and does not protect it: the next admission removes that network without the run directory |
 | `applying` | has an `apply.json` whose status is not `APPLIED`, `FAILED` or `INTERRUPTED` (so `APPLYING`), or that cannot be read |
 | `supervisor-active`, `lease-unknown` | recorded a host lease (or runs under the lease of the command) that is held now, or cannot be examined |
 | `clock` | started after now, or has a `finished_at` before its start, or a `result.json` written before its start: the host clock cannot be trusted for it |
@@ -542,7 +550,9 @@ directory before it looks at the run again, and `apply` (also `apply --check`) t
 the run directory before it reads any record and holds it until its record is written: a run that
 `apply` holds is skipped by prune (`skipped`), and `apply` of a run that prune holds ends with
 `run-busy`. A file system without locks gives none of this; prune then looks at `apply.json` once more
-after the rename and before the seal goes, and gives the name back if an apply has begun.
+after the rename and before the seal goes, and gives the name back if an apply has begun. There an `apply`
+that begins even later fails with nothing applied, and creates the run directory again with its `apply.json`
+alone; it is listed as `record-damaged`, and you can remove it.
 
 A removal goes through open directory descriptors below the results directory and follows no link: a
 link inside a run is removed as a link, a directory that is replaced by a link or another directory
@@ -554,9 +564,12 @@ held until the run in hand is gone, so an interrupt leaves whole runs, or none.
 
 **The report.** In every ending the report lists what was removed, what was finished, given back or
 skipped, and what failed: when the command ends normally, with a failure, with Ctrl-C or SIGTERM, and when
-an exception ends it; in text and in JSON. The status is `DRY_RUN`, `PRUNED`, `INCOMPLETE` (something was
-begun and something failed or was cut short), `INTERRUPTED` (exit code 130) or `BLOCKED` (nothing was
-begun: lease busy, listing failed). It is never `RUNNING`.
+an exception ends it; in text and in JSON. When the reading of the runs was cut short or failed, `runs list`
+and `runs prune` say that the runs were not read: in JSON what is counted by reading (`runs`,
+`other_entries`, `selected`, `kept`, `partial_removals`) is null, not empty. The status of a prune is
+`DRY_RUN`, `PRUNED`, `INCOMPLETE` (something was begun and something failed or was cut short),
+`INTERRUPTED` (exit code 130) or `BLOCKED` (nothing was begun: lease busy, listing failed). It is never
+`RUNNING`.
 
 A process that is killed outright can leave one hidden directory that has no seal and is no run; `runs
 list` names it and the next `runs prune --yes` finishes it. A step that the system refuses (a results
@@ -566,7 +579,9 @@ with the other selected runs, and ends with exit code 2 and `prune-incomplete`. 
 it was read, or that another command works on, is not a failure: it is listed under `skipped`, with exit
 code 0. After the first rename the run is given its name back if a step fails; if even that is refused, it
 stays whole, with its seal, under its hidden name (`left` in the row), and the next `runs prune --yes`
-gives it its name back (`partial_restored`) instead of removing it. Hard links lose only their name in the
+gives it its name back (`partial_restored`) instead of removing it. A hidden directory that can be neither
+finished nor given back (its `identity.json` is damaged, its name is taken) is one row under `failed`, with
+its name under `left`, and never stops the other runs. Hard links lose only their name in the
 run.
 
 ## Provenance and comparison
