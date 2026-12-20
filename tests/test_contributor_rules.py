@@ -174,8 +174,17 @@ class WorkingRuleTests(unittest.TestCase):
                     assert_absent(self, r'\b(every|each|all|any) pull requests? (also )?(regenerates?|must regenerate)\b', sentence, re.I)
                     assert_absent(self, r'\bMANIFEST\.sha256\b.*\b(is|are) (regenerated|rewritten) (only )?(when|at|by) (the )?release', sentence, re.I)
 
+    def test_adopting_a_release_takes_at_most_five_steps_and_marks_the_one_that_needs_docker(self):
+        steps = [unit for unit in units(section(CONTRIBUTING, 'Adopting a new Pi release')) if re.match(r'\d+\. ', unit)]
+        self.assertEqual([step.split('.')[0] for step in steps], [str(number + 1) for number in range(len(steps))])
+        self.assertTrue(1 < len(steps) <= 5, len(steps))
+        marked = [step for step in steps if re.search('needs docker', step, re.I)]
+        self.assertEqual(len(marked), 1)
+        assert_found(self, r'pi_tools_dump\.py --image', marked[0])
+        self.assertEqual(sum('pi_release_adopt.py apply --intake' in step for step in steps), 1)
+
     def test_adopting_a_release_regenerates_the_manifest_in_the_same_pull_request(self):
-        # Adoption steps 1 to 3 change files under skill/, so the strict package check needs a new manifest.
+        # Adoption steps 4 and 5 change files under skill/, so the strict package check needs a new manifest.
         step = unit_with(CONTRIBUTING, 'Update the documentation')
         assert_found(self, r'regenerate skill/MANIFEST\.sha256', step)
         assert_absent(self, r'when the release is prepared', step)

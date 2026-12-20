@@ -226,9 +226,10 @@ class PiReleaseIntakeTest(unittest.TestCase):
         for expected in ('## Findings', f'git diff {BASE_COMMIT} {TARGET_COMMIT} --', '(#2)',
                          'TypeBox schema builder pin: unchanged', f'pi-schema validator pin: introduced (target {TARGET})',
                          'validates tool arguments with pi-schema', '## Draft registry entry', 'As written it loads',
-                         f'tool declarations to `_RELEASE_TOOLS`',
+                         f'pi_tools_dump.py --image IMAGE > /tmp/pi-tools-{TARGET}.json',
+                         'pi_release_adopt.py apply --intake DIR --tools-dump FILE',
                          '```python\n' + draft['registry_entry_source'] + '\n```',
-                         f'profile.pi-{TARGET}.json', f'--freeze {TARGET}', f'--release {TARGET}'):
+                         f'profile.pi-{TARGET}.json', f'--release {TARGET}'):
             self.assertIn(expected, packet)
         self.assertNotIn('example.invalid', packet)
 
