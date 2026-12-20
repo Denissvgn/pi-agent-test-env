@@ -47,6 +47,7 @@ TAG = 'pi-agent-tests:scripted-smoke'
 MODEL = 'qualification-diagnostic'
 KEY_NAME = 'SCRIPTED_SMOKE_API_KEY'
 MACHINES = {'linux/amd64': ('amd64', 'x86_64'), 'linux/arm64': ('arm64', 'aarch64')}
+PRINTING = threading.Lock()
 MODES = {'complete': 'smoke', 'wrong-sequence': 'smoke-wrong-sequence'}
 
 
@@ -68,9 +69,11 @@ def harmless(line):
 def say(text, indent=''):
     """Everything that this program prints, whoever wrote it: its own lines and those of other programs.
 
-    Only argparse prints by itself: the usage, and arguments that the caller of this program chose."""
+    Only argparse prints by itself: the usage, and arguments that the caller of this program chose. A line is one
+    write under a lock, so that the pieces of two lines, each harmless, never meet in one."""
     for line in text.splitlines():
-        print(indent + harmless(line), flush=True)
+        with PRINTING:
+            print(indent + harmless(line) + '\n', end='', flush=True)
 
 
 def relay(source):

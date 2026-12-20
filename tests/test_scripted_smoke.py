@@ -11,9 +11,12 @@ import os
 from pathlib import Path
 import platform
 import re
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 import urllib.error
@@ -109,11 +112,32 @@ class HarmlessOutputTests(unittest.TestCase):
         program = self.root / 'pi_lab.py'
         program.write_text(f'import sys\nsys.stderr.buffer.write(b"\\xff" + {HOSTILE!r}.encode() + b"last")\nprint("{{}}")\n')
         def call():
-            self.assertEqual(scripted_smoke.pi_lab(self.root, ['x', HOSTILE.replace('\0', ' '), '##[error]x'], 60), (0, {}))
+            self.assertEqual(scripted_smoke.pi_lab(self.root, ['x', HOSTILE.replace('\0', ' '), '##[error]x'], 300), (0, {}))
         with mock.patch.object(scripted_smoke, 'PI_LAB', program):
             text = self.output(call)
         self.assertEqual(text.count('add-mask'), 2 * 9 * 9)
         self.assertTrue(text.endswith('last\nexit 0\n'), text[-200:])
+
+    def test_lines_of_two_threads_stay_apart(self):
+        class Slow(io.StringIO):
+            writes, inside, overlaps = [], 0, 0
+
+            def write(self, text):
+                self.inside += 1
+                time.sleep(.001)
+                self.overlaps += self.inside > 1
+                self.writes.append(text)
+                self.inside -= 1
+                return len(text)
+        stream = Slow()
+        with contextlib.redirect_stdout(stream):
+            threads = [threading.Thread(target=scripted_smoke.say, args=('\n'.join([text] * 50),)) for text in ('##', '[error]x')]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(sorted(text for text in stream.writes if text), ['##\n'] * 50 + ['[error]x\n'] * 50)
+        self.assertEqual(stream.overlaps, 0)
 
     def test_the_program_prints_in_one_place(self):
         source = Path(scripted_smoke.__file__).read_text()
@@ -175,9 +199,32 @@ class SmokeModeTests(unittest.TestCase):
         calls = service.smoke_sequence('smoke', [{'role': 'tool', 'content': content}])
         self.assertEqual(json.loads(calls[1]['arguments']['content']), {'nonce': 'p', 'sum': 3})
 
+    def test_the_service_starts_and_answers_without_looking_up_a_name(self):
+        # A reverse lookup of the own address takes longer than 30 seconds on some hosts, and nobody reads the name.
+        unexpected = AssertionError('Unexpected name lookup')
+        control = self.root / 'control.json'
+        control.write_text(json.dumps({'mode': 'smoke', 'nonce': 'n', 'app_keys': {}, 'inference_key': 'k', 'observer_key': 'o'}))
+        arguments = ['service.py', '--control', str(control), '--observations', str(self.root / 'o.json'), '--bind', '127.0.0.1', '--port', '0']
+        with mock.patch.object(socket, 'getfqdn', side_effect=unexpected), \
+             mock.patch.object(socket, 'gethostbyaddr', side_effect=unexpected), \
+             mock.patch.object(socket, 'getnameinfo', side_effect=unexpected):
+            with mock.patch.object(service.ThreadingHTTPServer, 'serve_forever', autospec=True) as serve, mock.patch.object(sys, 'argv', arguments):
+                service.main()
+            with serve.call_args.args[0] as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                self.assertEqual(server.server_name, '127.0.0.1')
+                try:
+                    used, _ = scripted_agent.play(f'http://127.0.0.1:{server.server_port}/v1', 'k', self.control, self.workspace)
+                finally:
+                    server.shutdown()
+                    thread.join()
+                self.assertEqual([name for name, _, _ in used], ['read', 'write', 'bash'])
+
     def test_without_the_option_the_service_listens_as_before(self):
         for extra, address in (([], ('0.0.0.0', 8080)), (['--bind', '127.0.0.1', '--port', '9'], ('127.0.0.1', 9))):
-            with mock.patch.object(service, 'ThreadingHTTPServer') as server, \
+            with mock.patch.object(service.ThreadingHTTPServer, '__init__', return_value=None) as server, \
+                 mock.patch.object(service.ThreadingHTTPServer, 'serve_forever'), \
                  mock.patch.object(sys, 'argv', ['service.py', '--control', 'c', '--observations', 'o', *extra]):
                 service.main()
             self.assertEqual(server.call_args.args[0], address)

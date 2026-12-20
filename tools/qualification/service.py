@@ -11,6 +11,7 @@ import threading
 import time
 import select
 import socket
+from socketserver import TCPServer
 
 
 def tool(name, arguments):
@@ -224,13 +225,20 @@ def handler(authority):
     return Handler
 
 
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        # The address is numeric. HTTPServer would look up its name, which can take longer than any caller waits.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--control', required=True); parser.add_argument('--observations', required=True)
     parser.add_argument('--port', type=int, default=8080)
     parser.add_argument('--bind', default='0.0.0.0', help='Listen on this address only (default: %(default)s, for use inside a container)')
     args = parser.parse_args()
-    server = ThreadingHTTPServer((args.bind, args.port), handler(Authority(args.control, args.observations)))
+    server = Server((args.bind, args.port), handler(Authority(args.control, args.observations)))
     server.serve_forever(poll_interval=.1)
 
 

@@ -26,7 +26,7 @@ VERIFIER = Path(__file__).resolve().parents[1] / 'skill/runtime/verify-smoke.py'
 def ask(base_url, key, route, body=None):
     request = urllib.request.Request(base_url + route, data=None if body is None else json.dumps(body).encode(),
                                      headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10) as response:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=60) as response:
         return response.read().decode()
 
 
@@ -44,7 +44,7 @@ def use(name, arguments, control, workspace):
         return True, 'written'
     command = shlex.split(mapped(arguments['command'], control, workspace))
     assert name == 'bash' and command[0] == 'python3', (name, arguments)
-    done = subprocess.run([sys.executable, *command[1:]], capture_output=True, text=True, timeout=30)
+    done = subprocess.run([sys.executable, *command[1:]], capture_output=True, text=True, timeout=120)
     return done.returncode == 0, done.stdout + done.stderr
 
 
@@ -69,7 +69,7 @@ def play(base_url, key, control, workspace, turns=10):
 def verify(control, workspace):
     """The real verifier of the smoke, with its two paths mapped."""
     source = mapped(VERIFIER.read_text(), control, workspace)
-    return subprocess.run([sys.executable, '-c', source], capture_output=True, text=True, timeout=30)
+    return subprocess.run([sys.executable, '-c', source], capture_output=True, text=True, timeout=120)
 
 
 def docker(real, arguments):
