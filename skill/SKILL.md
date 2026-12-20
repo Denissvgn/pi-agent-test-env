@@ -38,7 +38,8 @@ Version 4.11.0 is stable for the capabilities qualified in 4.5.0: serial,
 parallel and indexed runs, legacy endpoints, frozen experiments, the reviewed
 fixture lookup integration, scoped application credentials and sandboxed browser
 tasks. Its release campaign covered native ARM64 with Pi 1.5.2 only; Pi 0.87.1
-and 1.2.0 were deferred and native AMD64 is unqualified. The compiled
+and 1.2.0 were deferred and native AMD64 is unqualified (its core image is
+verified in CI with a scripted model). The compiled
 application client, application owner cleanup and legacy owner proof,
 `registry-inspect`/`registry-recover`, the operation SDK, endpoint
 `transient_retries` and the 4.11.0 unattended-wrapper additions

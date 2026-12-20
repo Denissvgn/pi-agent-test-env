@@ -143,6 +143,6 @@ def tree(root):
     for base, dirs, names in os.walk(root):
         for name in dirs + names:
             path = Path(base) / name
-            info = path.lstat()
+            info = os.lstat(path)  # Path.lstat calls os.stat before Python 3.14, which a test may have replaced
             rows[str(path.relative_to(root))] = (info.st_mode, info.st_ino, info.st_size)
     return rows

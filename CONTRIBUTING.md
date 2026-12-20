@@ -75,6 +75,26 @@ them locally. The runner does not supply the
 synthetic read-only providers that the isolated owner-consumer tests use
 (`PI_SYNTHETIC_READER_PROVIDER`), so those tests skip without it.
 
+**Needs Docker.** The workflow `.github/workflows/amd64-smoke.yml` runs the real
+Pi in its real image on a native AMD64 runner, against a scripted model: every
+week, on request, and on a pull request that changes `skill/docker/`,
+`skill/runtime/` or the files of the workflow itself. It builds the core image of
+the newest reviewed release, expects `preflight` and `smoke` to pass, and expects
+a smoke whose model leaves out a required tool call to end with exit 1 for that
+reason. It reads no secret and it is no required check, because most pull
+requests do not start it; on a pull request that did start it, the review gate
+counts it like any other check. A scripted model shows that the image, the
+container boundary, the worker and the evidence work together on that platform.
+It shows nothing about a real model and is not a qualification. The workflow runs
+these commands, and they have run on native AMD64 Linux only; the directory must
+be new and outside the repository:
+
+```bash
+python3 tools/ci/scripted_smoke.py image --work /tmp/pi-scripted-smoke --platform linux/amd64
+python3 tools/ci/scripted_smoke.py complete --work /tmp/pi-scripted-smoke --platform linux/amd64
+python3 tools/ci/scripted_smoke.py wrong-sequence --work /tmp/pi-scripted-smoke --platform linux/amd64
+```
+
 ## Adopting a new Pi release
 
 Start with the read-only intake. It fetches the exact upstream tag, the npm

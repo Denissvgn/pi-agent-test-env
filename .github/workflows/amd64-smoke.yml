@@ -1,0 +1,50 @@
+name: AMD64 smoke
+
+# Pi, its image and the runner on native AMD64 against a scripted model. This shows that they work
+# together there; it says nothing about a real model and is not a qualification.
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'skill/docker/**'
+      - 'skill/runtime/**'
+      # What this workflow is made of.
+      - '.github/workflows/amd64-smoke.yml'
+      - 'tools/ci/scripted_smoke.py'
+      - 'tools/qualification/service.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: amd64-smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Build the core image
+        run: python3 tools/ci/scripted_smoke.py image --work "$RUNNER_TEMP/smoke"
+      - name: Preflight and smoke pass
+        run: python3 tools/ci/scripted_smoke.py complete --work "$RUNNER_TEMP/smoke"
+      - name: A wrong tool sequence ends with exit 1
+        run: python3 tools/ci/scripted_smoke.py wrong-sequence --work "$RUNNER_TEMP/smoke"
+      - name: Upload the receipt and the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: amd64-smoke
+          path: ${{ runner.temp }}/smoke/evidence/
+          if-no-files-found: warn
