@@ -21,8 +21,10 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY / 'tools'))
 import pi_release_intake as intake  # noqa: E402
 
-BASE, TARGET = '7.1.0', '7.2.0'
-BASE_COMMIT, TARGET_COMMIT, TAG_OBJECT = 'a' * 40, 'b' * 40, 'c' * 40
+# Invented releases that are always newer than every reviewed one, and commits of their own.
+MAJOR = max(intake.parse_version(release)[0] for release in intake.release_contracts.RELEASES) + 1
+BASE, TARGET = f'{MAJOR}.1.0', f'{MAJOR}.2.0'
+BASE_COMMIT, TARGET_COMMIT, TAG_OBJECT = (hashlib.sha1(text.encode()).hexdigest() for text in (BASE, TARGET, 'tag'))
 ARGS, LOCK = intake.CLI_ARGS, intake.LOCKFILE
 READ = 'packages/coding-agent/src/core/tools/read.ts'
 PACKAGE = 'packages/coding-agent/package.json'
@@ -47,7 +49,7 @@ def parser_source(*extra):
 BASE_FILES = {
     ARGS: parser_source('--no-mcp'),
     READ: b'export const read = 1;\n',
-    PACKAGE: manifest({'@earendil-works/pi-ai': '7.1.0', 'typebox': '1.3.27', 'undici': '8.10.2'},
+    PACKAGE: manifest({'@earendil-works/pi-ai': BASE, 'typebox': '1.3.27', 'undici': '8.10.2'},
                       engines={'node': '>=22.19.0'}),
     LOCK: json.dumps({'lockfileVersion': 3, 'packages': {'node_modules/typebox': TYPEBOX}}).encode(),
     AI: manifest({'typebox': '1.3.27'}),
@@ -56,11 +58,11 @@ BASE_FILES = {
 TARGET_FILES = {
     ARGS: parser_source('--fresh'),
     READ: b'export const read = 2;\n',
-    PACKAGE: manifest({'@earendil-works/pi-ai': '7.2.0', 'typebox': '1.3.27', 'undici': '8.12.3'},
+    PACKAGE: manifest({'@earendil-works/pi-ai': TARGET, 'typebox': '1.3.27', 'undici': '8.12.3'},
                       engines={'node': '>=22.19.0'}),
     LOCK: BASE_FILES[LOCK],
-    AI: manifest({'@earendil-works/pi-schema': '7.2.0'}),
-    AGENT: manifest({'@earendil-works/pi-schema': '7.2.0'}),
+    AI: manifest({'@earendil-works/pi-schema': TARGET}),
+    AGENT: manifest({'@earendil-works/pi-schema': TARGET}),
 }
 NOTES = '''## Release
 
@@ -145,7 +147,7 @@ class World:
         self.json(api + 'releases?per_page=100&page=1', [
             {'tag_name': f'v{TARGET}', 'draft': False, 'prerelease': False, 'body': NOTES,
              'published_at': '2026-11-01T00:00:00Z', 'html_url': self.root + '/web/release'},
-            {'tag_name': 'v7.2.0-rc.1', 'draft': False, 'prerelease': True, 'body': '- Fixed the `read` tool.'},
+            {'tag_name': f'v{TARGET}-rc.1', 'draft': False, 'prerelease': True, 'body': '- Fixed the `read` tool.'},
             {'tag_name': f'v{BASE}', 'draft': False, 'prerelease': False, 'body': '- Fixed the `edit` tool.'}])
         tarball_path = f'/npm/@earendil-works/pi-coding-agent/-/pi-coding-agent-{TARGET}.tgz'
         attestations_path = f'/npm/-/npm/v1/attestations/pi-coding-agent@{TARGET}'
@@ -191,7 +193,7 @@ class PiReleaseIntakeTest(unittest.TestCase):
         validator = {'version': TARGET, 'integrity': SCHEMA_INTEGRITY[TARGET]}
         self.assertEqual((report['pi_schema']['status'], report['pi_schema']['base_reproduced'],
                           report['pi_schema']['target_pin']), ('introduced', True, validator))
-        self.assertEqual(report['dependencies'][AI]['added'], {'@earendil-works/pi-schema': '7.2.0'})
+        self.assertEqual(report['dependencies'][AI]['added'], {'@earendil-works/pi-schema': TARGET})
         self.assertEqual(report['dependencies'][PACKAGE]['changed'], {'undici': ['8.10.2', '8.12.3']})
         self.assertEqual(report['dependencies'][PACKAGE]['lockstep'], ['@earendil-works/pi-ai'])
         npm = report['npm']
@@ -226,14 +228,15 @@ class PiReleaseIntakeTest(unittest.TestCase):
         for expected in ('## Findings', f'git diff {BASE_COMMIT} {TARGET_COMMIT} --', '(#2)',
                          'TypeBox schema builder pin: unchanged', f'pi-schema validator pin: introduced (target {TARGET})',
                          'validates tool arguments with pi-schema', '## Draft registry entry', 'As written it loads',
-                         f'tool declarations to `_RELEASE_TOOLS`',
+                         f'pi_tools_dump.py --image IMAGE > /tmp/pi-tools-{TARGET}.json',
+                         'pi_release_adopt.py apply --intake DIR --tools-dump FILE',
                          '```python\n' + draft['registry_entry_source'] + '\n```',
-                         f'profile.pi-{TARGET}.json', f'--freeze {TARGET}', f'--release {TARGET}'):
+                         f'profile.pi-{TARGET}.json', f'--release {TARGET}'):
             self.assertIn(expected, packet)
         self.assertNotIn('example.invalid', packet)
 
     def test_draft_does_not_load_when_the_schema_builder_is_gone(self):
-        dropped = dict(TARGET_FILES, **{PACKAGE: manifest({'@earendil-works/pi-ai': '7.2.0', 'undici': '8.12.3'},
+        dropped = dict(TARGET_FILES, **{PACKAGE: manifest({'@earendil-works/pi-ai': TARGET, 'undici': '8.12.3'},
                                                           engines={'node': '>=22.19.0'})})
         self.world.populate(target_files=dropped)
         report, draft = intake.intake(self.world.upstream(), TARGET, baseline(), check_tarball=False)
@@ -369,7 +372,7 @@ class PiReleaseIntakeTest(unittest.TestCase):
             (root / 'tools/validation/vendored.py').write_text("'7.1.0'\n")
             (root / 'tests').mkdir()
             (root / 'tests/data.bin').write_bytes(b'\xff\xfe7.1.0')
-            found = intake.repository_mentions(root, BASE)
+            found = intake.repository_mentions(root, '7.1.0')
         self.assertEqual(found, {'code': [{'path': 'skill/runtime/contracts.py', 'lines': 1}],
                                  'docs': [{'path': 'skill/README.md', 'lines': 1}]})
 

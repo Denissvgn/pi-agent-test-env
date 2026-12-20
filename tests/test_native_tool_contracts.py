@@ -16,25 +16,11 @@ import prompt_contract
 import release_contracts
 from tool_budgets import BudgetLedger
 
-# Independently captured from exact source expressions evaluated with the
-# SHA512-verified TypeBox1.3.27 distribution pinned by both upstream lockfiles.
-SCHEMA_HASHES = {
-    'read': '5fad0fa7493528bc4284f5c447781325f67099f5fc018206efdc461d33962e85',
-    'write': '7e51d1de0f2ccb5fe8de82d51ee3a1d9065e3c4f7c53497ce12f283d6f2f5aa0',
-    'edit': '394741d0cb4c9a6fe96d3275897405c8b13a1c7ff712426a942c10d484993fa1',
-    'bash': '854beb37435894c8f97dcad8d4610c0ea1458b57a6a8d4bb5b0ea435cdaa5893',
-    'grep': '1719e16b7adf706f60c917518c56a1aff9dfd765ed2041895287f0eee07dfa47',
-    'find': 'de399f2b4b2fc8a8b3ab87c0f9dba39d882b9c2085153c23ee32fef53c48efba',
-    'ls': 'e51884a69b5d7a6a7fe09eda2fe922a38dea8f315af2cc91120d52697f6ab035',
-    'fixture_lookup': '3d82e992e0515b8da1130eb9547031ced3e1f4d31998ddd082ce39c03a3b02dc',
-    'budget_status': 'd746974fa9afd5e951f76f9af38954b0ad7f436f2120dc974da65e5ee39f856f',
-}
-# Pi 1.5.2 rewords grep's glob description; every other declaration matches 1.2.0's.
-SCHEMA_HASHES_BY_RELEASE = {
-    '0.87.1': SCHEMA_HASHES, '1.2.0': SCHEMA_HASHES,
-    '1.5.2': {**SCHEMA_HASHES, 'grep': '3d88e5a6120e825d3fde08ed0592c1fb973c08538c835dc65d098402c55f32c5'},
-}
+# The schema hashes of the first three releases were independently captured from exact source
+# expressions evaluated with the SHA512-verified TypeBox 1.3.27 distribution pinned by the
+# upstream lockfiles. They are frozen with the identities; a later release adds its own line.
 from test_release_registry import REVIEWED_IDENTITIES  # noqa: E402
+SCHEMA_HASHES_BY_RELEASE = {release: value['tool_schemas'] for release, value in REVIEWED_IDENTITIES.items()}
 REGISTRY_HASHES = {release: value['native_tools'] for release, value in REVIEWED_IDENTITIES.items()}
 
 
@@ -54,7 +40,7 @@ class NativeToolContractTests(unittest.TestCase):
                 self.assertEqual(set(native.identity(release)), {'id', 'revision', 'sha256'})
                 self.assertEqual(current['upstream_commit'], release_contracts.contract(release)['upstream_commit'])
                 self.assertFalse(current['native_qualified'])
-                self.assertEqual(current['typebox']['version'], '1.3.27')
+                self.assertEqual(current['typebox'], release_contracts.entry(release)['typebox'])
         self.assertNotEqual(native.identity('0.87.1'), native.identity('1.2.0'))
 
     def test_real_required_numeric_and_extra_field_semantics_are_not_normalized(self):

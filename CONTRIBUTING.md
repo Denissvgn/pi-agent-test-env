@@ -101,30 +101,64 @@ repository files that name the base release.
 
 The packet narrows the review; it does not replace it. Provenance signatures
 are not verified, the release-note filter is a heuristic, and unchanged pins do
-not prove unchanged behavior. `draft-contract.json` and the packet hold a draft
-registry entry: the target's commit, source and package pins and fixture
-profile, plus the base entry's behavior fields, marked unreviewed. The packet says whether the entry
-loads as written. Read every changed file, decide each carried-over field and
-record the result in a `PI-<release>.md` reference. Then:
+not prove unchanged behavior. `draft-contract.json` holds a draft registry
+entry: the target's commit, source and package pins and fixture profile, plus
+the base entry's behavior fields, marked unreviewed. The packet says whether the
+entry loads as written and whether step 3 is needed. Then:
 
-1. Append the reviewed entry to `_REVIEWED` in `skill/runtime/release_contracts.py`.
-   The module refuses an incomplete, malformed or out-of-order entry when it loads.
-2. Add the release's tool declarations to `_RELEASE_TOOLS` in
-   `skill/runtime/native_tool_contracts.py`, compared with a live `getAllTools()`
-   dump of an image built for the release (**needs Docker** to build and run that
-   image); the module refuses a reviewed release without them. [PI-1.5.2.md](skill/references/PI-1.5.2.md) records how.
-3. Add `skill/assets/profiles/fixture-lookup/profile.pi-<release>.json` and add
-   the release to the `pi_release` check in `skill/runtime/tool-budget.mjs`.
-4. Append the line that `python3 tests/test_release_registry.py --freeze <release>`
-   prints to `REVIEWED_IDENTITIES`. Never edit an earlier line: receipts bind
-   those identities.
-5. Update the documentation, add a changelog fragment and regenerate
-   `skill/MANIFEST.sha256`, because steps 1–3 change files under `skill/`.
+1. Review the packet: read every changed file and resolve every blocking and
+   contract finding. A blocking finding needs a new intake.
+2. Confirm the entry in `draft-contract.json`: decide each carried-over field in
+   `registry_entry`, then take its name out of `unreviewed_fields`, and take each
+   resolved finding out of `open_items`. The adoption refuses what is left there. It
+   also refuses an entry that lacks a pin of the base, unless `dropped_pins` names it.
+3. Only when the sources of the tool declarations changed, dump the live
+   `getAllTools()` of an image built for the release (**needs Docker** to build
+   and run that image):
 
-The maintainer suite fails until steps 1–4 are complete. A stable claim still
-needs a native campaign on exact images (**needs Docker** and a person; see
-below). The native campaigns qualify only the newest reviewed release unless
-`--release` names others (see the campaign table); qualifying every reviewed
+   ```bash
+   docker build -f skill/docker/Dockerfile -t pi-review:1.6.0 --build-arg PI_VERSION=1.6.0 \
+     --build-arg BASE_IMAGE="$(python3 -c 'import json; print(json.load(open("skill/docker/pins.json"))["base_image"])')" \
+     skill/docker
+   python3 tools/pi_tools_dump.py --image pi-review:1.6.0 > /tmp/pi-tools-1.6.0.json
+   ```
+
+   These two commands were never run against a real image so far: the dump tool was
+   tested with a fake docker only. Compare its first real dump with the upstream sources.
+
+4. Run the adoption, with `--tools-dump /tmp/pi-tools-1.6.0.json` after step 3:
+
+   ```bash
+   python3 tools/pi_release_adopt.py apply --intake /tmp/pi-intake-1.6.0
+   ```
+
+5. Update the documentation: record the review in `skill/references/PI-<release>.md`,
+   as [PI-1.5.2.md](skill/references/PI-1.5.2.md) does, and name the release where the
+   reviewed releases are listed. Add a changelog fragment and regenerate
+   `skill/MANIFEST.sha256`, because steps 4 and 5 change files under `skill/`.
+
+One hand edit stays: `test_there_are_three_reviewed_releases` in
+`tests/test_contributor_rules.py` fails after an adoption. Change its number together
+with every sentence of this document that counts the reviewed releases, and compute the
+campaign numbers for all reviewed releases again; the tests beside it check them.
+
+`apply` adds the entry to `skill/runtime/release_contracts.py`, the tool
+declarations, the fixture profile, the release list in `tool-budget.mjs` and the
+frozen identities. It prints the diff and writes either all of it or nothing;
+running it again changes nothing. Without a
+dump the new release keeps the declarations of its base, which is allowed only when
+the pinned files in `packages/coding-agent/src/core/tools` and the TypeBox pin are
+the same. `python3 tools/pi_release_adopt.py check`, which the suite and CI run,
+fails when a derived file differs from the registry and names the command that
+repairs it.
+
+Never edit or remove a line of `tests/fixtures/reviewed-identities.json`: receipts
+bind those identities. CI compares the file with the commit before, and the suite
+with `main` where Git has it.
+
+A stable claim still needs a native campaign on exact images (**needs Docker** and
+a person; see below). The native campaigns qualify only the newest reviewed release
+unless `--release` names others (see the campaign table); qualifying every reviewed
 release at once exceeds the indexed campaign's launch ceiling.
 
 ## Native qualification campaigns
