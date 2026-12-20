@@ -244,23 +244,42 @@ def remove_below(parent, name):
 
 # Score copies of one run ---------------------------------------------------------------------------
 
+def _copies(attempt):
+    return attempt.record.setdefault('score_copies', {'kept': False, 'removed': [], 'failed': [], 'stayed': []})
+
+
+def keep_score_copy(attempt, name, reason):
+    """Name a copy that stays in the run directory, and why."""
+    _copies(attempt)['stayed'].append({'name': name, 'reason': reason})
+
+
 def drop_score_copy(args, attempt, name, note=None):
     """Remove the copy `name` of the run directory unless --keep-score-copies asked to keep it.
 
-    It never raises and never changes how the run ends: a copy that cannot be removed stays, is named in
-    the record under score_copies and is noted on stderr."""
-    record = attempt.record.setdefault('score_copies', {'kept': False, 'removed': [], 'failed': []})
+    It never raises and never changes how the run ends: a copy that cannot be removed stays and is named
+    in the record under score_copies (`failed` with the errno name, `stayed` with the reason) and on
+    stderr. Every copy that stays is under `stayed`."""
+    record = _copies(attempt)
     if getattr(args, 'keep_score_copies', False):
         record['kept'] = True
+        if os.path.lexists(attempt.root / name):
+            keep_score_copy(attempt, name, 'keep-score-copies')
         return
     try:
         with resources.deferred_interrupts():
             removed = remove_below(attempt.root, name)
     except (OSError, StoreError) as exc:
-        record['failed'].append({'name': name, 'error': error_name(exc) if isinstance(exc, OSError) else exc.reason})
+        cause = error_name(exc) if isinstance(exc, OSError) else exc.reason
+        record['failed'].append({'name': name, 'error': cause})
+        keep_score_copy(attempt, name, 'removal-failed')
         if note:
-            note(f'Could not remove {name} from the run directory ({record["failed"][-1]["error"]}); '
-                 'it stays there and `runs prune` removes it with the run.')
+            if cause in ('too-deep', 'unreadable', 'other-device', 'changed'):
+                advice = (f'remove {name} from the run directory yourself: `runs prune` leaves a run whose tree '
+                          'it cannot read in full')
+            else:
+                advice = (f'remove {name} from the run directory yourself, or fix the cause and let '
+                          '`runs prune` remove it with the run')
+            note(f'Could not remove {name} ({cause}); {advice}.')
         return
     if removed:
         record['removed'].append(name)

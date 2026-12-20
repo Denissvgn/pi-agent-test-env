@@ -2470,6 +2470,11 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
             results.append(result);results.extend(skipped('user_cancelled',index+1))
             summary['scoring'].update(status='cancelled',reason='user_cancelled',results=results)
             save(runroot/label/'score.json',result)
+            # The stage records its own cleanup when it is interrupted: a confirmed one frees the copy.
+            try:observed=controls.read(runroot/label/'process.json')
+            except (OSError,ValueError,controls.ControlError):observed={}
+            if isinstance(observed,dict) and observed.get('cleanup_confirmed') is True:run_store.drop_score_copy(args,attempt,copy_root.name,note)
+            else:run_store.keep_score_copy(attempt,copy_root.name,'cancelled-cleanup-unconfirmed')
             raise
         except (OSError,LabError,controls.ControlError):
             # A launch/cleanup exception cannot authorize another runtime stage.
@@ -2485,6 +2490,7 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
         summary['scoring']['results']=list(results);attempt.persist()
         # Only a confirmed cleanup frees the copy: until then a container may still hold it.
         if process.get('cleanup_confirmed') is True:run_store.drop_score_copy(args,attempt,copy_root.name,note)
+        else:run_store.keep_score_copy(attempt,copy_root.name,'cleanup-unconfirmed')
         if process.get('cleanup_confirmed') is not True:
             results.extend(skipped('cleanup_unconfirmed',index+1));break
     summary['scoring'],summary['task_result']=scoring.aggregate(results)

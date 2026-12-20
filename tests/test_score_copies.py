@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -43,13 +44,17 @@ class Case(unittest.TestCase):
             del os.environ[name]
 
     def run_suite(self, keep=False, cleanup=lambda label: True, cancel_at=None, post_cancel=False, mutate_plan=None,
-                  remove_subject=None):
+                  remove_subject=None, confirmed_on_cancel=False, missing_cwd=False):
         """One run with three checks; every check writes into its own copy, as a real check may."""
         args = fixture(self.top)
         args.keep_score_copies = keep
         args.score_after_cancel = post_cancel
         plan = json.loads(Path(args.plan).read_text())
         plan['checks'] = [{'name': f'check{index}', 'argv': ['true']} for index in range(CHECKS)]
+        if missing_cwd:
+            plan['checks'][1]['cwd'] = 'sub'
+            (self.top / 'project' / 'sub').mkdir()
+            (self.top / 'project' / 'sub' / 'f').write_text('x')
         lab.save(Path(args.plan), plan)
         (self.top / 'project' / 'big.bin').write_bytes(b'x' * 300_000)
         self.seen = []
@@ -59,6 +64,8 @@ class Case(unittest.TestCase):
             self.seen.append((label, workspace.name))
             if label.startswith('agent'):
                 (workspace / 'answer.txt').write_text('42')
+                if missing_cwd:
+                    shutil.rmtree(workspace / 'sub')
                 if cancel_at == 'agent':
                     # A parent-owned receipt of the interrupted stage, as a real interrupt leaves it.
                     stage_id = str(uuid.uuid4())
@@ -77,6 +84,9 @@ class Case(unittest.TestCase):
                 if remove_subject:
                     remove_subject(workspace)
                 if cancel_at == label:
+                    if confirmed_on_cancel:  # the interrupted stage recorded that its container is gone
+                        lab.save(run / label / 'process.json', {'exit_code': 130, 'started': True, 'cancelled': True,
+                                                                'cleanup_confirmed': True})
                     raise KeyboardInterrupt
                 return {'exit_code': 0, 'cleanup_confirmed': cleanup(label)}
             return {'exit_code': 0, 'cleanup_confirmed': True}
@@ -112,7 +122,11 @@ class ScoreCopyTests(Case):
     def test_keep_score_copies_leaves_every_copy_and_the_larger_size(self):
         result = self.run_suite(keep=True)
         self.assertEqual(self.left(), ['score-subject-0', 'score-subject-1', 'score-subject-2', 'score-workspace'])
-        self.assertEqual(result['score_copies'], {'kept': True, 'removed': [], 'failed': []})
+        self.assertEqual(result['score_copies']['removed'], [])
+        self.assertEqual(sorted((row['name'], row['reason']) for row in result['score_copies']['stayed']),
+                         [('score-subject-0', 'keep-score-copies'), ('score-subject-1', 'keep-score-copies'),
+                          ('score-subject-2', 'keep-score-copies'), ('score-workspace', 'keep-score-copies')])
+        self.assertTrue(result['score_copies']['kept'])
         self.assertEqual((self.run_dir / 'score-subject-1' / 'cache' / 'out.bin').stat().st_size, 100_000)
         kept = result['disk_bytes']
         # The same run without the option is smaller by every copy: four trees of the project and three caches.
@@ -190,6 +204,42 @@ class ScoreCopyTests(Case):
         self.top.mkdir()
         result = self.run_suite(cancel_at='agent', post_cancel=True, keep=True)
         self.assertEqual(self.left(), ['score-subject-0', 'score-subject-1', 'score-subject-2', 'score-workspace'])
+
+    def test_the_copy_of_a_cancelled_check_goes_when_its_container_is_confirmed_gone_and_stays_with_a_reason_otherwise(self):
+        result = self.run_suite(cancel_at='check-2-check1', confirmed_on_cancel=True)
+        self.assertEqual(self.left(), [])
+        self.assertEqual(result['score_copies']['stayed'], [])
+        self.assertIn('score-subject-1', result['score_copies']['removed'])
+        self.top = self.top / 'second'
+        self.top.mkdir()
+        result = self.run_suite(cancel_at='check-2-check1')
+        self.assertEqual(self.left(), ['score-subject-1'])
+        self.assertEqual(result['score_copies']['stayed'], [{'name': 'score-subject-1', 'reason': 'cancelled-cleanup-unconfirmed'}])
+
+    def test_every_copy_that_stays_is_named_with_its_reason(self):
+        result = self.run_suite(cleanup=lambda label: not label.startswith('check-2'))
+        self.assertEqual(result['score_copies']['stayed'], [{'name': 'score-subject-1', 'reason': 'cleanup-unconfirmed'}])
+        self.assertEqual(self.left(), ['score-subject-1'])
+        self.top = self.top / 'second'
+        self.top.mkdir()
+        with mock.patch.object(run_store, 'remove_below', side_effect=PermissionError(13, 'denied')):
+            result = self.run_suite()
+        self.assertEqual(sorted(row['name'] for row in result['score_copies']['stayed']), self.left())
+        self.assertEqual({row['reason'] for row in result['score_copies']['stayed']}, {'removal-failed'})
+
+    def test_the_copy_of_a_check_whose_directory_is_missing_is_removed(self):
+        result = self.run_suite(missing_cwd=True)
+        self.assertEqual(self.left(), [])
+        self.assertIn('score-subject-1', result['score_copies']['removed'])
+        self.assertEqual(result['checks'][1]['scorer']['reason'], 'check-target-missing')
+        self.assertFalse(any(label == 'check-2-check1' for label, _ in self.seen), 'that check was never started')
+
+    def test_the_note_about_a_copy_that_cannot_be_removed_gives_advice_that_can_be_followed(self):
+        with mock.patch.object(run_store, 'remove_below', side_effect=run_store.StoreError('deep', 'too-deep')):
+            self.run_suite()
+        text = self.err.getvalue()
+        self.assertIn('remove score-subject-0 from the run directory yourself', text)
+        self.assertNotIn('`runs prune` removes it with the run', text)
 
     def test_a_cancellation_without_scoring_leaves_no_score_directory(self):
         result = self.run_suite(cancel_at='agent')
