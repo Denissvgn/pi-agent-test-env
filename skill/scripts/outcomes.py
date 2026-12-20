@@ -16,6 +16,7 @@ import secret_store
 from resources import admission_diagnostic
 from application_credentials import CredentialError, Redactor
 import key_rules
+import run_store
 
 
 def _budget_cause(exc):
@@ -91,7 +92,7 @@ def initial():
             'scoring':{'status':'not_started','reason':None,'results':[]},
             'task_result':{'status':'unknown','score':None,'test_counts':None},
             'assistance':{'status':'autonomous','intervention_ids':[]},
-            'protected_inputs':{'status':'unknown'},'changes':None,'agents':[],'checks':[],'sealed':False}
+            'protected_inputs':{'status':'unknown'},'changes':None,'agents':[],'checks':[],'sealed':False,'disk_bytes':None}
 
 
 def status(record):
@@ -548,6 +549,10 @@ class Attempt:
             try:self.record['usage_summary']=usage_summary(self.record,stage_observations(self.root))
             except (KeyError,TypeError,ValueError,AttributeError):self.record['usage_summary']={'schema':1,'stages':[]}
             self.record['verdict']=verdict(self.record)
+            # The space the run directory takes now, before result.json exists: neither it nor the summary
+            # that is rewritten after the seal is counted. A tree that cannot be measured leaves null.
+            try:self.record['disk_bytes']=run_store.disk_bytes(self.root)
+            except (OSError,ValueError,run_store.StoreError):self.record['disk_bytes']=None
             self.record.update(sealed=True,finished_at=controls.now())
             encoded=(json.dumps(self.record,ensure_ascii=False,indent=2)+'\n').encode()
             temp=path.with_name('.result-'+uuid.uuid4().hex)

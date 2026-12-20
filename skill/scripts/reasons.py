@@ -248,6 +248,12 @@ TABLE = (
            'The command line asks for something the command does not support.',
            ('Read the message, correct the options (a run needs --project and one of --plan or '
             '--compiled-plan) and re-run.')),
+    Reason('invalid-defaults', CONFIGURATION,
+           'A defaults file, a PI_LAB_ variable or a --config option is not valid, or names something it may not set.',
+           ('Fix the file or the variable that the message names, or pass the option on the command line, which '
+            'wins over both. `defaults show` prints what is in effect and where each value comes from. A project '
+            'file (pi-lab.json) may set only profile, resources and exclude; the image, the platform, the network, '
+            'the results directory, host_gateway and the session come from you.')),
     Reason('dry-run-unsupported', CONFIGURATION,
            'A dry run cannot show this run without contacting the host, so it shows nothing.',
            ('Run without --dry-run, or check the plan with `validate-plan`. A dry run cannot show a '
@@ -375,7 +381,9 @@ TABLE = (
     Reason('endpoint-unreachable', ENDPOINT,
            'The model server could not be reached.',
            ('Check the model server is running and listens on the LAN interface, the firewall allows the '
-            'port, and the base_url host/port are right. ' + _NETWORK_SANDBOX_HINT)),
+            'port, and the base_url host/port are right. Inside Docker, localhost and 127.0.0.1 are the '
+            'container itself: reach a server on this host as host.docker.internal, on Linux with --host-gateway. '
+            + _NETWORK_SANDBOX_HINT)),
     Reason('endpoint-redirected', ENDPOINT,
            'The model server answered with a redirect, which is never followed because the key would go with it.',
            ('Put the final address of the server into base_url, and into host_base_url when it is set. A '
@@ -406,6 +414,14 @@ TABLE = (
            ('The base URL is not an http(s) URL that ends in /v1 without credentials, query or '
             'fragment.'),
            'Pass a base URL of the form scheme, host, optional port and /v1, without credentials, query or fragment.'),
+    Reason('base-url-loopback', CONFIGURATION,
+           'The base URL of the saved model environment is a loopback address, which inside Docker is the container.',
+           ('Pass host.docker.internal with the same port as the host of --base-url, on Linux together with '
+            '--host-gateway, and keep the loopback address as --host-base-url.')),
+    Reason('context-unknown', CONFIGURATION,
+           'The context window of the model is not given and the server does not report it.',
+           ('Pass --context-window with the context that the server loaded, and --max-tokens with the reply '
+            'cap, to `env save`.')),
     Reason('context-too-small', CONFIGURATION,
            'The context window of the model is smaller than the endpoint requires.',
            ('Load the model with a larger context window or lower context_window and max_tokens in '
@@ -643,6 +659,16 @@ TABLE = (
            'The change could not be written completely.',
            ('Read apply.json in the run directory: it lists what was applied and what was not. Fix the '
             'cause in the message and restore the project with your version control before you try again.')),
+    Reason('run-busy', INFRASTRUCTURE,
+           'Another `runs prune` works in this results directory, or `runs prune` is removing the run that apply was given.',
+           ('Wait until the other command has ended, then repeat this one. If `runs prune` removed the run, '
+            'it is gone: run the plan again.')),
+    Reason('prune-incomplete', INFRASTRUCTURE,
+           'A run that `runs prune` selected could not be removed completely, or a removal that was cut short could not be finished.',
+           ('Repeat `runs prune --yes`: a run that is only partly removed is hidden and has lost its seal, and the next '
+            'prune finishes it. If the same row fails again, fix the cause that it names, or remove the directory that '
+            '`left` names yourself. A run that changed meanwhile is not an '
+            'error: it is listed under skipped.')),
 )
 
 

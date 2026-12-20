@@ -18,6 +18,8 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import lab_env
 import pi_lab as lab
 
+# The address of the fake server inside a container; the host reaches it at its own loopback address.
+CONTAINER_URL = 'http://model-server:8080/v1'
 MODELS = {'data': [
     {'id': 'alpha', 'owned_by': 'me', 'meta': {'n_ctx_train': 40960, 'n_params': 7_000_000_000}},
     {'id': 'beta', 'max_model_len': 8192},
@@ -98,7 +100,7 @@ class EnvTestCase(unittest.TestCase):
             return code, text
 
     def save(self, session='s1', **extra):
-        args = ['save', '--base-url', self.server.url, '--model', 'alpha', '--api-key-env', 'TEST_LAB_API_KEY',
+        args = ['save', '--base-url', CONTAINER_URL, '--host-base-url', self.server.url, '--model', 'alpha', '--api-key-env', 'TEST_LAB_API_KEY',
                 '--context-window', '16384', '--max-tokens', '2048', '--session', session]
         return self.env(*args, *extra.get('more', []))
 
@@ -128,7 +130,7 @@ class SessionGateTests(EnvTestCase):
 
     def test_changed_environment_invalidates_confirmation(self):
         self.save('s1')
-        self.env('save', '--base-url', self.server.url, '--model', 'beta', '--api-key-env', 'TEST_LAB_API_KEY',
+        self.env('save', '--base-url', CONTAINER_URL, '--host-base-url', self.server.url, '--model', 'beta', '--api-key-env', 'TEST_LAB_API_KEY',
                  '--context-window', '4096', '--max-tokens', '512')  # no --session: nothing confirmed
         code, report = self.env('status', '--session', 's1')
         self.assertEqual(report['state'], 'needs-confirmation')
@@ -222,13 +224,13 @@ class DiscoveryAndSaveTests(EnvTestCase):
                 lab_env.normalize_base_url(bad)
 
     def test_save_rejects_invalid_values_without_writing(self):
-        code, report = self.env('save', '--base-url', self.server.url, '--model', 'alpha',
+        code, report = self.env('save', '--base-url', CONTAINER_URL, '--host-base-url', self.server.url, '--model', 'alpha',
                                 '--api-key-env', 'TEST_LAB_API_KEY', '--context-window', '100', '--max-tokens', '200')
         self.assertEqual(report['reason'], 'invalid-endpoint')
         self.assertFalse(lab_env.endpoint_path().exists())
 
     def test_save_refuses_unlisted_model(self):
-        code, report = self.env('save', '--base-url', self.server.url, '--model', 'ghost',
+        code, report = self.env('save', '--base-url', CONTAINER_URL, '--host-base-url', self.server.url, '--model', 'ghost',
                                 '--api-key-env', 'TEST_LAB_API_KEY', '--context-window', '4096', '--max-tokens', '512')
         self.assertEqual(report['reason'], 'model-not-found')
         self.assertFalse(lab_env.endpoint_path().exists())
@@ -236,7 +238,7 @@ class DiscoveryAndSaveTests(EnvTestCase):
     def test_no_auth_stores_dummy_key_and_no_secret_in_files(self):
         self.server.require_key = ''
         del os.environ['TEST_LAB_API_KEY']
-        code, report = self.env('save', '--base-url', self.server.url, '--model', 'alpha',
+        code, report = self.env('save', '--base-url', CONTAINER_URL, '--host-base-url', self.server.url, '--model', 'alpha',
                                 '--api-key-env', 'PI_API_KEY', '--context-window', '4096', '--max-tokens', '512',
                                 '--no-auth', '--session', 's1')
         self.assertEqual(code, 0, report)

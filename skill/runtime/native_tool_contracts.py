@@ -199,6 +199,12 @@ _RELEASE_TOOLS = {
                        "Filter files by glob pattern, relative to path, e.g. '*.ts', 'src/**/*.ts' or "
                        "'**/*.spec.ts'. A pattern without '/' matches file names at any depth"),
 }
+# Releases added by the adoption tool, oldest first: the earlier reviewed release whose
+# declarations the new one keeps, and the complete declaration of each tool that differs.
+_ADOPTED_TOOLS = {
+}
+for _name, (_base, _changed) in _ADOPTED_TOOLS.items():
+    _RELEASE_TOOLS[_name] = {**_RELEASE_TOOLS[_base], **_changed}
 if set(_RELEASE_TOOLS) != set(release_contracts.RELEASES):
     raise ValueError('Every reviewed Pi release needs its reviewed native tool declarations')
 

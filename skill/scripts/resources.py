@@ -324,7 +324,10 @@ def validate_policy(value):
 
 def requested_policy(args):
     try:
-        value = json.loads(Path(args.resources).expanduser().read_text()) if getattr(args, 'resources', None) else {}
+        # A policy that a defaults layer named was read and checked once, when the defaults were applied: that is the one used.
+        kept = getattr(args, '_defaults_policy', None)
+        value = copy.deepcopy(kept) if kept is not None else (
+            json.loads(Path(args.resources).expanduser().read_text()) if getattr(args, 'resources', None) else {})
     except (OSError, ValueError) as exc:
         raise AdmissionError('resource-policy-invalid', str(exc)) from None
     result = validate_policy(value)

@@ -20,7 +20,7 @@ does not exercise them.
 | Unattended-wrapper additions (4.11.0): `--network endpoint-only`, `verdict` and `usage_summary`, run budget options, lock holder report, run labels, `leftovers` and `cleanup --run` | Experimental; offline tests, and for `endpoint-only` a real-model smoke on Docker Desktop for macOS. Not exercised by the release campaign, apart from `verdict` and `usage_summary` being recorded for every run |
 | Pi 1.2.0 | Reviewed contract unchanged; deferred, last qualified for 4.9.1 on earlier code |
 | Pi 0.87.1 | Reviewed contract unchanged; deferred, last qualified for 4.5.0 on earlier code |
-| Native AMD64 | Unqualified, including the AMD64 `fd` build |
+| Native AMD64 | Unqualified, including the AMD64 `fd` build; the core image with Pi 1.5.2 is verified in CI with a scripted model |
 | Host Python 3.10 and 3.11 | Deferred: the supported floor is 3.12 and release checks no longer run on them; `doctor` fails on them |
 | Repeated-tool-call guard (4.9.1) | Always on; stopped no stage in the release campaign, and its stop path is covered by offline tests |
 | Direct-endpoint `transient_retries` (4.9.1) | Experimental, for Pi 1.2.0 and 1.5.2; offline tests only, not exercised by the release campaign |
@@ -598,8 +598,9 @@ package metadata.
 
 Application browser flows, comprehensive WebGL tests, native AMD64 execution,
 forced live OOM, image input, broader child integrations and unavailable parent
-discovery remain unqualified. Pi 0.87.1 was not requalified for 4.9.0 to 4.11.0,
-and Pi 1.2.0 was deferred for 4.10.0 and 4.11.0.
+discovery remain unqualified. On native AMD64 the core image is verified in CI
+with a scripted model, which is no qualification. Pi 0.87.1 was not requalified
+for 4.9.0 to 4.11.0, and Pi 1.2.0 was deferred for 4.10.0 and 4.11.0.
 Requested or observed reasoning/sampling settings do not establish server
 enforcement, weights identity, deterministic replay or inference timing.
 Container resource limits do not cap the model server or unrelated host
@@ -612,8 +613,9 @@ reviewers fell back to `ls` and `grep` and completed. From 4.9.1 the supplied
 recipe installs a pinned upstream `fd` 10.5.0 instead: Debian bookworm's
 `fd-find` (8.6.0) predates `--no-require-git`, which `find` passes outside git
 repositories. The 4.9.1 to 4.11.0 release campaigns used it natively on ARM64;
-the AMD64 build is unqualified. A reused image keeps its own tools, so grant
-`ls` and `grep` with `find` unless the image provides `fd` 8.7.0 or later.
+the AMD64 build is unqualified: CI only installs and starts it. A reused image
+keeps its own tools, so grant `ls` and `grep` with `find` unless the image
+provides `fd` 8.7.0 or later.
 
 Read [SECURITY.md](references/SECURITY.md), [PI-COMPATIBILITY.md](references/PI-COMPATIBILITY.md)
 and [VALIDATION.md](VALIDATION.md) for operational requirements and evidence limits.

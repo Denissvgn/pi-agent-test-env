@@ -4,7 +4,7 @@ Read site by site: what went wrong, whose fault it is (the caller's input is con
 runner itself is infrastructure) and so which code the site carries. '<computed>' marks a code that the site
 computes; those are checked where they are computed."""
 
-FILES = ('application_dispatch.py', 'builder.py', 'egress.py', 'experiments.py', 'input_rules.py', 'pi_lab.py', 'run_changes.py', 'run_preview.py', 'run_report.py', 'run_validation.py', 'segments.py', 'stage_control.py')
+FILES = ('application_dispatch.py', 'builder.py', 'cli_defaults.py', 'egress.py', 'experiments.py', 'input_rules.py', 'pi_lab.py', 'run_changes.py', 'run_preview.py', 'run_report.py', 'run_validation.py', 'runs_command.py', 'segments.py', 'stage_control.py')
 
 SITES = {
     ('application_dispatch.py', '_reserved_outputs', "'Declared output already exists'"): (('invalid-plan',), ('configuration',)),
@@ -25,6 +25,7 @@ SITES = {
     ('builder.py', 'limited_build', "f'Image build failed ({result.returncode}); no unrestricted build fall"): (('image-build-failed',), ('infrastructure',)),
     ('builder.py', 'verify_builder', "'BuildKit CPU quota was not applied; refusing the build'"): (('image-build-failed',), ('infrastructure',)),
     ('builder.py', 'verify_builder', "'BuildKit memory/swap quota was not applied; refusing the build'"): (('image-build-failed',), ('infrastructure',)),
+    ('cli_defaults.py', 'refusal', 'message'): (('invalid-defaults',), ('configuration',)),
     ('egress.py', '__init__', "'The endpoint-only mode needs an immutable image identifier'"): (('internal-error',), ('infrastructure',)),
     ('egress.py', '_blocker', 'message'): (('<computed>',), ('',)),
     ('egress.py', '_failure', "text + '; no key was passed to a container'"): (('egress-not-contained',), ('infrastructure',)),
@@ -154,7 +155,7 @@ SITES = {
     ('input_rules.py', 'read_prompt', "'Prompt file must be a string path'"): (('invalid-plan',), ('configuration',)),
     ('input_rules.py', 'refuse', "f'The prompt file of agent {agent} {rule}'"): (('invalid-plan',), ('configuration',)),
     ('input_rules.py', 'refuse_expanded_secrets', "f'${{{name}}} is not expanded: its value is the key of this endpoint o"): (('invalid-endpoint',), ('configuration',)),
-    ('input_rules.py', 'replace', 'f"${{{name}}} is not expanded: {EXPANSION_RULE}. The value is sent to '): (('invalid-endpoint',), ('configuration',)),
+    ('input_rules.py', 'replace', "f'${{{name}}} is not expanded: {EXPANSION_RULE}. The value is sent to "): (('invalid-endpoint',), ('configuration',)),
     ('input_rules.py', 'replace', "f'${{{name}}} is not expanded: the name says that the variable holds a"): (('invalid-endpoint',), ('configuration',)),
     ('input_rules.py', 'replace', "f'Export {name} or replace the template value before running'"): (('invalid-endpoint',), ('configuration',)),
     ('input_rules.py', 'require_key_name', 'key_name_refusal(name)'): (('invalid-endpoint',), ('configuration',)),
@@ -372,6 +373,7 @@ SITES = {
     ('run_changes.py', 'load_run', "f'The result of the run is not sealed: {lab.printable(str(root))}'"): (('run-not-sealed',), ('configuration',)),
     ('run_changes.py', 'load_run', "f'The run ended as {status}, not PASS'"): (('run-not-passed',), ('configuration',)),
     ('run_changes.py', 'load_run', "f'The run has no sealed result yet: {lab.printable(str(root))}'"): (('run-not-sealed',), ('configuration',)),
+    ('run_changes.py', 'hold_run', "'Another command is working on this run directory: `runs prune` may be"): (('run-busy',), ('infrastructure',)),
     ('run_changes.py', 'lock', "'Another apply is writing to this project'"): (('project-busy',), ('infrastructure',)),
     ('run_changes.py', 'open_project', "f'The project cannot be opened: {cause(exc)}'"): (('invalid-project',), ('configuration',)),
     ('run_changes.py', 'open_workspace', "f'workspace/ of the run cannot be opened: {cause(exc)}'"): (('workspace-changed',), ('configuration',)),
@@ -398,6 +400,12 @@ SITES = {
     ('run_validation.py', '_plan', 'lab.load_environment'): (('invalid-environment-file',), ('configuration',)),
     ('run_validation.py', '_plan', 'lab.load_plan'): (('invalid-plan',), ('configuration',)),
     ('run_validation.py', 'check', "'run needs ' + ' and '.join(missing)"): (('invalid-arguments',), ('configuration',)),
+    ('runs_command.py', '__init__', "'--results-dir is not a directory that can be read'"): (('run-not-found',), ('configuration',)),
+    ('runs_command.py', '__init__', "f'The results directory cannot be read: {run_store.error_name(exc)}'"): (('run-not-found',), ('configuration',)),
+    ('runs_command.py', 'prune_runs', "'runs prune needs a rule: --keep N, --older-than DAYS, or both'"): (('invalid-arguments',), ('configuration',)),
+    ('runs_command.py', '_prune', 'f"{len(report[\'failed\'])} run(s) could not be removed completely: " + '): (('prune-incomplete',), ('infrastructure',)),
+    ('runs_command.py', '_results_lock', "'Another `runs prune` is working in this results directory'"): (('run-busy',), ('infrastructure',)),
+    ('runs_command.py', 'show_run', "f'No run named {lab.printable(value)} in {results.path}'"): (('run-not-found',), ('configuration',)),
     ('segments.py', 'activate', "'Segment requires running stage'"): (('internal-error',), ('infrastructure',)),
     ('segments.py', 'execute', "'Cannot continue across Pi release/image/contract identities'"): (('session-unusable',), ('infrastructure',)),
     ('segments.py', 'execute', "'Native accounting unavailable'"): (('accounting-unavailable',), ('infrastructure',)),

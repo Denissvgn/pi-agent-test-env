@@ -54,12 +54,14 @@ import input_rules
 import workspace_patch
 import outcomes
 import reasons
+import run_store
 import scoring
 import segments
 import experiments
 import agent_profiles
 import provenance
 import egress
+import cli_defaults
 from usage_contract import combine as combine_usage, summarize as summarize_usage
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'runtime'))
 import key_rules
@@ -70,7 +72,8 @@ from diagnostics import ENVIRONMENT_STATE_CODES, LabError, classify_docker_error
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'runtime'
-DEFAULT_IMAGE = 'pi-agent-tests:core'
+# The name says which Pi release the image is for: the newest reviewed one (an earlier name was pi-agent-tests:core).
+DEFAULT_IMAGE = 'pi-agent-tests:core-%s' % release_contracts.RELEASES[-1]
 DEFAULT_VERSION = ''  # Builds require an explicitly selected, verified Pi version.
 TOOLS = {'read', 'write', 'edit', 'bash', 'grep', 'find', 'ls'}
 EXCLUDES = {'.git', '.pi', '.agents', '.pi-runtime', '.pi-lab', 'node_modules',
@@ -617,7 +620,8 @@ def inspect_image(image: str):
     if getattr(result, 'returncode', 0):
         text = (getattr(result, 'stderr', '') or '') + '\n' + (getattr(result, 'stdout', '') or '')
         if 'no such image' in text.lower():
-            raise LabError(f'Image not present locally: {image}', 'image-missing', remedy('image-missing', image=image))
+            raise LabError(f'Image not present locally: {image}', 'image-missing',
+                           remedy('image-missing', image=image) + cli_defaults.image_hint(sys.modules[__name__], image))
         raise docker_failure('Image inspection failed', getattr(result, 'stderr', '') or text, classify_docker_error(text))
     return result
 
@@ -732,9 +736,10 @@ def ensure_image(args) -> dict:
             try:
                 receipt = probe_image(args, candidate)
                 receipt['release_contract'] = admit_image(receipt, args.pi_version or None)
-                if candidate != args.image:
-                    command(['docker', 'image', 'tag', receipt['id'], args.image])
-                receipt.update(schema=1, document_type='image_receipt', action='reused', alias=args.image, host=host,
+                alias = cli_defaults.reused_name(sys.modules[__name__], args, receipt['release_contract'])
+                if candidate != alias:
+                    command(['docker', 'image', 'tag', receipt['id'], alias])
+                receipt.update(schema=1, document_type='image_receipt', action='reused', alias=alias, host=host,
                                package_list_sha256=receipt['capabilities'].get('package_list_sha256'))
                 if args.receipt:
                     save(checked_path(Path(args.receipt)), receipt)
@@ -1907,7 +1912,9 @@ def resolve_endpoint_path(args) -> Path:
     if getattr(args, 'endpoint', None):
         return checked_path(Path(args.endpoint))
     try:
-        return lab_env.require_ready(getattr(args, 'session', None), getattr(args, 'secrets_dir', None))
+        saved = lab_env.require_ready(getattr(args, 'session', None), getattr(args, 'secrets_dir', None))
+        lab_env.use_saved_host_gateway(args)
+        return saved
     except lab_env.EnvError as exc:
         steps = {'needs-session': 'Run `env new-session`, keep the id for this conversation, pass --session ID.',
                  'no-environment': 'Run the environment setup flow: `env discover`, user picks a model, `env save`.',
@@ -2037,6 +2044,7 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
     args._attempt_identity={k:attempt.record[k] for k in ('run_id','attempt_id')}
     import resources;resources.describe_holder(run_id=attempt.record['run_id'])
     attempt.record['probe_receipt_contract']=1
+    if getattr(args,'_cli_defaults',None):attempt.record['cli_defaults']=args._cli_defaults  # the same dict: a saved host mapping that is applied later updates it
     attempt.persist()
     try:
         attempt.record['infrastructure']['phase']='admission'
@@ -2304,7 +2312,8 @@ def _execute_suite(args,attempt,smoke=False):
         attempt.process(api)
         if api['exit_code'] or api.get('cleanup_confirmed') is not True:
             refuse_redirect(runroot, 'preflight')
-            raise LabError('Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.', 'preflight-failed')
+            raise LabError('Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.'
+                           + cli_defaults.mapping_hint(args, endpoint), 'preflight-failed')
         if args.profile == 'browser':
             browser_result = run_stage(args, image['id'], runroot, workspace, 'browser',
                                       ['browser'] + (['--webgl'] if args.software_webgl else []), network='none', redaction_secrets=redaction_secrets)
@@ -2399,6 +2408,17 @@ def _execute_suite(args,attempt,smoke=False):
 
 
 def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False,redaction_secrets=()):
+    """Score the stopped workspace, then drop the frozen copy it made (--keep-score-copies keeps it).
+
+    The copy of one check goes as soon as that check's container is confirmed gone; a failure to remove
+    anything is noted and never changes how the run ends."""
+    try:
+        return _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,redaction_secrets)
+    finally:
+        run_store.drop_score_copy(args,attempt,'score-workspace',note)
+
+
+def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,redaction_secrets):
     summary=attempt.record;runroot=attempt.root
     def skipped(reason,start=0):
         rows=[{'schema':1,'scorer_id':t.get('scorer',{}).get('id','command-only'),
@@ -2431,10 +2451,16 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
         label=f'check-{index+1}-{check["name"]}'
         # Every verifier sees the same stopped artifact snapshot in its own copy.
         copy_root=runroot/('score-subject-'+str(index))
-        snapshot(frozen,copy_root,[],args.max_project_mb,score_copy=True,include=getattr(args,'include',None))
-        protected_before=protected_hashes(copy_root,protected)
-        subject=copy_root/check.get('cwd','.')
-        if not subject.resolve().is_relative_to(copy_root.resolve()) or not subject.resolve().is_dir():
+        try:
+            snapshot(frozen,copy_root,[],args.max_project_mb,score_copy=True,include=getattr(args,'include',None))
+            protected_before=protected_hashes(copy_root,protected)
+            subject=copy_root/check.get('cwd','.')
+            runnable=subject.resolve().is_relative_to(copy_root.resolve()) and subject.resolve().is_dir()
+        except BaseException:
+            # Interrupted or failed while the copy was made: no container was started for it.
+            run_store.drop_score_copy(args,attempt,copy_root.name,note)
+            raise
+        if not runnable:
             # The agent removed or replaced the directory the check runs in: record the check as failed
             # and run the others. Nothing was started, so there is nothing to clean up.
             (runroot/label).mkdir(exist_ok=True)
@@ -2445,6 +2471,7 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
             save(runroot/label/'score.json',result);results.append(result)
             summary['checks'].append({'name':check['name'],'logs':label,'process':process,'scorer':result})
             summary['scoring']['results']=list(results);attempt.persist()
+            run_store.drop_score_copy(args,attempt,copy_root.name,note)
             continue
         try:
             process=run_stage(args,image['id'],runroot,copy_root,label,['check'],task=check,
@@ -2457,6 +2484,11 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
             results.append(result);results.extend(skipped('user_cancelled',index+1))
             summary['scoring'].update(status='cancelled',reason='user_cancelled',results=results)
             save(runroot/label/'score.json',result)
+            # The stage records its own cleanup when it is interrupted: a confirmed one frees the copy.
+            try:observed=controls.read(runroot/label/'process.json')
+            except (OSError,ValueError,controls.ControlError):observed={}
+            if isinstance(observed,dict) and observed.get('cleanup_confirmed') is True:run_store.drop_score_copy(args,attempt,copy_root.name,note)
+            else:run_store.keep_score_copy(attempt,copy_root.name,'cancelled-cleanup-unconfirmed')
             raise
         except (OSError,LabError,controls.ControlError):
             # A launch/cleanup exception cannot authorize another runtime stage.
@@ -2470,6 +2502,9 @@ def score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel=False
         save(runroot/label/'score.json',result);results.append(result)
         summary['checks'].append({'name':check['name'],'logs':label,'process':process,'scorer':result})
         summary['scoring']['results']=list(results);attempt.persist()
+        # Only a confirmed cleanup frees the copy: until then a container may still hold it.
+        if process.get('cleanup_confirmed') is True:run_store.drop_score_copy(args,attempt,copy_root.name,note)
+        else:run_store.keep_score_copy(attempt,copy_root.name,'cleanup-unconfirmed')
         if process.get('cleanup_confirmed') is not True:
             results.extend(skipped('cleanup_unconfirmed',index+1));break
     summary['scoring'],summary['task_result']=scoring.aggregate(results)
@@ -2522,7 +2557,8 @@ def preflight_only(args):
         egress.finish(sys.modules[__name__], args, network)
     report = {'schema': 1, 'document_type': 'preflight_report', 'run_dir': str(runroot), 'host': host, 'image': image,
               'endpoint': c, 'network': network,
-              'key_source': getattr(args, 'secret_source', ''), 'process': result}
+              'key_source': getattr(args, 'secret_source', ''), 'process': result,
+              **({'cli_defaults': args._cli_defaults} if getattr(args, '_cli_defaults', None) else {})}
     if 'redaction' in result:
         report['redaction'] = result['redaction']
     if result['exit_code']:
@@ -2535,7 +2571,7 @@ def preflight_only(args):
         elif 'http 401' in low or 'http 403' in low:
             report.update(reason='endpoint-auth-failed', remedy=remedy('endpoint-auth-failed', name=c['api_key_env']))
         elif 'cannot reach api' in low:
-            report.update(reason='endpoint-unreachable', remedy=remedy('endpoint-unreachable'))
+            report.update(reason='endpoint-unreachable', remedy=remedy('endpoint-unreachable') + cli_defaults.mapping_hint(args, c))
         elif 'model id not present' in low:
             report.update(reason='model-not-found', remedy=remedy('model-not-found'))
     save(runroot / 'summary.json', report)
@@ -2553,7 +2589,8 @@ def find_run_dir(args) -> Path:
             return latest.resolve()
         except Exception:
             pass
-    runs = sorted([p for p in results.glob('*') if p.is_dir() and p.name != 'latest'],
+    # A hidden name is never a run: `runs prune` gives one to a run that it is removing.
+    runs = sorted([p for p in results.glob('*') if p.is_dir() and p.name != 'latest' and not p.name.startswith('.')],
                   key=lambda p: p.stat().st_mtime)
     if runs:
         return runs[-1]
@@ -3047,6 +3084,7 @@ def cmd_doctor(args) -> int:
         result = command(['docker', 'image', 'inspect', '--format', '{{.Architecture}}', args.image], required=False)
         if result.returncode:
             add('image', 'fail', f'{args.image} not present locally', 'image-missing', image=args.image)
+            checks[-1]['remedy'] += cli_defaults.image_hint(sys.modules[__name__], args.image)
         else:
             add('image', 'ok', f'{args.image} ({result.stdout.strip()}); run `doctor --probe-image` for a full capability probe')
     else:
@@ -3187,13 +3225,16 @@ def cmd_secrets(args) -> int:
             removed = secret_store.delete_secret(args.name, store)
             print(json.dumps({'cleared': args.name, 'removed': removed}, indent=2))
             return 0
-        names = list(args.names)
+        names, refused = list(args.names), {}
         if not names:
             path = Path(args.endpoint) if args.endpoint else lab_env.endpoint_path()
-            names = [load_endpoint(checked_path(path))['api_key_env']] if path.exists() else ['PI_API_KEY']
-        report = [secret_store.status(n, store) for n in names]
+            # An environment that an earlier version saved may name a key that is refused now: say what to change.
+            names = [load_endpoint(checked_path(path), recorded=not args.endpoint)['api_key_env']] if path.exists() else ['PI_API_KEY']
+            refused = {n: {'refused': input_rules.key_name_refusal(n)} for n in names if not input_rules.key_name_allowed(n)}
+        report = [{**secret_store.status(n, store), **refused.get(n, {})} for n in names]
         print(json.dumps(report, indent=2))
-        return 0 if all(r['active_source'] != 'missing' and r.get('store_ok') is not False for r in report) else EXIT_NEEDS_SECRET
+        return 0 if all(r['active_source'] != 'missing' and r.get('store_ok') is not False and 'refused' not in r
+                        for r in report) else EXIT_NEEDS_SECRET
     except secret_store.SecretError as exc:
         raise LabError(str(exc), 'missing-secret', remedy('missing-secret', name=getattr(args, 'name', 'KEY_NAME'))) from None
     return 0
@@ -3289,7 +3330,8 @@ def command_line(tokens: list[str]) -> tuple[str, str | None]:
 
 
 def parser():
-    p = ArgumentParser(description=__doc__, epilog=EXIT_CODES_HELP,
+    p = ArgumentParser(description=__doc__, epilog=EXIT_CODES_HELP + ' The image, platform, profile, resources, host gateway, results '
+                       'directory, network, exclusions and session can be set once in files and the environment: `defaults show`.',
                                 formatter_class=partial(argparse.HelpFormatter, max_help_position=32))
     p.add_argument('--version', action=_VersionAction, help='Show the skill version and exit')
     sub = p.add_subparsers(dest='op', required=True, metavar='COMMAND')
@@ -3461,6 +3503,9 @@ def parser():
                            help='Allow plan setup steps to request networking (default: deny setup networking)')
             q.add_argument('--allow-check-network', action='store_true',
                            help='Allow plan check steps to request networking (default: deny check networking)')
+            q.add_argument('--keep-score-copies', action='store_true',
+                           help='Keep score-workspace and every score-subject-N copy in the run directory '
+                                '(default: off, which removes each once its checks no longer need it)')
             q.add_argument('--score-after-cancel', action='store_true',
                            help='Authorize eligible independent scoring after cancellation (default: skip scoring after cancellation)')
 
@@ -3571,6 +3616,7 @@ def parser():
     import run_cleanup
     run_cleanup.add_arguments(sub, default_lock_file(), default_runs_dir())
     register_command_modules(sub)
+    cli_defaults.add_config_option(sub)
     return p
 
 
@@ -3626,6 +3672,10 @@ def main(argv=None):
     args = parser().parse_args(argv)
     OUTPUT.update(format=getattr(args, 'format', 'text'), op=args.op, document=False)
     args._explicit_options={value.split('=',1)[0] for value in (sys.argv[1:] if argv is None else argv) if value.startswith('--')}
+    try:cli_defaults.apply(sys.modules[__name__],args,parser,sys.argv[1:] if argv is None else argv)
+    except LabError as exc:
+        if json_output() and (document:=cli_defaults.failure_document(args,classify_failure(exc))) is not None:emit_document(document)
+        raise
     import resources;resources.describe_holder(op=args.op)
     handler = getattr(args, 'handler', None)
     if handler is not None:
@@ -3685,7 +3735,7 @@ def main(argv=None):
             return indexed_broker.doctor(args,sys.modules[__name__])
         return cmd_doctor(args)
     if args.op == 'env':
-        return lab_env.run(args, lambda path: read_input(load_endpoint, 'invalid-endpoint', checked_path(path)))
+        return lab_env.run(args, lambda path: read_input(load_endpoint, 'invalid-endpoint', checked_path(path)), note)
     if args.op in ('run','smoke'):
         if args.op=='run':
             try:
@@ -3729,7 +3779,8 @@ def browser_check(args):
     report = {'schema': 1, 'document_type': 'browser_admission', 'status': 'BLOCKED',
               'image_reference': args.image, 'host': host, 'evidence': str(root),
               'credentials_supplied': False, 'pi_participant_invocations': 0,
-              'scope': 'Browser DOM/JavaScript and sandbox admission only; no application or model qualification'}
+              'scope': 'Browser DOM/JavaScript and sandbox admission only; no application or model qualification',
+              **({'cli_defaults': args._cli_defaults} if getattr(args, '_cli_defaults', None) else {})}
     save(root / 'browser-admission.json', report)
     try:
         args.frozen_browser_security = browser_security.freeze(args, root / 'browser-security')
@@ -3802,7 +3853,8 @@ def classify_failure(exc, phase=None) -> dict:
     code = fields['reason']
     if diagnostic is not None or isinstance(exc, RUNNER_ERRORS):
         # Runner-owned and input errors are blocked; the caller names the phase only when it knows it.
-        return {'kind': 'blocked', 'status': 'BLOCKED', 'exit_code': EXIT_NEEDS_SECRET if code == 'missing-secret' else 2,
+        return {'kind': 'blocked', 'status': exc.status if isinstance(exc, LabError) else 'BLOCKED',
+                'exit_code': EXIT_NEEDS_SECRET if code == 'missing-secret' else 2,
                 'reason': code, 'phase': phase,
                 'message': diagnostic.get('message', code) if diagnostic is not None else str(exc),
                 'remedy': fields.get('remedy') or None,
@@ -3845,7 +3897,7 @@ def emit_failure(exc, *, phase=None, held_by=''):
         location = f' phase={phase}' if phase and failure['kind'] == 'blocked' else ''
         if failure['kind'] == 'blocked':
             unmapped = f' ({type(exc).__name__})' if failure['unmapped'] else ''
-            label = f'BLOCKED [{failure["reason"]}]{location}{unmapped}'
+            label = f'{failure["status"]} [{failure["reason"]}]{location}{unmapped}'
         else:
             label = f'INTERNAL [{type(exc).__name__}]'
         print(' '.join(sanitize(f'{label}: {failure["message"]}').splitlines()), file=sys.stderr)

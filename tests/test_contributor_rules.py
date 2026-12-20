@@ -174,8 +174,17 @@ class WorkingRuleTests(unittest.TestCase):
                     assert_absent(self, r'\b(every|each|all|any) pull requests? (also )?(regenerates?|must regenerate)\b', sentence, re.I)
                     assert_absent(self, r'\bMANIFEST\.sha256\b.*\b(is|are) (regenerated|rewritten) (only )?(when|at|by) (the )?release', sentence, re.I)
 
+    def test_adopting_a_release_takes_at_most_five_steps_and_marks_the_one_that_needs_docker(self):
+        steps = [unit for unit in units(section(CONTRIBUTING, 'Adopting a new Pi release')) if re.match(r'\d+\. ', unit)]
+        self.assertEqual([step.split('.')[0] for step in steps], [str(number + 1) for number in range(len(steps))])
+        self.assertTrue(1 < len(steps) <= 5, len(steps))
+        marked = [step for step in steps if re.search('needs docker', step, re.I)]
+        self.assertEqual(len(marked), 1)
+        assert_found(self, r'pi_tools_dump\.py --image', marked[0])
+        self.assertEqual(sum('pi_release_adopt.py apply --intake' in step for step in steps), 1)
+
     def test_adopting_a_release_regenerates_the_manifest_in_the_same_pull_request(self):
-        # Adoption steps 1 to 3 change files under skill/, so the strict package check needs a new manifest.
+        # Adoption steps 4 and 5 change files under skill/, so the strict package check needs a new manifest.
         step = unit_with(CONTRIBUTING, 'Update the documentation')
         assert_found(self, r'regenerate skill/MANIFEST\.sha256', step)
         assert_absent(self, r'when the release is prepared', step)
@@ -295,21 +304,23 @@ class CampaignArithmeticTests(unittest.TestCase):
         self.assertEqual(tuple(int(value) for value in match.groups()),
                          (one['records'], ownership_registry.MAX_RECORDS, two['records']))
 
-    def test_three_release_default_exceeds_the_launch_ceiling(self):
+    def test_default_is_the_newest_release_and_all_three_exceed_the_launch_ceiling(self):
         text = self.campaign_text()
         three_cells, three = self.computed(3)
         self.assertIsNone(three, 'three releases fit the ceiling, so the document must not say they exceed it')
-        match = re.search(r'default selection is (\d+) cells and exceeds the planning hard launch ceiling '
+        match = re.search(r'--release all selects (\d+) cells and exceeds the planning hard launch ceiling '
                           r'\((\d+) container launches or (\d+) networks\)', text)
-        self.assertIsNotNone(match, 'three-release sentence not found')
+        self.assertIsNotNone(match, 'all-release sentence not found')
         ceilings = re.search(r"\['containers'\]\s*>\s*(\d+)\s+or\s+totals\['whole'\]\['networks'\]\s*>\s*(\d+)",
                              inspect.getsource(indexed.launch_derivation))
         self.assertIsNotNone(ceilings, 'launch ceilings not found in the campaign tool')
         self.assertEqual(tuple(int(value) for value in match.groups()),
                          (three_cells, int(ceilings.group(1)), int(ceilings.group(2))))
-        self.assertEqual(indexed.selected_releases(), tuple(release_contracts.RELEASES))
+        self.assertEqual(indexed.selected_releases(), (release_contracts.RELEASES[-1],))
+        self.assertEqual(indexed.selected_releases(['all']), tuple(release_contracts.RELEASES))
+        self.assertEqual(indexed.launch_derivation(indexed.matrix())['whole']['containers'], self.computed(1)[1]['launches'])
         with self.assertRaises(ValueError):
-            indexed.launch_derivation(indexed.matrix())
+            indexed.launch_derivation(indexed.matrix(['all']))
         for count in (1, 2):
             _, within = self.computed(count)
             self.assertLessEqual(within['launches'], int(ceilings.group(1)))

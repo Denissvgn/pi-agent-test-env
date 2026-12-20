@@ -41,7 +41,8 @@ NOT_CHECKED = [
     'chromium-userns policy): a run refuses them on another daemon; the dry run shows none of them.',
     'The image: that it exists, its platform and the Pi release it carries. The event contract, the endpoint '
     'settings and the agent profile are refused here only when no reviewed Pi release accepts them.',
-    'The saved model environment, when --endpoint is not given, and its confirmation for the session.',
+    'The saved model environment, when --endpoint is not given, and its confirmation for the session: only its '
+    'saved host mapping is read, for the Docker arguments.',
     'The model endpoint and the key: no key is read and no request is sent.',
     'The values of application credentials, and that each reference is stored: only their names are shown; without '
     '--endpoint, that none of them names the key variable of the saved environment.',
@@ -100,6 +101,8 @@ def shown(value):
 def build(lab, args, admitted) -> dict:
     import egress
     import segments
+    if not args.endpoint:
+        lab.lab_env.use_saved_host_gateway(args)
     plan, profile = admitted.plan, admitted.profile
     runtime = admitted.policy['runtime']
     results = lab.checked_path(Path(args.results_dir))
@@ -195,6 +198,7 @@ def build(lab, args, admitted) -> dict:
             'profile': args.profile,
             'agent_profile': {'id': profile['id'], 'kind': profile['kind']},
             'event_contract': args.event_contract,
+            'defaults': getattr(args, '_cli_defaults', None),
         },
         'plan': plan,
         'workspace': {
@@ -203,6 +207,8 @@ def build(lab, args, admitted) -> dict:
             **({} if in_place else {
                 'built_in_exclusions': sorted(lab.EXCLUDES), 'secret_patterns': list(lab.SECRET_PATTERNS),
                 'exclude': list(args.exclude), 'include': list(args.include), 'max_project_mb': args.max_project_mb}),
+            'score_copies': ('kept in the run directory (--keep-score-copies)' if getattr(args, 'keep_score_copies', False)
+                             else 'score-workspace and each score-subject-N are removed once the checks no longer need them'),
         },
         'limits': {
             'resources_requested': runtime,
@@ -236,7 +242,8 @@ def endpoint_view(args, admitted) -> dict:
     endpoint, document = admitted.endpoint, admitted.endpoint_document
     if endpoint is None:
         return {'source': 'saved environment', 'session': 'confirmed for the session when the run starts',
-                'resolved': 'when the run starts; not read now'}
+                'resolved': 'when the run starts; not read now, except the saved host mapping',
+                'host_gateway': bool(args.host_gateway)}
     shown_keys = ('base_url', 'host_base_url', 'model', 'context_window', 'max_tokens', 'input', 'reasoning',
                   'compat', 'sampling', 'transient_retries')
     view = {key: endpoint[key] for key in shown_keys if key in endpoint}

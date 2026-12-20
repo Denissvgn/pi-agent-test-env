@@ -38,7 +38,8 @@ and paste the output between the markers.
   `result.json`. On the terminal an unmapped `ValueError` or `OSError` prints
   `BLOCKED [internal-error] (ValueError): message` with exit code 2, any other
   unexpected class prints `INTERNAL [ClassName]: message` with exit code 70, and
-  an error that names its own code prints `BLOCKED [code]: message`.
+  an error that names its own code prints `BLOCKED [code]: message`; `runs prune` prints
+  `INCOMPLETE [prune-incomplete]: message` when it had begun.
 
 With `--format json` (`run`, `smoke`, `preflight`, `doctor`, `ensure-image`, `env`
 and `status`), a failure is exactly one JSON object on stderr with the fields
@@ -52,7 +53,8 @@ exit code 2 and the code of its cause, without a run directory; the stdout docum
 then the failure document of a `run_result`. `status --watch` ends with the exit code of the sealed run.
 `diff` and `apply` take `--format json` too: stdout is then one document (`run_diff`,
 `run_apply`), also when the command fails after its options were accepted. In text
-format they print text only.
+format they print text only. `runs list`, `runs show` and `runs prune` do the same
+(`run_list`, `run_show`, `run_prune`).
 A command line that argparse rejects under `--format json` is the same failure
 object, with reason `invalid-arguments` and exit code 2, and no usage text.
 On native Windows, where the runner cannot load, every command prints only its failure
@@ -68,6 +70,7 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `admission-lock-unavailable` | infrastructure | The admission lock could not be accessed | Check access to the reviewed admission-lock directory and file on the parent host. Preserve existing lock ownership and do not bypass the lease. |
 | `application-credentials` | configuration | An application credential could not be resolved or would be visible to a stage that must not hold it. | Map each PI_APP_* variable to a name in the host secret store, assign it to an agent stage, and keep credential values out of the project and the plan. |
 | `apply-failed` | infrastructure | The change could not be written completely. | Read apply.json in the run directory: it lists what was applied and what was not. Fix the cause in the message and restore the project with your version control before you try again. |
+| `base-url-loopback` | configuration | The base URL of the saved model environment is a loopback address, which inside Docker is the container. | Pass host.docker.internal with the same port as the host of --base-url, on Linux together with --host-gateway, and keep the loopback address as --host-base-url. |
 | `browser-admission-failed` | infrastructure | The browser admission stage ended without a verified browser and sandbox. | Read browser/stderr.log in the evidence directory and repeat `browser-check` on the selected native image; do not disable the Chromium sandbox. |
 | `browser-policy-invalid` | configuration | The browser profile or sandbox policy is not valid for this command or platform. | Use the browser profile with verified sandboxing on the native platform of the Docker daemon; see BROWSER.md. |
 | `browser-probe-failed` | configuration | The real Chromium smoke stage failed. | Read browser/stderr.log in the evidence directory; do not disable the Chromium sandbox, see BROWSER.md. |
@@ -87,6 +90,7 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `confirmation-invalid` | configuration | The confirmation record is invalid or its directory is not safe. | Run `env confirm --session ID` again; if it persists, remove the confirmation directory that the message names. |
 | `confirmation-required` | configuration | The change was not confirmed. | Read the list that `apply --check` prints, then pass --yes or answer y on a terminal. |
 | `context-too-small` | configuration | The context window of the model is smaller than the endpoint requires. | Load the model with a larger context window or lower context_window and max_tokens in the endpoint file. |
+| `context-unknown` | configuration | The context window of the model is not given and the server does not report it. | Pass --context-window with the context that the server loaded, and --max-tokens with the reply cap, to `env save`. |
 | `control_lock_busy` | infrastructure | A control-plane lock stayed held for longer than the bounded wait. | Find the process that holds the lock (a stopped steer, extend-budget or patch command), end it and try again. |
 | `controller_lost` | infrastructure | The supervising controller of the run was lost. | Check whether the parent process was stopped or its terminal closed, then start a new run; the recorded evidence of stages that finished stays valid. |
 | `credential-unavailable` | configuration | The credential source named for an inference environment cannot be read. | Configure the explicitly selected credential source securely. |
@@ -108,7 +112,7 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `endpoint-auth-failed` | endpoint | The model server rejected the key. | The server rejected the key. Store the correct one: `pi_lab.py secrets set <name>`. |
 | `endpoint-error` | endpoint | The model server returned errors that the retry policy did not absorb. | Read the server log, fix the cause or try again later; do not fall back to another model. |
 | `endpoint-redirected` | endpoint | The model server answered with a redirect, which is never followed because the key would go with it. | Put the final address of the server into base_url, and into host_base_url when it is set. A redirect to another host or to a login page often means that the address belongs to a web interface or a gateway and not to the API. |
-| `endpoint-unreachable` | endpoint | The model server could not be reached. | Check the model server is running and listens on the LAN interface, the firewall allows the port, and the base_url host/port are right. If this command runs inside an AI agent's command sandbox, the sandbox (not the network) may be denying access: re-run the SAME command with elevated/unsandboxed execution after the user approves it. Never grant a Pi child extra network access to work around this. |
+| `endpoint-unreachable` | endpoint | The model server could not be reached. | Check the model server is running and listens on the LAN interface, the firewall allows the port, and the base_url host/port are right. Inside Docker, localhost and 127.0.0.1 are the container itself: reach a server on this host as host.docker.internal, on Linux with --host-gateway. If this command runs inside an AI agent's command sandbox, the sandbox (not the network) may be denying access: re-run the SAME command with elevated/unsandboxed execution after the user approves it. Never grant a Pi child extra network access to work around this. |
 | `environment-broken` | configuration | The saved model environment fails its live check. | The saved environment fails its live check. Tell the user the reason and ask whether to fix the variable or set up a new environment. |
 | `environment-configuration-changed` | configuration | The selected inference environment changed after it was confirmed. | Confirm the new configuration and prepare a fresh execution. |
 | `environment-corrupt` | configuration | The saved model environment file is unreadable or malformed. | Remove the saved environment with `env clear` and set it up again with `env discover` and `env save`. |
@@ -148,6 +152,7 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `invalid-arguments` | configuration | The command line asks for something the command does not support. | Read the message, correct the options (a run needs --project and one of --plan or --compiled-plan) and re-run. |
 | `invalid-base-url` | configuration | The base URL is not an http(s) URL that ends in /v1 without credentials, query or fragment. | Pass a base URL of the form scheme, host, optional port and /v1, without credentials, query or fragment. |
 | `invalid-build-input` | configuration | An image build request has no verified Pi version, an invalid package spec or an unsafe Dockerfile or context. | Pass --pi-version with an exact version, valid --apt-package specs, and a reviewed Dockerfile with a dedicated build context that is not / or your home directory. |
+| `invalid-defaults` | configuration | A defaults file, a PI_LAB_ variable or a --config option is not valid, or names something it may not set. | Fix the file or the variable that the message names, or pass the option on the command line, which wins over both. `defaults show` prints what is in effect and where each value comes from. A project file (pi-lab.json) may set only profile, resources and exclude; the image, the platform, the network, the results directory, host_gateway and the session come from you. |
 | `invalid-endpoint` | configuration | The endpoint definition is not valid. | Fix the field named in the message in the endpoint file; see PROJECTS.md for the accepted fields. The variable of the key (api_key_env, or the credential name of a catalog entry) is PI_API_KEY or a name that ends with _API_KEY or _TOKEN. |
 | `invalid-environment-file` | configuration | The --environment file for the image probe is not valid. | Fix the file to match schema 1 (required_commands and at most 12 probes with the documented fields); see references/PROJECTS.md. |
 | `invalid-experiment` | configuration | An experiment definition is not valid, or the command does not fit the prepared experiment. | Read the message. Correct the definition (see EXPERIMENTS.md) and check it with `validate-experiment`, or take the step the message names: a new --experiment-dir, `experiment-resume`, or a new `experiment-prepare`. |
@@ -176,9 +181,11 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `project-unreadable` | configuration | A file or directory of the project cannot be read, so the project cannot be copied or hashed. | Fix the permissions of the path named in the message, then re-run. An --exclude pattern helps only for a directory: the hashes of the project cover excluded files too. |
 | `protect-invalid` | configuration | A --protect path does not exist in the project or leaves it. | Pass paths relative to the project that exist and stay inside it. |
 | `protected-path` | configuration | The change touches a path that the plan protects. | Review the change and make it in the project yourself if you want it. No option applies a change to a protected path. |
+| `prune-incomplete` | infrastructure | A run that `runs prune` selected could not be removed completely, or a removal that was cut short could not be finished. | Repeat `runs prune --yes`: a run that is only partly removed is hidden and has lost its seal, and the next prune finishes it. If the same row fails again, fix the cause that it names, or remove the directory that `left` names yourself. A run that changed meanwhile is not an error: it is listed under skipped. |
 | `python-version` | configuration | The Python interpreter is older than the supported floor. | Install Python 3.12 or later, then re-run `doctor`. |
 | `resource-policy-invalid` | configuration | The resource policy or admission wait is invalid | Review the resource policy and CLI overrides against RESOURCES.md. Use finite supported limits and a lock wait in 0..3600 seconds; correct the input before dispatch. |
 | `root-user-refused` | configuration | The runner was started as root without an explicit non-zero --uid. | Run as a non-root host user, or pass a non-zero --uid and prepare the ownership of the evidence and project directories. |
+| `run-busy` | infrastructure | Another `runs prune` works in this results directory, or `runs prune` is removing the run that apply was given. | Wait until the other command has ended, then repeat this one. If `runs prune` removed the run, it is gone: run the plan again. |
 | `run-not-applicable` | configuration | The run left no separate change to show or apply, for example because it ran in place. | Name a run that worked on a copy of a project and reached its change record. The files of an in-place run are already in the project. |
 | `run-not-found` | configuration | No run exists in the results directory. | Pass --run with an existing run directory or --results-dir with the directory that holds runs. |
 | `run-not-passed` | configuration | The run did not end as PASS, so its change is not applied by default. | Read the result and the diff of the run. Pass --allow-failed only if you want this change although the run did not pass. |

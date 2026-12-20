@@ -38,7 +38,8 @@ Version 4.11.0 is stable for the capabilities qualified in 4.5.0: serial,
 parallel and indexed runs, legacy endpoints, frozen experiments, the reviewed
 fixture lookup integration, scoped application credentials and sandboxed browser
 tasks. Its release campaign covered native ARM64 with Pi 1.5.2 only; Pi 0.87.1
-and 1.2.0 were deferred and native AMD64 is unqualified. The compiled
+and 1.2.0 were deferred and native AMD64 is unqualified (its core image is
+verified in CI with a scripted model). The compiled
 application client, application owner cleanup and legacy owner proof,
 `registry-inspect`/`registry-recover`, the operation SDK, endpoint
 `transient_retries` and the 4.11.0 unattended-wrapper additions
@@ -226,9 +227,12 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" env save --session "$SESSION" \
   --context-window 32768 --max-tokens 4096
 ```
 
-These numbers are examples, not detected capacity. Save validates exact model
-listing and a tiny chat request. Keyless servers use `--no-auth`. Optional
-`--host-base-url` provides a distinct host route; the child route remains base-url.
+These numbers are examples. Left out, the context is the one the server reports for the
+model and the reply cap the smaller of 4096 and an eighth of it; show the user the
+printed values. Save validates exact model listing and a tiny chat request. Keyless
+servers use `--no-auth`. `--base-url` is the child route and refuses loopback: for a
+server on this host pass `http://host.docker.internal:PORT/v1`, on Linux with
+`--host-gateway`. Optional `--host-base-url` is a distinct host route ([PROJECTS.md](references/PROJECTS.md)).
 Reasoning level is off/minimal/low/medium/high only when supported. Numeric
 reasoning token budgets are unsupported on every reviewed Pi release; omit them.
 Sampling is supplied as reviewed JSON via `--sampling`, not invented Pi flags.
@@ -246,15 +250,12 @@ Never use another model/provider as a silent fallback.
 
 ## Qualify a trusted image and real tool use
 
-Probing an image executes its programs. Review provenance, native architecture,
-volumes and baked environment first. A familiar tag is not compatibility evidence.
-Use finite budgets from [RESOURCES.md](references/RESOURCES.md). Low-impact policy
-requests 1 CPU, 2 GiB, 256 PIDs and 1 advisory job; memory+swap equals memory.
-Requests are capped against Docker allocation. The LLM server's resource budget
-is separate. Same-user host admission serializes owners. Ordinary runs retain serial stages;
-explicit schema-2 collections admit at most two independent trials under one owner.
-Read PARALLEL-AGENTS.md before selection; historical serial receipts cannot
-qualify overlapping containers.
+Probing an image executes its programs. Review provenance, native architecture, volumes and baked environment first. A
+familiar tag is not compatibility evidence. Use finite budgets from [RESOURCES.md](references/RESOURCES.md).
+Low-impact policy requests 1 CPU, 2 GiB, 256 PIDs and 1 advisory job; memory+swap equals memory. Requests are capped
+against Docker allocation. The LLM server's resource budget is separate. Same-user host admission serializes owners.
+Ordinary runs retain serial stages; explicit schema-2 collections admit at most two independent trials under one
+owner. Read PARALLEL-AGENTS.md before selection; historical serial receipts cannot qualify overlapping containers.
 
 Set `IMAGE` to a trusted tag or immutable ID. Reuse before building:
 
@@ -270,30 +271,26 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" smoke --image "$IMAGE" --session "$SESSIO
   --resources "$SKILL_DIR/assets/resources/low-impact.json"
 ```
 
-Select the native platform for the host; the example explicitly selects ARM64. `reuse` never builds. `auto`/`build` require an explicitly reviewed
-Pi version and a finite separate BuildKit budget. See package README for build
-recipes. Only reviewed docker/ context is sent; never include application secrets.
-Do not silently use latest Pi or replace a previously qualified image.
+State the image, platform, resources and session once instead of on every command: `defaults show` prints the layers (built-in, `defaults.json`, `pi-lab.json` of the current directory, `--config`, `PI_LAB_*`, the command line) and their sources. `pi-lab.json` may be a stranger's: it sets only profile, resources and exclude; see [SECURITY.md](references/SECURITY.md#defaults-from-files-and-the-environment). The built-in image is `pi-agent-tests:core-<newest Pi>`.
 
-Preflight checks container reachability, exact model and advertised context when
-available. `localhost` is the child itself: use LAN, Docker Desktop
-`host.docker.internal`, or an approved container DNS/network route. Linux host
-routing may require `--host-gateway`. See [PROJECTS.md](references/PROJECTS.md).
-PI_OFFLINE suppresses Pi startup network work, not inference or all egress.
-Docker network configuration remains a separate fact.
+Select the native platform for the host; the example explicitly selects ARM64. `reuse` never builds. `auto`/`build`
+require an explicitly reviewed Pi version and a finite separate BuildKit budget. See package README for build recipes.
+Only reviewed docker/ context is sent; never include application secrets. Do not silently use latest Pi or replace a
+previously qualified image.
 
-Smoke must demonstrate actual paired read/write/bash tool calls and a fresh
-key-free verifier's challenge result. Synthetic protocol/unit fixtures do not
-satisfy smoke. Default reviewed Pi 0.87.1 requires ordered `agent_settled` evidence.
-`process-exit` is explicit historical trace inspection only, not live execution
-for either reviewed release; never downgrade missing settlement. Stop dependent execution
-if qualification fails. Reuse valid receipts only for unaffected exact scope.
-Browser profiles need actual DOM/API/WebGL checks, not command presence alone;
-see [BROWSER.md](references/BROWSER.md).
-The credential-free `browser-check` gate needs no model environment. Explicit
-`--browser-sandbox-policy chromium-userns` on native ARM64 retains the browser
-sandbox with a reviewed namespace/chroot seccomp policy; never automatically
-change a frozen campaign or fall back after admission failure.
+Preflight checks container reachability, exact model and advertised context when available. `localhost` is the child
+itself: use LAN, Docker Desktop `host.docker.internal`, or an approved container DNS/network route. Linux host routing
+may require `--host-gateway`. See [PROJECTS.md](references/PROJECTS.md). PI_OFFLINE suppresses Pi startup network
+work, not inference or all egress. Docker network configuration remains a separate fact.
+
+Smoke must demonstrate actual paired read/write/bash tool calls and a fresh key-free verifier's challenge result.
+Synthetic protocol/unit fixtures do not satisfy smoke. Default reviewed Pi 0.87.1 requires ordered `agent_settled`
+evidence. `process-exit` is explicit historical trace inspection only, not live execution for either reviewed release;
+never downgrade missing settlement. Stop dependent execution if qualification fails. Reuse valid receipts only for
+unaffected exact scope. Browser profiles need actual DOM/API/WebGL checks, not command presence alone; see
+[BROWSER.md](references/BROWSER.md). The credential-free `browser-check` gate needs no model environment. Explicit
+`--browser-sandbox-policy chromium-userns` on native ARM64 retains the browser sandbox with a reviewed
+namespace/chroot seccomp policy; never automatically change a frozen campaign or fall back after admission failure.
 
 ## Collect trials, score and compare
 
@@ -305,21 +302,18 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" experiment-run \
 python3 "$SKILL_DIR/scripts/pi_lab.py" experiment-report --experiment /path/to/new-experiment
 ```
 
-Each attempt starts with a fresh snapshot and isolated Pi state; within-trial
-stages may share that trial's workspace. A first attempt remains primary. Trial
-records persist intent, attempts, failure/missingness and provenance. Structured
-independent key-free scorers may score eligible stopped artifacts after bounded
-failures; cancellation/uncertain writers do not authorize scoring. An artifact
-score after invalid invocation is diagnostic, not verified model success.
+Each attempt starts with a fresh snapshot and isolated Pi state; within-trial stages may share that trial's workspace.
+A first attempt remains primary. Trial records persist intent, attempts, failure/missingness and provenance.
+Structured independent key-free scorers may score eligible stopped artifacts after bounded failures;
+cancellation/uncertain writers do not authorize scoring. An artifact score after invalid invocation is diagnostic, not
+verified model success.
 
-Collection exit 0 means terminal collection, including failed trials. Inspect
-trials.jsonl, comparison.json/Markdown and every linked sealed result, Pi trace
-and scorer artifact. Primary success denominator includes all planned cells;
-scored/eligible/assisted/retry/missing counts remain distinct. Only mutually
-eligible pairs with shared source/oracle/runner receive paired differences.
-No automatic improvement claim, cross-oracle average, significance or replay
-claim follows from a tiny sample. Usage retains missing categories; end-to-end
-agent time is not inference time or inferred throughput.
+Collection exit 0 means terminal collection, including failed trials. Inspect trials.jsonl, comparison.json/Markdown
+and every linked sealed result, Pi trace and scorer artifact. Primary success denominator includes all planned cells;
+scored/eligible/assisted/retry/missing counts remain distinct. Only mutually eligible pairs with shared
+source/oracle/runner receive paired differences. No automatic improvement claim, cross-oracle average, significance or
+replay claim follows from a tiny sample. Usage retains missing categories; end-to-end agent time is not inference time
+or inferred throughput.
 
 ## Short coding-delegation path
 
@@ -462,6 +456,11 @@ user asked for the change in the project: it writes and deletes files there. Sho
 `apply --check` first, never pass `--allow-failed` on your own decision, and do not copy
 files by hand around a refusal. See
 [EVALUATION-CONTRACT.md](references/EVALUATION-CONTRACT.md#showing-and-applying-a-change).
+
+Old runs fill the disk. `runs list` shows them; `runs prune --keep N --older-than DAYS` shows
+which it would delete and deletes nothing. Run it with `--yes` only when the user asked to
+delete evidence: it cannot be undone. See
+[EVALUATION-CONTRACT.md](references/EVALUATION-CONTRACT.md#listing-showing-and-pruning-runs).
 
 Run exit/status: clean autonomous PASS=0; FAIL/ASSISTED/RECOVERED=1;
 BLOCKED/INTERRUPTED=2. A missing key exits 3 from doctor, secrets, preflight, run and

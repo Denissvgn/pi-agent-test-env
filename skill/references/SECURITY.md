@@ -85,6 +85,129 @@ can modify any writable mounted project file. A read-only reviewer has a read-on
 project plus its own fresh writable `/pi-state` mount outside the host project. Read-write agents have the
 entire snapshot, not only their `cwd`.
 
+### Defaults from files and the environment
+
+Nine options can be stated once: `--image`, `--platform`, `--profile`, `--resources`, `--host-gateway`,
+`--results-dir`, `--network`, `--exclude` and `--session`. Their values come from these layers, the highest
+first: what was typed on the command line (also when it equals the built-in value); the variables
+`PI_LAB_IMAGE`, `PI_LAB_PLATFORM`, `PI_LAB_PROFILE`, `PI_LAB_RESOURCES`, `PI_LAB_HOST_GATEWAY`,
+`PI_LAB_RESULTS_DIR`, `PI_LAB_NETWORK` and `PI_LAB_SESSION` (an empty variable counts as unset); the file named
+by `--config` or, when that is not typed, by `PI_LAB_CONFIG`; the project file `pi-lab.json` in the current
+directory; the user file `defaults.json` in the directory of the saved environment (the one `env path` shows);
+and the built-in value. `pi_lab.py defaults show [--format json]` prints each key with its value and where it
+comes from, `run --dry-run` prints the same under `run.defaults`, and `summary.json` and `result.json` of a run
+(also the report of `preflight` and `browser-check`) record it under `cli_defaults`, with the path and the
+SHA-256 of every file that was read and, for a resource policy that a layer named, of the bytes that were used (a typed
+`--resources` is read where it is used, as before, and has no digest). A session id is not written
+into a record: it says only that a session was set and from which layer (`defaults show` prints it). `exclude` is not last-wins: the patterns of all layers are added, and
+the record says which layer each pattern came from. A missing user or project file is not an error; a file
+named by `--config` or `PI_LAB_CONFIG` that does not exist is, also when every key is typed and the file is not read.
+
+A defaults file is a JSON object with `"schema": 1` and the keys `image`, `platform`, `profile`, `resources`,
+`host_gateway` (true or false), `results_dir`, `network`, `exclude` (a list of patterns) and `session`. A
+relative path in a file is taken from the directory of the file. The file is opened without following a link
+(a link is refused, also in the config option; if your dotfile manager links `defaults.json`, name the real file
+with `PI_LAB_CONFIG` or `--config`: the link at `defaults.json` is then left alone, and that also works when a
+directory above the real file is a link; naming any other file does not excuse the link), must be a regular file of this user that other users cannot
+write, and may be 64 KiB at most. An unknown key, a wrong type, a repeated key or a value that cannot be what
+the option takes is refused with `invalid-defaults`; the message names the file and the key and never quotes
+the value. A file is read once and what was read is what is used: a resource policy that a layer names is read
+when the defaults are applied, checked, and handed on to the command, so a file that is replaced while the command
+waits for the host lease changes nothing. A command reads no file at all when everything it could take from a file
+is typed: with `--results-dir` typed, `status`, `steer`, `cleanup`, `extend-budget`, `patch-session`, `diff`,
+`apply`, `leftovers` and `runs` go on although the user file is broken. Without it they need the file to know the
+directory, so a broken user file stops them, as it stops every command with an option that was not typed (a command
+that takes `--exclude` always reads the files). A project file is opened only by the commands that take
+`--profile`, `--resources` or `--exclude`. What is not checked: a file that its own group can write, access control lists, and the
+directories above the file; the user file lies in your own configuration directory, so keep that directory
+yours. A file that other users can write is refused with the command that repairs it, written for a shell with
+the name quoted; a name that cannot be written on one line gets no command.
+
+**The project file comes with a project and may be somebody else's.** Clone a repository, change into it and
+run this tool, and its `pi-lab.json` applies. It may set only `profile`, `resources` and `exclude`: it cannot
+choose the image (whose programs the image probe executes), the platform, the network, the results directory,
+`host_gateway` or the session, and a project file that names one of those is refused. What it still can do
+is bounded and shown:
+
+- `resources` must name a file that lies inside the project once links are resolved. It is opened without
+  following a link, like the prompt file of a plan, must be a regular file of at most 64 KiB and a valid
+  resource policy, and may ask for no more of the host than the built-in limits (2 CPUs, 4 GiB, 256 PIDs,
+  2 jobs, a build of 2 CPUs, 4 GiB and 2 parallel steps, and half of the Docker allocation): a project can
+  lower what a run may use, never raise it. The time limit of a build (`build.timeout_seconds`) is not
+  compared: it is not an amount of the host, a build with less CPU needs more time, and a policy never
+  exceeds 14400 seconds. Of the policies in `assets/resources`, a project may name copies of `balanced.json`
+  and `low-impact.json`; it may not name `browser.json` or `indexed-workers.json`, which allow 512 PIDs
+  where the built-in limit is 256 (copy such a file into your own place and name it with `--resources`, in
+  the environment or in your own defaults file instead). A policy that you name yourself (typed, in the
+  environment, in your own files) is not bounded, as before. The project's file is above your user file in the order,
+  so it can replace a resource policy that your user file names with another one within those limits; type
+  `--resources` to keep yours. The file is checked only when it wins.
+- `exclude` hides files from the copy of the project that the agents work on and that the checks run in. Every
+  pattern is listed with its layer in the record, one line on the terminal says how many came from which layer
+  and names the project file when it contributes, and the copy reports what it skipped as always. Patterns are matched against file names only.
+- `pi-lab.json` applies to the project it lies in. It is looked for in the current directory only, never in a
+  parent. With `--project` naming another directory it is not used, and a note says so; nobody reads a file in
+  that other directory either. In your home directory and in `/` no project file is read.
+
+A command that takes no project key (`status`, `runs`, `diff`, `apply`, ...) does not open it. A compiled
+plan fixes its image, platform, profile, resources, network and `host_gateway`: a default from any layer never
+changes them (the one exception, the saved host mapping, is under "The host mapping" below), and `args._explicit_options`, which the check of a compiled plan uses, lists what was typed
+only. Experiments and every other caller that builds its own arguments read no layer, and neither do the `env`
+and `experiment-*` commands, which keep reading `PI_LAB_SESSION` as before; a session id from a file is used
+by `doctor`, `preflight`, `smoke` and `run`.
+
+**The host mapping.** `host_gateway` has a source of its own that is not a defaults layer: the mapping that `env save
+--host-gateway` stores with the saved environment. It counts only where it counts without defaults (`run`, `smoke` and
+`preflight` that take their endpoint from the saved environment, not with `--endpoint`; also a compiled plan that takes
+it, and an experiment of the saved environment, which reads no layer: a compiled plan fixes `host_gateway` against every layer, so a
+`false` in a file does not switch the mapping off there, and `host_gateway` stays under `fixed_by_compiled_plan` while the record
+names `saved-environment`), and it is applied in one place
+(`lab_env.use_saved_host_gateway`) that the record, the terminal line, the dry run and every launch follow. The order is:
+built-in value, saved environment, user file, config file, `PI_LAB_HOST_GATEWAY`, `--host-gateway` (a project file may not
+set it). So `host_gateway: false` in a file, or `PI_LAB_HOST_GATEWAY=0`, switches the saved mapping off for a command, because
+the mapping widens what a container reaches and must be possible to withdraw; `true` in a file switches it on without saving
+it. A flag cannot be switched off on a command line, so there `PI_LAB_HOST_GATEWAY=0` is the way. When the saved endpoint
+names `host.docker.internal` and a default has switched the mapping off, a failed preflight says so. The record names the
+effective value and its source: `saved-environment` when the saved mapping is what applied, and `indexed-inference` for a run with
+`--inference-env` or a schema-2 plan, which gives itself the mapping because its gateway network needs it, whatever a default says. Under `PI_LAB_NO_DEFAULTS=1` the
+saved environment keeps its meaning (it is no defaults file); the campaign tools pass their endpoint as a file, call
+`resolve_endpoint_path` only to read it, and the indexed campaign saves its own environment, without a mapping, in a private
+configuration directory, so no launch of a campaign takes a maintainer's saved mapping.
+The results directory means the same to every command that takes it: `run` writes there, and `status`, `diff`,
+`apply`, `cleanup` and `runs prune` read, apply and delete there. `runs prune --yes` prints the directory and the
+layer it came from on the terminal before it removes anything; with `--format json` stderr stays free of notes, as for
+every command, and the document that it prints carries both: `results_dir` and `results_dir_source`.
+
+**A campaign reads no defaults.** `PI_LAB_NO_DEFAULTS=1` turns the layers off for a command: no defaults file
+(user, project or `--config`) and none of the nine variables is read, so only the command line and the built-in values
+are left, and `--config` is refused. `PI_LAB_SESSION` keeps the meaning that it had before: it is read where a session is
+used. An empty value counts as unset and any value but `1` is refused by a command that takes a default. The record
+(`cli_defaults.no_defaults`) and `defaults show` say it, and a `PI_LAB_SESSION` that is in use is recorded as set. The campaign
+tools in `tools/qualification` set it for every process that runs `pi_lab.py` (`pi_release.invoke` and `command`, `parallel.invoke`,
+the environments of `checker_env`, which the indexed campaign uses), so that a maintainer's `defaults.json` cannot change what a
+campaign launches. The processes that run only `docker`, or call the library in-process, read no defaults: only the command line of
+`pi_lab.py` applies them.
+
+| Key | Commands that take it |
+|---|---|
+| `image` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run`, `browser-check` |
+| `platform` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run`, `browser-check` |
+| `profile` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run` |
+| `resources` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run`, `browser-check` |
+| `host_gateway` | `ensure-image`, `preflight`, `smoke`, `run`, `browser-check` |
+| `results_dir` | `preflight`, `smoke`, `run`, `status`, `extend-budget`, `steer`, `patch-session`, `browser-check`, `leftovers`, `cleanup`, `diff`, `apply`, `runs list`, `runs show`, `runs prune` |
+| `network` | `preflight`, `smoke`, `run` |
+| `exclude` | `smoke`, `run` |
+| `session` | `doctor`, `preflight`, `smoke`, `run` |
+
+`browser-check` always uses the browser profile. `ensure-image --pi-version X` without an image names the image
+`pi-agent-tests:core-X`, and `ensure-image --reuse OLD` without an image, which gives the reused image the built-in
+name, names it after the release that the image carries (`pi-agent-tests:core-0.87.1` for an image of Pi 0.87.1), so
+that an image of another release never takes the name of the newest one. The form of a session id is judged where the
+session is used, as it always was: a `PI_LAB_SESSION` that a command does not use is not judged, and an empty typed
+value (`--session ""`) is kept as it is.
+`env check` has its own `--image`, `--platform` and `--resources` and no default.
+
 ## Credentials and network
 
 The inference key is taken from the parent environment or the host-side secret store
@@ -108,8 +231,14 @@ the run. `api_key_env` names `PI_API_KEY` or a variable that ends with `_API_KEY
 A name says that it holds a credential when it ends with `API_KEY`, `_TOKEN`, `PASSWORD`
 or `SECRET`, or when one of its parts between underscores is `KEY`, `KEYS`, `TOKEN`,
 `TOKENS`, `SECRET`, `SECRETS`, `PASSWORD`, `PASSWD`, `PASS`, `PAT`, `CREDENTIAL`,
-`CREDENTIALS` or `AUTH`. The parts do not count in a name that ends with `_BASE_URL`,
-`_HOST`, `_PORT` or `_MODEL`, so `PI_AUTH_HOST` is expanded.
+`CREDENTIALS`, `AUTH`, `PWD`, `PASSPHRASE`, `APIKEY`, `SECRETKEY`, `PRIVATEKEY`,
+`PRIVATE`, `BEARER`, `JWT`, `COOKIE` or `SESSION`. The parts do not count in a name that
+ends with `_BASE_URL`, `_HOST`, `_PORT` or `_MODEL`, so `PI_AUTH_HOST` is expanded. Give a
+variable for an address or a model id one of these four endings: a name that only starts
+with `PI_` says nothing about its value.
+
+`secrets status` without a name also answers for an environment that an earlier version
+saved with another key name. It exits with 3, and its `refused` field says what to change.
 
 One choice stays with the file: an endpoint file from somebody else decides which of your
 variables that end with `_API_KEY` or `_TOKEN`, for example `GITHUB_TOKEN`, is sent to
@@ -120,6 +249,13 @@ one that does would carry the key to the address in the answer. The reason is
 `endpoint-redirected`, and the message names only the host of the target. Pi has its own
 HTTP client, which this rule does not cover; the preflight stops a run whose endpoint
 redirects `/models` before Pi starts.
+
+Approval of a saved environment covers its endpoint: both routes, the model, the key's
+name and the settings. `env save --host-gateway` is stored beside it, so changing only
+that flag asks for no new approval; `env status` and the dry run show it. This is safe
+within the trust the files already have: they belong to you alone (mode `0600`), and the
+flag can only make the name `host.docker.internal` mean this host, which is what the
+name says. It changes no address, and a container gets no route that it did not have.
 
 The resolved inference key is redacted from captured stdout/stderr.
 A key of fewer than eight characters is not: it occurs inside ordinary words, and
