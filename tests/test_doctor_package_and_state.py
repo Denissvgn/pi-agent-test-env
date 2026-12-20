@@ -97,7 +97,8 @@ class StateDirectoryDoctorTests(unittest.TestCase):
         row = rows['state-directory']
         self.assertEqual(row['status'], 'warn')
         self.assertIn('state: ~/.local/state/pi-agent-test-env (current name; ~/.local/state/pi-agentic-development '
-                      'also exists and is not used)', row['detail'])
+                      'also exists and is not used: its sessions are out of sight and its host registry is no longer consulted',
+                      row['detail'])
         self.assertIn('results: ~/.local/state/pi-agentic-development/runs (earlier name', row['detail'])
         self.assertEqual(sorted(p.name for p in self.current_state.iterdir()), [])
 
@@ -158,6 +159,23 @@ class PackageDoctorTests(unittest.TestCase):
         self.assertEqual(row['reason'], 'package-integrity')
         self.assertIn('1 changed: scripts/pi_lab.py', row['detail'])
         self.assertEqual(changed_code, code, 'a changed package must not change the exit code')
+
+    def test_an_unreadable_directory_of_the_package_is_one_name_in_the_row(self):
+        if os.geteuid() == 0:
+            self.skipTest('root reads any directory')
+        package = self.extracted_package()
+        locked = package / 'references'
+        count = len([p for p in locked.rglob('*') if p.is_file()])
+        self.assertGreater(count, 10, 'the real package has many files in this directory')
+        os.chmod(locked, 0)
+        try:
+            code, rows = self.runner.run(package / 'scripts/pi_lab.py')
+        finally:
+            os.chmod(locked, 0o755)
+        row = rows['package-integrity']
+        self.assertEqual(row['status'], 'warn')
+        self.assertIn('1 unreadable: references', row['detail'])
+        self.assertNotIn('references/', row['detail'])
 
     def test_doctor_never_writes_into_the_package(self):
         package = self.extracted_package()

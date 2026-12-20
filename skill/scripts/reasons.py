@@ -674,13 +674,25 @@ TABLE = (
            ('Reinstall the skill from a release archive, then re-run `doctor`. A source tree that is not a '
             'release may differ from its manifest; files you changed on purpose are reported here and do not stop a run.')),
     Reason('state-directory-earlier-name', CONFIGURATION,
-           'A per-user directory is the one with the earlier name, or both names exist, so runs or sessions may be out of sight.',
+           'A per-user directory still has the earlier name, or both names exist, so a run can move the directory in use and leave sessions, the host registry or saved settings out of sight.',
            ('Do not rename, move or delete either directory, and do not create the current-name directory by hand: the '
             'host registry and the run records hold absolute paths, so a renamed directory blocks every run '
-            '(host-registry-unsafe), and an empty current-name directory takes over. If only the earlier name exists, '
-            'nothing needs doing. If both exist, the current name is in use: reach older runs with --results-dir naming '
-            'the earlier runs directory, and older sessions with PI_LAB_STATE_DIR naming the earlier directory (that '
-            'variable moves neither runs nor the lease).')),
+            '(host-registry-unsafe), and an empty current-name directory takes over. '
+            'Only the earlier name exists: with a runs directory in it nothing needs doing (the lease, the host registry, '
+            'the sessions and the runs stay there); without one, the first run, smoke or browser-check without --results-dir creates the '
+            'current-name runs directory, and from then on the lease, the host registry and the sessions are those of the '
+            'current name, so the confirmed session and the earlier host registry are out of sight. Prevent that with '
+            '`mkdir -m 700 ~/.local/state/pi-agentic-development/runs`, or pass --results-dir to each of them. '
+            'Both names exist: the current name is in use and the earlier host registry is no longer consulted, so a container '
+            'left by an earlier run that was not cleaned up is not seen by the next run. Reach older runs with --results-dir '
+            'naming the earlier runs directory, and older sessions with PI_LAB_STATE_DIR naming the earlier directory (that '
+            'variable moves neither runs nor the lease). Read the earlier registry with `registry-inspect --lock-file '
+            '~/.local/state/pi-agentic-development/operation.lock`, list what earlier runs left in Docker with `leftovers '
+            '--results-dir ~/.local/state/pi-agentic-development/runs --lock-file ~/.local/state/pi-agentic-development/operation.lock`, '
+            'and preview the removal of one run with `cleanup --run ID` and the same two options; `--yes` then removes it and '
+            'reconciles the earlier registry. The configuration directory does not switch by itself: with only the earlier '
+            'name it stays in use; with both, PI_LAB_CONFIG_DIR naming the earlier environment directory reaches the '
+            'environment saved there.')),
 )
 
 

@@ -61,15 +61,39 @@ named, and a Git checkout is reported as a development checkout and not compared
 Files a run creates, such as `__pycache__`, are not package files and are ignored.
 `doctor` also names the state, configuration and results directories in effect
 (`state-directory`), and warns when the earlier name is the one in effect or both
-names exist. Do not rename, move or delete either directory: the host registry and the
-run records hold absolute paths, so a renamed directory blocks every run with
-`host-registry-unsafe`. If only the earlier name exists, nothing needs doing. If both
-exist, the current name is in use: older runs are reached with `--results-dir` naming
-the earlier `runs` directory, older sessions with `PI_LAB_STATE_DIR` naming the earlier
-directory; `PI_LAB_STATE_DIR` moves neither runs nor the lease. A run without
-`--results-dir` creates the current-name `runs` directory, so after one such run both
-names exist. Neither check changes doctor's exit code, and doctor never writes into
-the package or creates the directories it names.
+names exist. Do not rename, move or delete either directory, and do not create the
+current-name directory by hand: the host registry and the run records hold absolute
+paths, so a renamed directory blocks every run with `host-registry-unsafe`, and an
+empty current-name directory takes over. What to do depends on what exists:
+
+- Only `~/.local/state/pi-agentic-development`, with a `runs` directory in it: nothing
+  needs doing. The lease, the host registry, the sessions and the runs stay there
+  through any number of runs.
+- Only the earlier directory, without a `runs` directory: the first `run`, `smoke` or `browser-check`
+  without `--results-dir` creates `~/.local/state/pi-agent-test-env/runs`. From then on
+  the lease, the host registry and the sessions are those of the current name; a
+  confirmed session and the earlier host registry are out of sight. To stay, run
+  `mkdir -m 700 ~/.local/state/pi-agentic-development/runs` once (the mode the tool
+  gives its own directories), or pass `--results-dir` to each of them.
+- Both names: the current name is in use. Older runs are reached with `--results-dir`
+  naming the earlier `runs` directory, older sessions with `PI_LAB_STATE_DIR` naming
+  the earlier directory (it moves neither runs nor the lease). The host registry of
+  the earlier directory is no longer consulted, so a container that an earlier run
+  left behind is not seen by the next run. Read that registry with `registry-inspect
+  --lock-file ~/.local/state/pi-agentic-development/operation.lock`; list what earlier
+  runs left in Docker with `leftovers --results-dir ~/.local/state/pi-agentic-development/runs
+  --lock-file ~/.local/state/pi-agentic-development/operation.lock`; preview the removal
+  of one run with `cleanup --run ID` and the same two options, and add `--yes` only
+  after reading the preview, which then also reconciles the earlier registry. Without
+  `--lock-file`, `cleanup` refuses a run that was admitted under the earlier lease.
+- The configuration directory does not switch by itself: with only
+  `~/.config/pi-agentic-development/environment` it stays in use (saving and confirming
+  the environment write there). With both names the current one is used and the
+  environment saved in the earlier one is out of sight; `PI_LAB_CONFIG_DIR` naming the
+  earlier `environment` directory reaches it.
+
+Neither check changes doctor's exit code, and doctor never writes into the package or
+creates the directories it names.
 
 There is no automatic replacement/update option. Review the old destination,
 move it to a backup yourself only with authorization, then repeat installation.

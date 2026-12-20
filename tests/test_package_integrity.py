@@ -257,6 +257,44 @@ class FalseAlarmTests(unittest.TestCase):
         self.assertIn(('unreadable', 'references'), result['problems'])
         self.assertIn('unreadable: references', package_integrity.describe(result))
 
+    def test_an_unreadable_directory_is_reported_once_and_not_once_for_each_file(self):
+        if os.geteuid() == 0:
+            self.skipTest('root reads any directory')
+        for number in range(27):
+            (self.package / 'references' / f'more-{number:02d}.md').write_text(f'reference {number}\n')
+        (self.package / 'references/deep').mkdir()
+        for number in range(3):
+            (self.package / 'references/deep' / f'd-{number}.md').write_text(f'deep {number}\n')
+        export_skill.update_manifest(self.package)
+        self.assertEqual(package_integrity.check(self.package)['problems'], [])  # control: readable, nothing reported
+        deep = self.package / 'references/deep'
+        os.chmod(deep, 0)
+        try:
+            nested = package_integrity.check(self.package)
+        finally:
+            os.chmod(deep, 0o755)
+        self.assertEqual(nested['problems'], [('unreadable', 'references/deep')])
+        locked = self.package / 'references'
+        os.chmod(locked, 0)
+        try:
+            whole = package_integrity.check(self.package)
+        finally:
+            os.chmod(locked, 0o755)
+        self.assertEqual(whole['state'], 'package')
+        self.assertEqual(whole['problems'], [('unreadable', 'references')])
+        self.assertEqual(package_integrity.describe(whole), '1 unreadable: references')
+
+    def test_an_unreadable_file_is_still_named_by_itself(self):
+        if os.geteuid() == 0:
+            self.skipTest('root reads any file')
+        script = self.package / 'scripts/tool.py'
+        os.chmod(script, 0)
+        try:
+            result = package_integrity.check(self.package)
+        finally:
+            os.chmod(script, 0o644)
+        self.assertEqual(result['problems'], [('unreadable', 'scripts/tool.py')])
+
     def test_windows_line_endings_are_one_line_and_say_what_they_are(self):
         manifest = self.package / 'MANIFEST.sha256'
         manifest.write_bytes(manifest.read_bytes().replace(b'\n', b'\r\n'))

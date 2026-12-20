@@ -5,7 +5,8 @@ release package, one `<digest>  <path>` line each; export_skill.py writes it. `c
 the digests of `root` and reports what differs:
 
     changed     the file is there, but its content is not the one the manifest records
-    unreadable  the file or a directory of the package cannot be read; the name is reported
+    unreadable  the file or a directory of the package cannot be read; a directory that cannot be searched is
+                reported once, not once for each file below it
     missing     the manifest names a file that is not there (or a directory is a file)
     extra       a file that the manifest does not name
     link        a symbolic link inside the package, listed or not; links are never followed
@@ -111,7 +112,10 @@ def parse(data: bytes) -> tuple[dict[str, str], list[str]]:
 
 
 def _lstat_path(root: Path, relative: str):
-    """(kind, status): kind is 'file', 'missing', 'link', 'unreadable' or 'other'; the parents are walked without following links."""
+    """(kind, detail): kind is 'file', 'missing', 'link', 'unreadable' or 'other'; the parents are walked without following links.
+
+    For 'unreadable' the detail is the path to report: when the system refuses access while looking up a name,
+    the directory that holds it cannot be searched, so that directory is named, not each file below it."""
     parts = relative.split('/')
     current = root
     status = None
@@ -121,8 +125,10 @@ def _lstat_path(root: Path, relative: str):
             status = os.lstat(current)
         except FileNotFoundError:
             return 'missing', None
+        except PermissionError:
+            return 'unreadable', '/'.join(parts[:max(index, 1)])
         except OSError:
-            return 'unreadable', None
+            return 'unreadable', '/'.join(parts[:index + 1])
         if stat.S_ISLNK(status.st_mode):
             return 'link', None
         if index < len(parts) - 1 and not stat.S_ISDIR(status.st_mode):
@@ -195,7 +201,7 @@ def check(root: Path) -> dict:
     expected = set()
     for path, digest in entries.items():
         expected.add(path.casefold() if insensitive else path)
-        kind, _found = _lstat_path(root, path)
+        kind, found = _lstat_path(root, path)
         if kind == 'file':
             try:
                 if _digest(root / path) != digest:
@@ -207,7 +213,7 @@ def check(root: Path) -> dict:
         elif kind == 'missing':
             problems.add(('missing', path))
         elif kind == 'unreadable':
-            problems.add(('unreadable', path))
+            problems.add(('unreadable', found))
         else:
             problems.add(('changed', path))
     _walk_extras(root, expected, problems, insensitive)
