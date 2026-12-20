@@ -172,6 +172,43 @@ class ScoreCopyTests(Case):
         self.assertIn('Could not remove score-subject-0', self.err.getvalue())
         self.assertNotIn(str(self.top), json.dumps(result['score_copies']))
 
+    def interrupted_copy(self, error, **options):
+        """A run whose second scoring copy fails with `error` after a part of it was written."""
+        real = lab.snapshot
+
+        def snapshot(source, target, *args, **kw):
+            if target.name == 'score-subject-1':
+                target.mkdir()
+                (target / 'half.bin').write_bytes(b'h' * 200_000)
+                raise error
+            return real(source, target, *args, **kw)
+        with mock.patch.object(lab, 'snapshot', side_effect=snapshot):
+            return self.run_suite(**options)
+
+    def test_a_copy_that_was_cut_short_is_removed_because_no_container_was_started_for_it(self):
+        for error, status in ((KeyboardInterrupt(), 'INTERRUPTED'), (lab.LabError('synthetic', 'project-too-large'), 'FAIL')):
+            with self.subTest(type(error).__name__):
+                self.setUp()
+                result = self.interrupted_copy(error)
+                self.assertEqual(result['status'], status)
+                self.assertFalse(any(label.startswith('check-2') for label, _ in self.seen))
+                self.assertEqual(self.left(), [])
+                self.assertIn('score-subject-1', result['score_copies']['removed'])
+                self.assertEqual(result['score_copies']['stayed'], [])
+
+    def test_a_copy_that_was_cut_short_and_cannot_be_removed_is_named(self):
+        real = run_store.remove_below
+
+        def refuse(parent, name):
+            if name == 'score-subject-1':
+                raise PermissionError(13, 'denied')
+            return real(parent, name)
+        with mock.patch.object(run_store, 'remove_below', side_effect=refuse):
+            result = self.interrupted_copy(KeyboardInterrupt())
+        self.assertEqual((result['status'], self.left()), ('INTERRUPTED', ['score-subject-1']))
+        self.assertEqual(result['score_copies']['stayed'], [{'name': 'score-subject-1', 'reason': 'removal-failed'}])
+        self.assertIn('Could not remove score-subject-1', self.err.getvalue())
+
     def test_a_copy_that_is_a_link_or_has_a_locked_directory_is_removed_without_following(self):
         outside = self.top / 'outside'
         outside.mkdir()

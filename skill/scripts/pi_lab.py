@@ -2443,10 +2443,16 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
         label=f'check-{index+1}-{check["name"]}'
         # Every verifier sees the same stopped artifact snapshot in its own copy.
         copy_root=runroot/('score-subject-'+str(index))
-        snapshot(frozen,copy_root,[],args.max_project_mb,score_copy=True,include=getattr(args,'include',None))
-        protected_before=protected_hashes(copy_root,protected)
-        subject=copy_root/check.get('cwd','.')
-        if not subject.resolve().is_relative_to(copy_root.resolve()) or not subject.resolve().is_dir():
+        try:
+            snapshot(frozen,copy_root,[],args.max_project_mb,score_copy=True,include=getattr(args,'include',None))
+            protected_before=protected_hashes(copy_root,protected)
+            subject=copy_root/check.get('cwd','.')
+            runnable=subject.resolve().is_relative_to(copy_root.resolve()) and subject.resolve().is_dir()
+        except BaseException:
+            # Interrupted or failed while the copy was made: no container was started for it.
+            run_store.drop_score_copy(args,attempt,copy_root.name,note)
+            raise
+        if not runnable:
             # The agent removed or replaced the directory the check runs in: record the check as failed
             # and run the others. Nothing was started, so there is nothing to clean up.
             (runroot/label).mkdir(exist_ok=True)
