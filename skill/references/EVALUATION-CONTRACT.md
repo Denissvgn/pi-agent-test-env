@@ -427,7 +427,8 @@ goes only when its value is no number, status word or test name. A quoted value 
 one to the next space, a `<`, or one of `;` `&` `,` `}` `)` `]` `|` followed by a space, a quote, a bracket, a dot or
 another `name=` (so `password=ab;cd` goes whole and `password=x;user=bob` keeps `user=bob`). Then the endpoint's host
 names (with any number of subdomains), private and link-local addresses in any spelling, the home and run directories
-and every other absolute path go. A second pass over the filtered text changes nothing.
+and every other absolute path go. A second pass over the filtered text changes nothing in the forms the tests combine;
+a contrived mixture (an address glued to the front of an option) can lose more on a second pass.
 
 Not recognised, so possibly still shown: a credential under a name without a credential word; a weak name with a colon
 and a value under 8 characters or without a digit, or a value of digits only; a plain word after the word password; a

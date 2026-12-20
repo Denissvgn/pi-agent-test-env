@@ -106,7 +106,8 @@ class FilterTests(Base):
             f'{self.home}/notes.txt and /workspace/src/app.py', '<credential removed> <path removed> <address removed>',
             'password=<credential removed>', 'password: |\n  hunter2', '<b>Password:</b> hunter2', 'passwd hunter2',
             'sk-abcdefghijk and ghp_' + 'A' * 36, 'x == y, a => b, 1/2 and/or </div>', 'fd00::1: refused. 10.9.8.7.',
-            '\x1b[31mred\x1b[0m pass\u200bword=hunter2 \uff50assword\uff1ahunter2'])
+            '\x1b[31mred\x1b[0m pass\u200bword=hunter2 \uff50assword\uff1ahunter2',
+            '::/srv/xsecret;\u200b"tok1zz9\\value@PASS\r\nPASSWORD'])
         once = report.scrub(text)
         self.assertEqual(report.scrub(once), once)
         self.assertNotIn('hunter', once)

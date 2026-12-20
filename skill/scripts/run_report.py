@@ -32,6 +32,9 @@ LINE_LIMIT = 2000  # Characters of one quoted line.
 CREDENTIAL, PATH, ADDRESS, REDACTED = '\ue000', '\ue001', '\ue002', '\ue003'
 SHOWN = {CREDENTIAL: '<credential removed>', PATH: '<path removed>', ADDRESS: '<address removed>', REDACTED: '<REDACTED>'}
 PLACEHOLDERS = tuple(SHOWN)
+# In a character class that keeps `<` out, the marks stay out as well: the words of a mark begin with `<`.
+MARKS = '\ue000-\ue003'
+MARKS_TEXT = ''.join(PLACEHOLDERS)
 NOT_APPLICABLE = 'not applicable'
 # Hosts that may stay in a report: the loopback names and the one the containers use for the host.
 KEPT_HOSTS = frozenset(('localhost', 'host.docker.internal'))
@@ -52,7 +55,9 @@ KEPT_HOSTS = frozenset(('localhost', 'host.docker.internal'))
 #                 the credential rules, so a value that is a path or a host is gone with its name, and before the
 #                 general path rule, which takes what is left.
 #  7 paths        every other absolute path, last.
-# A second pass over the output changes nothing: the placeholders are never read as a name or a value.
+# A second pass over the output changes nothing for the forms the tests combine: the placeholders are never read as a
+# name or a value. A contrived mixture can still lose more, because a place rule (step 6) changes what stands before an
+# option that step 4 or 5 has already passed.
 FOLD = {code: chr(code - 0xFEE0) for code in range(0xFF01, 0xFF5F)}
 FOLD.update({0x3000: ' ', 0x2018: "'", 0x2019: "'", 0x201A: "'", 0x201B: "'", 0x201C: '"', 0x201D: '"', 0x201E: '"',
              0x201F: '"', 0x2236: ':', 0xFE55: ':', 0xA789: ':', 0xFE66: '=', 0xFE69: '$'})
@@ -70,7 +75,7 @@ PEM = re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----EN
                  re.DOTALL)
 # user:secret@host with or without a scheme and with an empty user (redis://:secret@host). The secret may hold an @:
 # the last @ of the word before a host character ends it. Bounded, so that the search stays linear.
-USER_INFO = re.compile(r'(?<![\w.+-])[^\s/:@<>]{0,64}:[^\s/<>]{1,128}@(?=[\w.\[-])')
+USER_INFO = re.compile(r'(?<![\w.+-])[^\s/:@<>' + MARKS + r']{0,64}:[^\s/<>' + MARKS + r']{1,128}@(?=[\w.\[-])')
 # Everything after the name Authorization to the end of the line, whatever the scheme (a name in quotes too).
 AUTHORIZATION = re.compile(r'(?im)(\bauthorization\b["\'`*_]{0,3}[ \t]*[:=])[^\n]*')
 # A cookie name: the rest of the line goes.
@@ -154,18 +159,18 @@ NAME_VALUE = re.compile(r'(?i)(?<![\w.-])["\']?(?:name|key|variable|var|env|sett
 # is followed by anything else belongs to the value (a password may hold them): password=ab;cd goes whole.
 QUOTED = re.compile(r'"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])*\'?')
 ESCAPED = re.compile(r'\\+(["\'])(?:(?!\1)[^\n])*(?:\1|(?=\n)|\Z)')
-ORDINARY = re.compile(r'(?:\\[^\n]|[^\s<;&,})\]|\\])*')
-NO_CONTINUE = frozenset('"\'`;&,})]|.:<>()')
+ORDINARY = re.compile(r'(?:\\[^\n]|[^\s<;&,})\]|\\' + MARKS + r'])*')
+NO_CONTINUE = frozenset('"\'`;&,})]|.:<>()' + MARKS_TEXT)
 PAIR = re.compile(r'[\w.-]{1,128}[ \t]{0,4}(?::=|==?|:)')
 # The project inside a container is /workspace; a path there is shown relative to the project.
-WORKSPACE = re.compile(r'(?<![\w~.<>/-])/workspace((?:/[^\s\'"`<>|()\[\]{},;]*)?)(?![\w.-])')
+WORKSPACE = re.compile(r'(?<![\w~.<>/-])/workspace((?:/[^\s\'"`<>|()\[\]{},;' + MARKS + r']*)?)(?![\w.-])')
 # Addresses: a dotted quad (leading zeros allowed) and a colon-separated IPv6 literal (with a dotted tail allowed). A
 # full stop or a colon that ends a sentence is not part of the address.
 IPV4 = re.compile(r'(?<!\w)(?<!\w\.)\d{1,3}(?:\.\d{1,3}){3}(?!\w|\.\w)')
 IPV6 = re.compile(r'(?<![\w.])(?=[0-9A-Fa-f]{0,4}[:.])[0-9A-Fa-f:.]{2,45}(?!\w)')
 # Paths: a slash that does not follow a word, so `and/or`, `a/b` and `1/2` stay. A path with up to three spaced words
 # is taken whole when a second slash comes after the spaces. The bounds keep the search linear.
-PATH_CHARS = r"[^\s'\"`<>|()\[\]{},;]"
+PATH_CHARS = r"[^\s'\"`<>|()\[\]{},;" + MARKS + ']'
 PATH_RE = re.compile(r'(?<![\w~./])(?:/' + PATH_CHARS + r'{1,200}(?: +' + PATH_CHARS + r'{1,200}){0,3}/' + PATH_CHARS
                      + r'{0,200}|/' + PATH_CHARS + r'+|~[A-Za-z_][\w.-]{0,63}/' + PATH_CHARS + '*)')
 # A closing tag such as </div>: its slash after `<` is not a path.
@@ -189,7 +194,8 @@ NOTES = (
     'secret and an `@`, with or without a scheme; before host names and addresses are replaced, so the host behind the '
     '`@` is still readable to the rule); Authorization and cookie lines, Basic and Bearer values, known token shapes, '
     'command options; names and values; places; and last every other absolute path. Filtering the output again changes '
-    'nothing.',
+    'nothing in every form and neighbour that the tests combine; a contrived mixture (an address glued to the front of '
+    'an option) can lose more on a second pass.',
     'Names: every position where a credential name can stand is looked at, whatever stands before it (`Error: '
     'password=x`, `user=bob&password=x`, a label, a brace, a table cell). A name counts when one of its parts, split at '
     'underscore, dash, dot, space and case changes, is a credential word: password, passwd, pwd, pw, passphrase, secret, '
@@ -210,7 +216,7 @@ NOTES = (
     '`equals` (after a strong name when y is quoted or has a digit, after a weak name when y is quoted or looks like a '
     'secret); `password y`, `passwd y` and a weak name followed by a space (after a strong name when y is quoted, has a '
     'digit or a symbol, or follows login or user in a netrc line; after a weak name when y is quoted or looks like a '
-    'secret); `password for USER: y`; `set NAME y` and `config set NAME y`; a tag `password` with its text; a pair '
+    'secret); `password for NAME: y`; `set NAME y` and `config set NAME y`; a tag `password` with its text; a pair '
     '`name: DB_PASSWORD` followed by `value: y`; a strong name followed by a table bar, `->`, `=>`, an arrow or a table '
     'cell (a column named Key keeps its values); the next line after a name with nothing behind its colon, also behind '
     '`|` or `>` (YAML), for a weak name only when that line looks like a secret.',
@@ -598,7 +604,7 @@ def value_end(text: str, start: int) -> int:
     position, size = start, len(text)
     while True:
         position = ORDINARY.match(text, position).end()
-        if position >= size or text[position].isspace() or text[position] == '<':
+        if position >= size or text[position].isspace() or text[position] in '<' + MARKS_TEXT:
             stop = position
             break
         after = position + 1
