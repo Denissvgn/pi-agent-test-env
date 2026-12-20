@@ -16,7 +16,7 @@ import sys
 from urllib.parse import urlsplit
 
 from diagnostics import LabError
-from input_rules import CREDENTIAL_WORDS, EXPANDED_SUFFIXES
+from input_rules import EXPANDED_SUFFIXES
 import provenance
 import run_changes
 
@@ -37,13 +37,35 @@ PEM = re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]
 AUTHORIZATION = re.compile(r'(?im)(\bauthorization\b[ \t]*[:=])[^\n]*')
 # The value after the schemes Basic and Bearer, when it is one token of at least 8 characters.
 SCHEME = re.compile(r'(?i)\b(bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]{8,}')
-VALUE = r'"[^"\n]*"?|\'[^\'\n]*\'?|[^\s"\'\n]+'
+# A quoted value ends at its closing quote, an escaped quote does not end it; an unquoted one at the next space.
+VALUE = r'"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])*\'?|[^\s"\'\n]+'
 # NAME=value, NAME: value, "name": "value", export NAME="value"; the name may be quoted.
-ASSIGN = re.compile(r'(?<![\w.-])(?P<name>[A-Za-z][A-Za-z0-9_.-]{0,127})(?P<quote>["\']?)[ \t]*(?P<sep>[:=])[ \t]*'
+ASSIGN = re.compile(r'(?<![\w.-])(?P<name>[A-Za-z][\w.-]{0,127}(?:[ \t][A-Za-z][\w.-]{0,127})?)(?P<quote>["\']?)[ \t]*(?P<sep>[:=])[ \t]*'
                     r'(?P<value>' + VALUE + ')')
 # --name value and --name=value.
 FLAG = re.compile(r'(?<![\w-])--(?P<name>[A-Za-z][A-Za-z0-9_.-]{0,127})(?P<sep>=|[ \t]+)(?P<value>' + VALUE + ')')
-KEY_SHAPE = re.compile(r'\bsk-[A-Za-z0-9_-]{8,}')
+# Known shapes of tokens, wherever they stand. The repository has no list of its own; these are the public prefixes.
+KNOWN_SHAPES = tuple(re.compile(pattern) for pattern in (
+    r'(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{20,}',
+    r'(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{20,}',
+    r'(?<![A-Za-z0-9_])glpat-[A-Za-z0-9_-]{20,}',
+    r'(?<![A-Za-z0-9_])xox[abeoprs]-[A-Za-z0-9-]{10,}',
+    r'(?<![A-Za-z0-9_])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])',
+    r'(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}',
+    r'(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{20,}',
+    r'(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36}',
+    r'(?<![A-Za-z0-9_])sk_(?:live|test)_[A-Za-z0-9]{8,}',
+    r'(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]{8,}',
+    r'(?<![A-Za-z0-9_-])eyJ[\w-]+\.[\w-]+\.[\w-]+',
+))
+# curl -u name:value and --user name:value: the value goes.
+CURL_USER = re.compile(r'(?<![\w-])(?:-u|--user)(?:=|[ \t]+)(?P<value>"[^"\n]*"?|\'[^\'\n]*\'?|[^\s"\'\n:]*:[^\s"\'\n]*)')
+# A cookie name: the rest of the line goes.
+COOKIE_LINE = re.compile(r'(?im)(\b[\w.-]{0,64}cookie[\w.-]{0,64}[ \t]*[:=])[^\n]*')
+# A strong name with nothing behind its colon: the next non-empty line is its value (YAML).
+NEXT_LINE = re.compile(r'(?m)^(?P<head>[^\n]*?[:=][ \t]*)\n(?P<gap>(?:[ \t]*\n)*)(?P<value>[ \t]*\S[^\n]*)')
+# A strong name followed by is or was: the value goes when it is quoted or has a digit.
+IS_VALUE = re.compile(r'(?<![\w.-])(?P<name>[A-Za-z][\w.-]{0,127}(?:[ \t][A-Za-z][\w.-]{0,127})?)[ \t]+(?:is|was)[ \t]+(?P<value>' + VALUE + ')', re.IGNORECASE)
 # Bounded: an unbounded name runs from every word of a long run of `a=`, which is quadratic.
 USER_INFO = re.compile(r'(?<![\w.+-])[^\s/:@<>]{1,64}:[^\s/@<>]{1,128}@(?=[\w.\[-])')
 # The project inside a container is /workspace; a path there is shown relative to the project.
@@ -68,24 +90,30 @@ NOTES = (
     'is read.',
     'Not shown at all: the check commands, environment values, the project path and the run directory path. The model '
     'server is shown by its model id only.',
-    'Filtered, in this order: web addresses (shown as `<REDACTED>`); a PRIVATE KEY block, whole; the whole line after '
-    'the name Authorization; the value after Basic or Bearer, when it is one token of 8 or more characters; the value of '
-    'a name that has a credential word of `input_rules.CREDENTIAL_WORDS` as one of its parts (split at `_`, `-`, `.` and '
-    'at a change from lower to upper case), when the value is not only digits and the name is written as NAME=value, '
-    'as a flag, as a quoted name, or with a colon when it is compound or upper case; user information in an address; a '
-    'token that starts with sk-; the endpoint\'s host names, with any subdomain or longer name, and every private or '
-    'link-local address in any spelling (leading zeros, IPv4-mapped IPv6), shown as `<address removed>`; loopback stays.',
-    'Paths: `/workspace` is shown relative to the project; a path after a character that is not a word, such as `<`, '
-    '`>`, `=`, `(`, `[`, quote, backtick, colon or space, is shown as `<path removed>`, and so is a path with spaces, '
-    'taken to its second slash; `~name/...` is shown as `<path removed>`; a closing tag such as `</div>` and `<br/>` '
-    'stay; `and/or`, `a/b` and `1/2` stay. The home directory is shown as `~`, the run directory as `.`.',
-    'Not recognised: a credential under a name without a credential word; a name with a colon that is a single lower-case '
-    'word (`password: x`); a value that is only digits; a value on the line after its name; an address in another form '
-    '(a decimal integer, a host name that the endpoint does not name); a path with more than three spaced words. Control '
-    'and invisible characters are shown as escapes such as `\\x1b`.',
+    'The text of an agent is filtered by patterns, and the rules say when a value goes. A value after a strong name '
+    '(password, passwd, pwd, passphrase, secret, credential, cookie, or API key, access key, private key, access token, '
+    'auth token, refresh token, in any case) goes after = or :, also a number; after is or was it goes when it is quoted '
+    'or has a digit. A value after a weak name (key, token, auth, pat) goes after = unless it is a number, and after : '
+    'when the name is compound, quoted or upper case, or when the value has 8 or more characters with a digit, or 20 or '
+    'more. PASS counts only in a compound name. A cookie line and an Authorization line go to their end; an unquoted '
+    'value ends at a space, a quoted one at its closing quote. Known token shapes (GitHub, GitLab, Slack, AWS, Google, '
+    'Hugging Face, npm, Stripe, sk- and JWT) go wherever they stand; curl -u and --user values go; the next line after a '
+    'strong name with nothing behind its colon goes.',
+    'Addresses: the endpoint\'s host names, with any subdomain or longer name, and every private or link-local address in '
+    'any spelling (leading zeros, IPv4-mapped IPv6), are shown as `<address removed>`; loopback stays. Paths: `/workspace` '
+    'is shown relative to the project; an absolute path after a character that is not a word, such as `<`, `>`, `=`, '
+    '`(`, `[`, a quote, a backtick, a colon or a space, is shown as `<path removed>`, a path with spaces is taken to its '
+    'second slash, and `~name/...` is shown as `<path removed>`; closing tags such as `</div>`, `<br/>`, `and/or`, `a/b` and '
+    '`1/2` stay. The home directory is shown as `~`, the run directory as `.`. Web addresses are shown as `<REDACTED>`; '
+    'control and invisible characters as escapes such as `\\x1b`.',
     'The run removes the key values it knows from the output it captures, before its final text is written: the agent '
-    'text here comes from that cleaned stream. A key shorter than 8 characters is not removed there (key_rules), and this '
-    'report cannot know a key value that the run did not write into its record.',
+    'text here comes from that cleaned stream. A key shorter than 8 characters is not removed there (key_rules).',
+    'Not recognised: a credential under a name without a strong or weak word; a weak name with a colon and a value of '
+    'less than 8 characters or without a digit (token: somevalue); a value that is only digits after a weak name; a '
+    'quoted value whose closing quote is missing, which runs to the end of the line; an unquoted value with a space, of '
+    'which only the first word goes; an address written as one number (3232235777) or in hexadecimal; a name that resolves '
+    'to a private address, unless the endpoint names it; a token of a shape not listed; a user name of 64 characters or '
+    'more in user information; a path with more than three spaced words.',
     'Not removed: the rest of the agent text, file names and check names. They are code spans or fenced text, so markup '
     'in them is shown as text, links do not work and nobody is mentioned.',
     'The sealed record does not mark a reviewer, so the report does not identify one by name; the access of each stage '
@@ -95,7 +123,6 @@ NOTES = (
     'Cut: a table value after 300 characters, a quoted line after 2000 characters and the agent text after 200 lines, and '
     'the text after 16 MiB. Each cut says how much was left out.',
 )
-
 
 def register(subparsers):
     report = subparsers.add_parser('report', help='Print a Markdown account of a sealed run')
@@ -237,19 +264,38 @@ def table(headers: list[str], rows: list[list[str]]) -> list[str]:
     return lines + ['| ' + ' | '.join(row) + ' |' for row in rows]
 
 
+# The words of the runner's credential list that make a strong name (any value goes after = or :), and the short ones
+# that make a weak name. PWD, PASSPHRASE and COOKIE are added for this report. PASS counts only inside a compound name.
+STRONG_WORDS = frozenset(('PASSWORD', 'PASSWD', 'PWD', 'PASSPHRASE', 'SECRET', 'SECRETS', 'CREDENTIAL', 'CREDENTIALS',
+                          'COOKIE'))
+STRONG_SUFFIXES = tuple(sorted(STRONG_WORDS))
+# Two words joined by nothing, a space, _, - or ., in any case: API KEY, ACCESS TOKEN and so on.
+STRONG_PAIRS = ('apikey', 'accesskey', 'privatekey', 'accesstoken', 'authtoken', 'refreshtoken')
+WEAK_WORDS = frozenset(('KEY', 'KEYS', 'TOKEN', 'TOKENS', 'AUTH', 'PAT'))
+
+
 def name_parts(name: str) -> set:
-    """The parts of a name, upper case, split at _ - . and at a change from lower to upper case."""
+    """The parts of a name, upper case, split at _ - . spaces and at a change from lower to upper case."""
     spaced = re.sub(r'([a-z0-9])([A-Z])', r'\1 \2', name)
     return {part.upper() for part in re.split(r'[_.\- ]+', spaced) if part}
 
 
-# A part that ends with one of these is a credential too, as APIKEY ends with KEY: the words of the list above, not
-# the short ones (PAT would match FLAT).
-CREDENTIAL_SUFFIXES = tuple(sorted(word for word in CREDENTIAL_WORDS if len(word) >= 4 or word == 'KEY'))
+def is_strong(name: str) -> bool:
+    parts = name_parts(name)
+    if parts & STRONG_WORDS or any(part.endswith(STRONG_SUFFIXES) for part in parts):
+        return True
+    collapsed = re.sub(r'[^a-z]', '', name.lower())
+    return any(pair in collapsed for pair in STRONG_PAIRS)
 
 
-def credential_parts(parts) -> bool:
-    return any(part in CREDENTIAL_WORDS or part.endswith(CREDENTIAL_SUFFIXES) for part in parts)
+def is_weak(name: str) -> bool:
+    parts = name_parts(name)
+    return bool(parts & WEAK_WORDS) or ('PASS' in parts and len(parts) > 1)
+
+
+def credential_name(name: str) -> bool:
+    """A name that says its value is a credential. The runner's rule keeps the names of endpoint addresses apart."""
+    return not name.upper().endswith(EXPANDED_SUFFIXES) and (is_strong(name) or is_weak(name))
 
 
 def numeric(value: str) -> bool:
@@ -257,11 +303,19 @@ def numeric(value: str) -> bool:
 
 
 def credential_assignment(name: str, quoted: bool, sep: str, value: str) -> bool:
-    """Whether NAME=value or NAME: value gives a credential: a credential word, and a form that is not prose."""
-    parts = name_parts(name)
-    if not credential_parts(parts) or name.upper().endswith(EXPANDED_SUFFIXES) or numeric(value):
+    """NAME=value or NAME: value. A strong name always gives a credential; a weak one unless the value is a number."""
+    if not credential_name(name):
         return False
-    return sep == '=' or quoted or len(parts) > 1 or name.isupper()
+    if is_strong(name):
+        return True
+    if numeric(value):
+        return False
+    if sep == '=':
+        return True
+    plain = value.strip('"\'')
+    compound = bool(re.search(r'[_.\-]|[a-z][A-Z]', name))
+    return (quoted or compound or name.isupper() or (len(plain) >= 8 and any(ch.isdigit() for ch in plain))
+            or len(plain) >= 20)
 
 
 def canonical_address(token: str):
@@ -320,14 +374,36 @@ def agent_text(lab, root: Path, label):
 
 
 def _assign(match) -> str:
+    if match.group('value').startswith('<credential'):
+        return match.group(0)  # already removed by an earlier rule, such as a cookie line
     if not credential_assignment(match.group('name'), bool(match.group('quote')), match.group('sep'),
                                  match.group('value')):
         return match.group(0)
     return match.string[match.start():match.start('value')] + CREDENTIAL
 
 
+def _next_line(match) -> str:
+    head = match.group('head')
+    named = re.search(r'(?P<name>[A-Za-z][\w.-]{0,127}(?:[ \t][A-Za-z][\w.-]{0,127})?)[ \t]*[:=][ \t]*$', head)
+    if named is None or not credential_name(named.group('name')) or not is_strong(named.group('name')):
+        return match.group(0)
+    return head + '\n' + match.group('gap') + CREDENTIAL
+
+
+def _is_value(match) -> str:
+    value = match.group('value')
+    if not credential_name(match.group('name')) or not is_strong(match.group('name')):
+        return match.group(0)
+    if value[:1] in ('"', "'") or any(ch.isdigit() for ch in value):
+        return match.string[match.start():match.start('value')] + CREDENTIAL
+    return match.group(0)
+
+
 def _flag(match) -> str:
-    if not credential_parts(name_parts(match.group('name'))) or numeric(match.group('value')):
+    name = match.group('name')
+    if match.group('value').startswith('<credential'):
+        return match.group(0)
+    if not credential_name(name) or (not is_strong(name) and numeric(match.group('value'))):
         return match.group(0)
     return match.string[match.start():match.start('value')] + CREDENTIAL
 
@@ -369,9 +445,15 @@ class Report:
         text = URL.sub('<REDACTED>', text)
         text = PEM.sub(CREDENTIAL, text)
         text = AUTHORIZATION.sub(lambda match: match.group(1) + ' ' + CREDENTIAL, text)
+        text = COOKIE_LINE.sub(lambda match: match.group(1) + ' ' + CREDENTIAL, text)
         text = SCHEME.sub(lambda match: match.group(1) + ' ' + CREDENTIAL, text)
+        for shape in KNOWN_SHAPES:
+            text = shape.sub(CREDENTIAL, text)
+        text = CURL_USER.sub(lambda match: match.string[match.start():match.start('value')] + CREDENTIAL, text)
+        text = NEXT_LINE.sub(_next_line, text)
         text = ASSIGN.sub(_assign, text)
         text = FLAG.sub(_flag, text)
+        text = IS_VALUE.sub(_is_value, text)
         text = WORKSPACE.sub(_workspace, text)
         text = text.replace(str(self.root) + '/', '').replace(str(self.root), '.')
         for home in self.homes:
@@ -381,7 +463,6 @@ class Report:
         text = IPV6.sub(self.address, text)
         text = IPV4.sub(self.address, text)
         text = USER_INFO.sub(CREDENTIAL + '@', text)
-        text = KEY_SHAPE.sub(CREDENTIAL, text)
         return PATH_RE.sub(_path, text)
 
     def clean(self, value) -> str:
@@ -536,7 +617,8 @@ class Report:
             text, left = read
             if left:
                 out += [f'The text was cut at 16 MiB: {left} bytes of it were not read.', '']
-            lines = [self.clean(line) for line in text.splitlines()]
+            # The whole text is filtered at once, so a rule that spans a line break (a YAML value) sees both lines.
+            lines = [self.lab.printable(line) for line in self.scrub(text).splitlines()]
             shown = [line[:LINE_LIMIT] + (f' [line cut: {len(line) - LINE_LIMIT} more characters]'
                                           if len(line) > LINE_LIMIT else '') for line in lines[:QUOTE_LINES]]
             out += quote(shown) + ['']
