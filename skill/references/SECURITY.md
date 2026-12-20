@@ -85,6 +85,83 @@ can modify any writable mounted project file. A read-only reviewer has a read-on
 project plus its own fresh writable `/pi-state` mount outside the host project. Read-write agents have the
 entire snapshot, not only their `cwd`.
 
+### Defaults from files and the environment
+
+Nine options can be stated once: `--image`, `--platform`, `--profile`, `--resources`, `--host-gateway`,
+`--results-dir`, `--network`, `--exclude` and `--session`. Their values come from these layers, the highest
+first: what was typed on the command line (also when it equals the built-in value); the variables
+`PI_LAB_IMAGE`, `PI_LAB_PLATFORM`, `PI_LAB_PROFILE`, `PI_LAB_RESOURCES`, `PI_LAB_HOST_GATEWAY`,
+`PI_LAB_RESULTS_DIR`, `PI_LAB_NETWORK` and `PI_LAB_SESSION` (an empty variable counts as unset); the file named
+by `--config` or, when that is not typed, by `PI_LAB_CONFIG`; the project file `pi-lab.json` in the current
+directory; the user file `defaults.json` in the directory of the saved environment (the one `env path` shows);
+and the built-in value. `pi_lab.py defaults show [--format json]` prints each key with its value and where it
+comes from, `run --dry-run` prints the same under `run.defaults`, and `summary.json` and `result.json` of a run
+(also the report of `preflight` and `browser-check`) record it under `cli_defaults`, with the path and the
+SHA-256 of every file that was read. `exclude` is not last-wins: the patterns of all layers are added, and
+the record says which layer each pattern came from. A missing user or project file is not an error; a file
+named by `--config` or `PI_LAB_CONFIG` that does not exist is.
+
+A defaults file is a JSON object with `"schema": 1` and the keys `image`, `platform`, `profile`, `resources`,
+`host_gateway` (true or false), `results_dir`, `network`, `exclude` (a list of patterns) and `session`. A
+relative path in a file is taken from the directory of the file. The file is opened without following a link
+(a link is refused, also in the config option), must be a regular file of this user that other users cannot
+write, and may be 64 KiB at most. An unknown key, a wrong type, a repeated key or a value that cannot be what
+the option takes is refused with `invalid-defaults`; the message names the file and the key and never quotes
+the value. A command reads a file only when it takes one of the keys the file may hold, so a broken file does
+not stop `status`. What is not checked: a file that its own group can write, access control lists, and the
+directories above the file; the user file lies in your own configuration directory, so keep that directory
+yours.
+
+**The project file comes with a project and may be somebody else's.** Clone a repository, change into it and
+run this tool, and its `pi-lab.json` applies. It may set only `profile`, `resources` and `exclude`: it cannot
+choose the image (whose programs the image probe executes), the platform, the network, the results directory,
+`host_gateway` or the session, and a project file that names one of those is refused. What it still can do
+is bounded and shown:
+
+- `resources` must name a file that lies inside the project once links are resolved. It is opened without
+  following a link, like the prompt file of a plan, must be a regular file of at most 64 KiB and a valid
+  resource policy, and may ask for no more than the built-in limits (2 CPUs, 4 GiB, 256 PIDs, 2 jobs, a
+  build of 2 CPUs, 4 GiB, 2 parallel steps and 1800 seconds, and half of the Docker allocation): a project
+  can lower what a run may use, never raise it. A policy that you name yourself (typed, in the environment,
+  in your own files) is not bounded, as before. The project's file is above your user file in the order,
+  so it can replace a resource policy that your user file names with another one within those limits; type
+  `--resources` to keep yours. The file is checked only when it wins.
+- `exclude` hides files from the copy of the project that the agents work on and that the checks run in. Every
+  pattern is listed with its layer in the record, one line on the terminal says how many came from where,
+  and the copy reports what it skipped as always. Patterns are matched against file names only.
+- `pi-lab.json` applies to the project it lies in. It is looked for in the current directory only, never in a
+  parent. With `--project` naming another directory it is not used, and a note says so; nobody reads a file in
+  that other directory either. In your home directory and in `/` no project file is read.
+
+A command that takes no project key (`status`, `runs`, `diff`, `apply`, ...) does not open it. A compiled
+plan fixes its image, platform, profile, resources, network and `host_gateway`: a default from any layer never
+changes them, and `args._explicit_options`, which the check of a compiled plan uses, lists what was typed
+only. Experiments and every other caller that builds its own arguments read no layer, and neither do the `env`
+and `experiment-*` commands, which keep reading `PI_LAB_SESSION` as before; a session id from a file is used
+by `doctor`, `preflight`, `smoke` and `run`.
+
+A flag such as `--host-gateway` cannot be switched off on a command line. To run one command without a
+default of `host_gateway: true`, set `PI_LAB_HOST_GATEWAY=0` on it: the environment is above the files.
+The results directory means the same to every command that takes it: `run` writes there, and `status`, `diff`,
+`apply`, `cleanup` and `runs prune` read, apply and delete there. `runs prune` prints the directory and the
+layer it came from on the terminal before it removes anything.
+
+| Key | Commands that take it |
+|---|---|
+| `image` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run`, `browser-check` |
+| `platform` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run`, `browser-check` |
+| `profile` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run` |
+| `resources` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run`, `browser-check` |
+| `host_gateway` | `ensure-image`, `preflight`, `smoke`, `run`, `browser-check` |
+| `results_dir` | `preflight`, `smoke`, `run`, `status`, `extend-budget`, `steer`, `patch-session`, `browser-check`, `leftovers`, `cleanup`, `diff`, `apply`, `runs list`, `runs show`, `runs prune` |
+| `network` | `preflight`, `smoke`, `run` |
+| `exclude` | `smoke`, `run` |
+| `session` | `doctor`, `preflight`, `smoke`, `run` |
+
+`browser-check` always uses the browser profile. `ensure-image --pi-version X` without an image names the image
+`pi-agent-tests:core-X`, so that a build for another release never takes the name of the newest one.
+`env check` has its own `--image`, `--platform` and `--resources` and no default.
+
 ## Credentials and network
 
 The inference key is taken from the parent environment or the host-side secret store

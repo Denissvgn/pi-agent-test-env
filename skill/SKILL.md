@@ -270,6 +270,11 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" smoke --image "$IMAGE" --session "$SESSIO
   --resources "$SKILL_DIR/assets/resources/low-impact.json"
 ```
 
+State the image, platform, resources and session once instead of on every command: `defaults show` prints the layers
+(built-in, `defaults.json`, `pi-lab.json` of the current directory, `--config`, `PI_LAB_*`, the command line) and their
+sources. `pi-lab.json` may be a stranger's: it sets only profile, resources and exclude; see
+[SECURITY.md](references/SECURITY.md#defaults-from-files-and-the-environment). The built-in image is `pi-agent-tests:core-<newest Pi>`.
+
 Select the native platform for the host; the example explicitly selects ARM64. `reuse` never builds. `auto`/`build` require an explicitly reviewed
 Pi version and a finite separate BuildKit budget. See package README for build
 recipes. Only reviewed docker/ context is sent; never include application secrets.
