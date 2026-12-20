@@ -259,8 +259,8 @@ class PlanningTests(unittest.TestCase):
         names = {
             'application_owner_consumer', 'application_owner_consumer_policy',
             'application_owner_consumer_worker', 'application_owner_migration',
-            'application_owner_reader_conformance', 'fixtures', 'indexed', 'indexed_budget',
-            'legacy_registry_v1', 'parallel', 'parallel_service', 'pi_release', 'service',
+            'application_owner_reader_conformance', 'campaign_runs', 'fixtures', 'indexed', 'indexed_budget',
+            'legacy_registry_v1', 'parallel', 'parallel_service', 'pi_release', 'service', 'usage',
         }
         value = driver.source_identity()
         self.assertEqual(set(value['harness_files']), {

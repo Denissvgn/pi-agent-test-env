@@ -1,0 +1,168 @@
+"""Evidence counter and the run-directory glob sites, on fixture trees built in a temporary directory.
+
+Nothing reads real campaign evidence and nothing contacts Docker, a model or a network.
+"""
+import copy,json,os,shutil,stat,subprocess,sys,tempfile,unittest,uuid
+from pathlib import Path
+from unittest.mock import patch
+ROOT=Path(__file__).resolve().parents[1]
+sys.path[:0]=[str(ROOT/'tools/qualification'),str(ROOT/'skill/scripts'),str(ROOT/'skill/runtime')]
+import parallel,pi_release,usage
+
+RUN1=str(uuid.UUID(int=1));RUN2=str(uuid.UUID(int=2))
+SEG1=str(uuid.UUID(int=11));SEG2=str(uuid.UUID(int=12));SEG3=str(uuid.UUID(int=13));SEG4=str(uuid.UUID(int=14))
+EXPECTED_TOOLS={'bash':{'ok':1,'error':1},'read':{'ok':3,'error':0},'write':{'ok':4,'error':2}}
+
+
+def segment(successful,failed,retries,longest):
+    return {'segment_id':'x','process':{'exit_code':0},'evidence':{'successful_tools':successful,'failed_tools':failed,
+            'provider_retries':{'allowed':0,'attempts':retries,'retried_errors':[]},'tool_repetition':{'longest_identical_run':longest,'limit':5}}}
+
+
+def write(path,value):
+    path.parent.mkdir(parents=True,exist_ok=True);path.write_text(json.dumps(value))
+
+
+def build(root,latest=False):
+    """Two runs under one experiment: four segments, three agent and one lookup."""
+    runs=root/'batches'/'b1'/'experiment'/'runs'
+    for name,stages in ((RUN1,{'s1':('agent',{SEG1:segment({'read':2,'bash':1},['bash'],1,3),SEG2:segment({'read':1},[],0,1)}),
+                               's3':('lookup',{SEG4:segment({},[],0,1)})}),
+                        (RUN2,{'s2':('agent',{SEG3:segment({'write':4},['write','write'],0,2)})})):
+        run=runs/name;write(run/'result.json',{'run_id':name,'status':'PASS'})
+        for stage,(kind,segments) in stages.items():
+            write(run/'stages'/stage/'descriptor.json',{'kind':kind,'container':'c-'+name[-4:]+stage})
+            for seg,body in segments.items():write(run/'stages'/stage/'segments'/(seg+'.json'),body)
+    if latest:os.symlink(runs/RUN2,runs/'latest')
+    return root
+
+
+class CounterTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=Path(tempfile.mkdtemp());self.addCleanup(shutil.rmtree,self.tmp,ignore_errors=True)
+
+    def test_latest_alias_changes_no_count(self):
+        with_link=usage.collect(build(self.tmp/'linked',latest=True))
+        without=usage.collect(build(self.tmp/'plain'))
+        self.assertEqual(with_link['latest_aliases_skipped'],1)
+        self.assertEqual(without['latest_aliases_skipped'],0)
+        for report in (with_link,without):report.pop('latest_aliases_skipped')
+        self.assertEqual(with_link,without)
+        self.assertEqual(without['runs_counted'],2);self.assertEqual(without['errors'],[])
+
+    def test_json_output_prints_the_five_groups_for_the_fixture(self):
+        root=build(self.tmp/'c',latest=True)
+        result=subprocess.run([sys.executable,str(ROOT/'tools/qualification/usage.py'),'--root',str(root),'--format','json'],
+                              capture_output=True,text=True,env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},timeout=120)
+        self.assertEqual(result.returncode,0,result.stderr)
+        document=json.loads(result.stdout)
+        self.assertEqual(document['tool_calls'],EXPECTED_TOOLS)
+        self.assertEqual(document['provider_retries'],1)
+        self.assertEqual(document['repeated_calls'],{'longest_run':3,'limit':5,'segments_analysed':4})
+        self.assertFalse(document['gateway']['recorded']);self.assertIsNone(document['gateway']['forwarded_requests'])
+        self.assertEqual(document['segments_by_kind'],{'agent':3,'lookup':1})
+
+    def test_help_says_what_each_number_means(self):
+        result=subprocess.run([sys.executable,str(ROOT/'tools/qualification/usage.py'),'--help'],capture_output=True,text=True,
+                              env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},timeout=120)
+        self.assertEqual(result.returncode,0)
+        for phrase in ('ok: Pi reported no error','error: Pi reported an error','provider_retries','longest_run','limit','gateway','null'):
+            self.assertIn(phrase,result.stdout)
+
+    def test_read_only_root_is_read_and_left_unchanged(self):
+        root=build(self.tmp/'ro',latest=True)
+        def snapshot():return sorted((str(p),p.lstat().st_mtime_ns,p.is_symlink()) for p in root.rglob('*'))
+        before=snapshot()
+        for path in sorted(root.rglob('*'),reverse=True):
+            if path.is_symlink():continue
+            os.chmod(path,stat.S_IRUSR|stat.S_IXUSR if path.is_dir() else stat.S_IRUSR)
+        os.chmod(root,stat.S_IRUSR|stat.S_IXUSR)
+        self.addCleanup(lambda:[os.chmod(p,0o700) for p in [root,*root.rglob('*')] if p.is_dir() and not p.is_symlink()])
+        try:
+            report=usage.collect(root)
+            self.assertEqual(report['errors'],[]);self.assertEqual(report['runs_counted'],2)
+            self.assertEqual(snapshot(),before)
+        finally:
+            for path in [root,*root.rglob('*')]:
+                if path.is_dir() and not path.is_symlink():os.chmod(path,0o700)
+
+    def test_a_run_reached_by_a_second_path_is_counted_once_and_named(self):
+        root=build(self.tmp/'copy')
+        shutil.copytree(root/'batches/b1/experiment/runs'/RUN1,root/'batches/b2/experiment/runs'/RUN1,symlinks=True)
+        report=usage.collect(root)
+        self.assertEqual(report['runs_counted'],2)
+        self.assertTrue(any('counted once' in e['reason'] for e in report['errors']))
+        self.assertEqual(report['repeated_calls']['segments_analysed'],4)
+
+    def test_linked_stage_and_linked_record_are_refused_and_named(self):
+        root=build(self.tmp/'links')
+        run=root/'batches/b1/experiment/runs'/RUN2
+        shutil.rmtree(run/'stages');os.symlink(root/'batches/b1/experiment/runs'/RUN1/'stages',run/'stages')
+        report=usage.collect(root)
+        self.assertTrue(any(e['reason']=='link refused' and e['path'].endswith('stages') for e in report['errors']))
+        self.assertEqual(report['runs_counted'],2)
+
+    def test_unreadable_record_is_named_and_not_counted(self):
+        root=build(self.tmp/'bad')
+        (root/'batches/b1/experiment/runs'/RUN1/'stages/s1/segments'/(SEG2+'.json')).write_text('{not json')
+        report=usage.collect(root)
+        self.assertTrue(any(e['reason']=='unreadable record: JSONDecodeError' and e['path'].endswith(SEG2+'.json') for e in report['errors']))
+        self.assertEqual(report['repeated_calls']['segments_analysed'],3)
+        self.assertEqual(usage.main(['--root',str(root)]),1)
+
+    def test_missing_provider_retry_count_is_named_not_zero(self):
+        root=build(self.tmp/'retry')
+        body=json.loads((root/'batches/b1/experiment/runs'/RUN1/'stages/s1/segments'/(SEG1+'.json')).read_text())
+        del body['evidence']['provider_retries']
+        write(root/'batches/b1/experiment/runs'/RUN1/'stages/s1/segments'/(SEG1+'.json'),body)
+        report=usage.collect(root)
+        self.assertTrue(any('provider_retries.attempts is missing' in e['reason'] for e in report['errors']))
+
+    def test_invalid_latest_alias_is_named(self):
+        root=build(self.tmp/'alias')
+        runs=root/'batches/b1/experiment/runs'
+        os.symlink(str(self.tmp/'elsewhere'),runs/'latest')
+        report=usage.collect(root)
+        self.assertTrue(any('Invalid latest run alias' in e['reason'] for e in report['errors']))
+
+    def test_bad_command_line_exits_two(self):
+        result=subprocess.run([sys.executable,str(ROOT/'tools/qualification/usage.py'),'--root',str(self.tmp/'absent')],
+                              capture_output=True,text=True,env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},timeout=120)
+        self.assertEqual(result.returncode,2)
+
+
+class GlobSiteTests(unittest.TestCase):
+    """Each former single-star glob matched the latest alias as a second run; the shared enumeration does not."""
+    def setUp(self):
+        self.tmp=Path(tempfile.mkdtemp());self.addCleanup(shutil.rmtree,self.tmp,ignore_errors=True)
+        self.plain=build(self.tmp/'plain')/'batches/b1/experiment'
+        self.linked=build(self.tmp/'linked',latest=True)/'batches/b1/experiment'
+
+    def test_live_agents_counts_each_running_agent_once(self):
+        def command(argv,timeout=30,required=True):
+            return subprocess.CompletedProcess(argv,0,json.dumps([{'State':{'Running':True}}]),'')
+        with patch.object(parallel,'command',side_effect=command):
+            plain=parallel.live_agents(self.plain);linked=parallel.live_agents(self.linked)
+        self.assertEqual(len(plain),2);self.assertEqual(len(linked),2)
+        # The former glob read the alias as a second run: the aliased agent stage was listed twice.
+        former=[p for p in (self.linked/'runs').glob('*/stages/*/descriptor.json') if json.loads(p.read_text())['kind']=='agent']
+        self.assertEqual(len(former),len(linked)+1)
+
+    def test_sealed_primaries_resume_check_lists_each_run_once(self):
+        self.assertEqual(len(parallel.sealed_results(self.plain)),2)
+        self.assertEqual([p.relative_to(self.linked.parent) for p in parallel.sealed_results(self.linked)],
+                         [p.relative_to(self.plain.parent) for p in parallel.sealed_results(self.plain)])
+        self.assertEqual(len(list((self.linked/'runs').glob('*/result.json'))),3,'the former glob matched the latest alias too')
+
+    def test_crash_oracle_session_list_is_unchanged_by_the_alias(self):
+        for exp in (self.plain,self.linked):
+            for run in [p for p in (exp/'runs').iterdir() if p.is_dir()]:
+                write(run/'children/c/sessions/s.jsonl',{'type':'session'})
+        self.assertEqual(len(pi_release.persisted_sessions(self.plain.parent)),2)
+        self.assertEqual(len(pi_release.persisted_sessions(self.linked.parent)),2)
+        self.assertEqual(len(list((self.linked/'runs').glob('*/children/**/sessions/*.jsonl'))),3)
+        self.assertEqual(len(list((self.linked/'runs').glob('*/children/**/sessions/*.jsonl'))),len(pi_release.persisted_sessions(self.linked.parent))+1)
+
+
+if __name__=='__main__':
+    unittest.main()

@@ -36,6 +36,7 @@ import application_credentials
 import resources
 
 import builder
+import campaign_runs
 
 # The campaign qualifies exactly the bundled recipe's pinned inputs.
 _PINS = builder.load_pins()
@@ -102,6 +103,11 @@ def native(image=None):
             raise RuntimeError('Image architecture is not native ARM64')
         return data['Id']
     return {k: info.get(k) for k in ('OSType', 'Architecture', 'ServerVersion', 'KernelVersion', 'NCPU', 'MemTotal')}
+
+
+def persisted_sessions(folder):
+    """Pi session files of every retained run of a crash cell; a latest alias is not a second run."""
+    return [path for run in campaign_runs.canonical_runs(folder/'experiment/runs') for path in sorted(run.glob('children/**/sessions/*.jsonl'))]
 
 
 def cells(releases=None):
@@ -679,7 +685,7 @@ def crash_cell(root, cell, folder, project, planpath, endpoint, services, state,
     prepared = experiments.prepare(folder/'definition.json', folder/'experiment', lab, folder/'endpoint.json')
     def kill_owner(process):
         if not services.snapshot().get('held'): return None
-        candidates = list((folder/'experiment/runs').glob('*/children/**/sessions/*.jsonl'))
+        candidates = persisted_sessions(folder)
         if not candidates: raise RuntimeError('Crash oracle requires a persisted session on both releases')
         process.kill(); return 'owner_controller_killed_after_persisted_tool_round'
     # The CLI runner receives the store override, without any secret value in argv.

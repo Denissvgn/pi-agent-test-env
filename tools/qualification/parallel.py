@@ -39,6 +39,7 @@ import release_contracts
 import resources
 import secret_store
 import stage_control as controls
+from campaign_runs import canonical_runs
 
 WORKER={'schema':1,'runtime':{'cpus':1,'memory':'1536m','pids_limit':512,'jobs':1},
         'host_budget':{'cpu_fraction':.5,'memory_fraction':.5}}
@@ -404,9 +405,17 @@ def definition(root,batch,manifest,authority,transform=None,prepare_callback=Non
     return folder,Path(prepared['experiment'])
 
 
+def stage_descriptors(exp):
+    return [path for run in canonical_runs(exp/'runs') for path in sorted((run/'stages').glob('*/descriptor.json'))]
+
+
+def sealed_results(exp):
+    return [run/'result.json' for run in canonical_runs(exp/'runs') if (run/'result.json').is_file()]
+
+
 def live_agents(exp):
     found=[]
-    for path in (exp/'runs').glob('*/stages/*/descriptor.json'):
+    for path in stage_descriptors(exp):
         desc=experiments.read_json(path)
         if desc.get('kind')!='agent':continue
         reply=command(['docker','container','inspect',desc['container']],required=False)
@@ -414,22 +423,6 @@ def live_agents(exp):
         data=json.loads(reply.stdout)[0]
         if data.get('State',{}).get('Running'):found.append((path.parents[2],desc,data))
     return found
-
-
-def canonical_runs(directory):
-    """Retained attempts only; a validated latest alias is not another attempt."""
-    directory=Path(directory)
-    if directory.is_symlink() or directory.parent.is_symlink():raise RuntimeError('Linked run inventory')
-    if not directory.exists():return []
-    runs=[]
-    for path in directory.iterdir():
-        if path.name=='latest' and path.is_symlink():
-            target=path.resolve(strict=True)
-            if target.parent!=directory.resolve() or not controls.valid_id(target.name) or not target.is_dir():raise RuntimeError('Invalid latest run alias')
-            continue
-        if path.is_symlink() or not path.is_dir() or not controls.valid_id(path.name):raise RuntimeError('Invalid canonical run directory')
-        runs.append(path)
-    return sorted(runs)
 
 
 def count_segments(exp):
@@ -600,7 +593,7 @@ def run_batch(root,batch,manifest,authority,collection_deadline=None,definition_
             except resources.AdmissionError as exc:
                 if exc.reason!='host-admission-busy' or time.monotonic()>=deadline:raise
                 time.sleep(.1)
-        originals={p:p.read_bytes() for p in (exp/'runs').glob('*/result.json')}
+        originals={p:p.read_bytes() for p in sealed_results(exp)}
         result['resume']=invoke(root,batch['id']+'-resume',['experiment-resume','--experiment',str(exp),*(['--session',session] if session else [])],remaining(240),env)
         if any(p.read_bytes()!=body for p,body in originals.items()):raise RuntimeError('Resume rewrote a sealed primary')
     metadata,matrix=experiments.verify(exp,lab);rows=experiments.ledger_rows(exp,lab)
