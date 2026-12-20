@@ -94,6 +94,9 @@ def _handler(kind, command):
     def handler(args):
         lab = _lab()
         report = {'schema': 1, 'document_type': kind}
+        row = (getattr(args, '_cli_defaults', None) or {}).get('keys', {}).get('results_dir')
+        if row:
+            report['results_dir_source'] = {'source': row['source'], 'origin': row['origin']}
         try:
             command(lab, args, report)
         except KeyboardInterrupt:

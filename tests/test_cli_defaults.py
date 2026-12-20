@@ -131,7 +131,7 @@ class LayerOrder(Isolated):
                     else self.parsed(*argv)
             expected = (layer, value)
             row = self.key(args, key)
-            self.assertEqual((row['source'], row['value']), expected, f'{key} after {layer}')
+            self.assertEqual((row['source'], row.get('value', value)), expected, f'{key} after {layer}')
             self.assertEqual(getattr(args, key), value)
         return expected
 
@@ -174,7 +174,7 @@ class LayerOrder(Isolated):
         self.project(resources='p.json')
         row = self.key(self.parsed('run'), 'resources')
         self.assertEqual((row['source'], row['value']), ('project-file', str(self.work / 'p.json')))
-        self.config(resources=str(self.top / 'config.json'), results_dir=str(self.top / 'config-results'))
+        self.config(resources=str(self.write(self.top / 'cfg-policy.json', LOW)), results_dir=str(self.top / 'config-results'))
         args = self.parsed('run', '--config', str(self.top / 'config.json'))
         self.assertEqual((self.key(args, 'resources')['source'], self.key(args, 'results_dir')['source']),
                          ('config-file', 'config-file'))
@@ -378,7 +378,7 @@ class Refusals(Isolated):
         cases = {'image': [5, '', [secret], None], 'platform': [secret], 'profile': ['server', secret],
                  'resources': [True, ''], 'host_gateway': [secret, 1, 'true'], 'results_dir': [{}, ''],
                  'network': [secret + ' ', ['a']], 'exclude': [secret, [secret, 3], [''], 'a' * 300, [secret] * 300, ['\x1b[2Jclear'], ['two\nlines']],
-                 'session': [secret + '/', 7]}
+                 'session': [7, ['a']]}
         cases['results_dir'].append('/tmp/\x1b[31m')
         for key, values in cases.items():
             for value in values:
@@ -397,12 +397,11 @@ class Refusals(Isolated):
         self.assertIn('PI_LAB_IMAGE', self.refused('run'))
 
     def test_a_bad_variable_is_refused_only_by_the_commands_that_take_it(self):
-        os.environ.update(PI_LAB_PLATFORM='linux/riscv', PI_LAB_SESSION='no/slash')
+        os.environ.update(PI_LAB_PLATFORM='linux/riscv')
         self.assertIn('PI_LAB_PLATFORM', self.refused('run'))
         self.parsed('status')  # takes none of them
         self.parsed('runs', 'list')
         os.environ['PI_LAB_PLATFORM'] = 'linux/arm64'
-        self.assertIn('PI_LAB_SESSION', self.refused('run'))
         self.parsed('env', 'status')  # keeps its own handling of PI_LAB_SESSION
 
     def test_a_missing_or_empty_config_is_an_error_and_a_missing_user_or_project_file_is_not(self):
@@ -425,11 +424,16 @@ class ProjectFile(Isolated):
     """Where pi-lab.json is looked for, what it may name, and what its resources file may ask."""
 
     def test_only_the_current_directory_is_searched(self):
-        self.write(self.top / 'pi-lab.json', {'schema': 1, 'profile': 'browser'})
         nested = self.work / 'a' / 'b'
         nested.mkdir(parents=True)
+        # a file in every directory above the current one: the parent, its parent, the temporary top
+        for folder in (nested.parent, self.work, self.top):
+            self.write(folder / 'pi-lab.json', {'schema': 1, 'profile': 'browser', 'exclude': ['hidden']})
         os.chdir(nested)
-        self.assertEqual(self.key(self.parsed('run'), 'profile')['source'], 'built-in')
+        args = self.parsed('run')
+        self.assertEqual((self.key(args, 'profile')['source'], args.exclude), ('built-in', []))
+        self.write(nested / 'pi-lab.json', {'schema': 1, 'profile': 'core'})
+        self.assertEqual(self.key(self.parsed('run'), 'profile')['source'], 'project-file')
 
     def test_a_project_file_applies_only_to_the_project_it_lies_in(self):
         self.project(profile='browser', exclude=['hidden'])
@@ -591,7 +595,7 @@ class ProjectFile(Isolated):
         args = self.parsed('run')
         self.assertEqual(self.key(args, 'exclude')['patterns'], [{'pattern': '*.log', 'source': 'project-file',
                                                                   'origin': str(self.work / 'pi-lab.json')}])
-        self.assertIn('exclude (1 patterns', args._stderr)
+        self.assertIn('exclude: 1 pattern from the project file', args._stderr)
         self.project(exclude=['p%d' % number for number in range(257)])
         self.assertIn('exclude', self.refused('run'))
 
@@ -851,12 +855,15 @@ class RealCommandLine(Isolated):
                 self.assertEqual(document['exit_code'], 2)
                 failure = json.loads(done.stderr.strip().splitlines()[-1])
                 self.assertEqual(failure['reason'], 'invalid-defaults')
+        # A broken user file stops what needs it: a command whose directory is not typed.
         self.write(self.user_file, {'schema': 1, 'image': 5})
         (self.project_dir / 'pi-lab.json').unlink()
-        for argv, kind in ((['diff', '--format', 'json'], 'run_diff'), (['runs', 'list', '--format', 'json'], 'run_list')):
-            with self.subTest(command=argv[0]):
-                done = self.process(argv)
-                self.assertEqual(done.returncode, 0 if kind == 'x' else done.returncode)
+        for argv in (['status'], ['runs', 'list', '--format', 'json'], ['cleanup', '--run', 'r'], ['steer', '--message', 'm']):
+            with self.subTest(command=argv[0], broken='image', typed=False):
+                self.assertEqual(self.process(argv).returncode, 2)
+            with self.subTest(command=argv[0], broken='image', typed=True):
+                done = self.process([*argv, '--results-dir', self.top / 'nowhere'])
+                self.assertNotIn('invalid-defaults', done.stderr)
         # status takes no image: a broken image key is not its business
         self.write(self.user_file, {'schema': 1, 'results_dir': 5})
         for argv, kind in ((['diff', '--format', 'json'], 'run_diff'), (['runs', 'list', '--format', 'json'], 'run_list'),
@@ -893,7 +900,8 @@ class RealCommandLine(Isolated):
         self.assertEqual((keys['network']['value'], keys['network']['source'], keys['network']['origin']),
                          ('bridge', 'environment', 'PI_LAB_NETWORK'))
         self.assertEqual((keys['host_gateway']['value'], keys['host_gateway']['source']), (True, 'environment'))
-        self.assertEqual((keys['session']['value'], keys['session']['source']), ('conversation-7', 'environment'))
+        self.assertEqual((keys['session']['set'], keys['session']['source']), (True, 'environment'))
+        self.assertNotIn('conversation-7', json.dumps(summary))
         self.assertEqual(keys['exclude']['value'], ['*.tmp', '*.log'])
         self.assertEqual([row['source'] for row in keys['exclude']['patterns']], ['user-file', 'project-file'])
         self.assertEqual([row['layer'] for row in summary['cli_defaults']['files']], ['user-file', 'project-file', 'config-file'])

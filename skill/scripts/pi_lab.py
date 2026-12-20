@@ -736,9 +736,10 @@ def ensure_image(args) -> dict:
             try:
                 receipt = probe_image(args, candidate)
                 receipt['release_contract'] = admit_image(receipt, args.pi_version or None)
-                if candidate != args.image:
-                    command(['docker', 'image', 'tag', receipt['id'], args.image])
-                receipt.update(schema=1, document_type='image_receipt', action='reused', alias=args.image, host=host,
+                alias = cli_defaults.reused_name(sys.modules[__name__], args, receipt['release_contract'])
+                if candidate != alias:
+                    command(['docker', 'image', 'tag', receipt['id'], alias])
+                receipt.update(schema=1, document_type='image_receipt', action='reused', alias=alias, host=host,
                                package_list_sha256=receipt['capabilities'].get('package_list_sha256'))
                 if args.receipt:
                     save(checked_path(Path(args.receipt)), receipt)

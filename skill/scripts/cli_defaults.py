@@ -28,6 +28,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import sys
 
@@ -92,6 +93,28 @@ def refusal(message, remedy=''):
 def shown(text):
     """A name from a file as one safe line: quoted, escaped and short."""
     return json.dumps(str(text)[:60])
+
+
+def shell_command(*words, path):
+    """A command for a shell that names `path`, or None when the name cannot be written on one line.
+
+    The name may come from a stranger's archive: it is quoted for a shell, and `--` keeps a name that starts with a
+    hyphen from being an option."""
+    text = str(path)
+    if not text.isprintable():
+        return None
+    return ' '.join([words[0], '--', *words[1:], shlex.quote(text)])
+
+
+def switch(environ):
+    """Whether PI_LAB_NO_DEFAULTS=1 turns the files and the variables off. An empty text counts as unset."""
+    value = environ.get('PI_LAB_NO_DEFAULTS')
+    if not value:
+        return False
+    if value != '1':
+        raise refusal('PI_LAB_NO_DEFAULTS must be 1, or empty or unset', 'Set PI_LAB_NO_DEFAULTS=1 to read no defaults file and none of '
+                      'the PI_LAB_ variables that set defaults, or unset it.')
+    return True
 
 
 # Which commands take which key ---------------------------------------------------------------------
@@ -194,9 +217,11 @@ def read_file(layer, path, *, directory=None, name=None, base=None, missing_ok=T
         if not stat.S_ISREG(info.st_mode):
             raise refusal(f'{label} is not a regular file')
         if info.st_uid != os.geteuid():
-            raise refusal(f'{label} belongs to another user', f'Change its owner to you: chown "$USER" "{path}"')
+            fix = shell_command('chown', '"$USER"', path=path)
+            raise refusal(f'{label} belongs to another user', 'Change its owner to you' + (f': {fix}' if fix else ''))
         if info.st_mode & stat.S_IWOTH:
-            raise refusal(f'{label} can be written by every user', f'Remove that permission: chmod o-w "{path}"')
+            fix = shell_command('chmod', 'o-w', path=path)
+            raise refusal(f'{label} can be written by every user', 'Remove that permission' + (f': {fix}' if fix else ''))
         if info.st_size > FILE_LIMIT:
             raise refusal(f'{label} is larger than 64 KiB')
         data = b''
@@ -356,9 +381,40 @@ def config_file(args, environ):
     return None, None
 
 
+def parse_policy(data, label):
+    """The resource policy in these bytes, validated; `label` says whose file it is."""
+    if len(data) > FILE_LIMIT:
+        raise refusal(f'{label}: the resources file is larger than 64 KiB')
+    try:
+        return resources.validate_policy(json.loads(data.decode('utf-8')))
+    except (ValueError, RecursionError, resources.AdmissionError) as exc:
+        raise refusal(f'{label}: the resources file is not a valid resource policy'
+                      + (f' ({exc.args[-1]})' if isinstance(exc, resources.AdmissionError) and exc.args else '')) from None
+
+
+def read_policy(path, label):
+    """The resource policy that a layer names, read once: (policy, SHA-256 of the bytes). A link is followed, as for a typed option."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_CLOEXEC', 0))
+    except OSError:
+        raise refusal(f'{label}: resources names a file that cannot be read') from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise refusal(f'{label}: resources is not a regular file')
+        data = os.read(fd, FILE_LIMIT + 1)
+        if len(data) == FILE_LIMIT + 1:
+            data += os.read(fd, 1)
+    except OSError:
+        raise refusal(f'{label}: the resources file cannot be read') from None
+    finally:
+        os.close(fd)
+    return parse_policy(data, label), hashlib.sha256(data).hexdigest()
+
+
 def check_project_resources(path):
-    """The resources file of a project file: inside the project, opened without a link, and asking for no more of the
-    host (CPUs, memory, PIDs, jobs, parallel build steps, host budget) than the built-in limits; build seconds are not compared."""
+    """The resources file of a project file, read once: (path, policy, SHA-256). It lies inside the project, is opened
+    without a link, and asks for no more of the host (CPUs, memory, PIDs, jobs, parallel build steps, host budget) than
+    the built-in limits; build seconds are not compared. The policy that was checked is the one that is used."""
     root = Path(os.getcwd()).resolve()
     try:
         target = Path(path).resolve()
@@ -376,13 +432,7 @@ def check_project_resources(path):
         raise refusal(f'{PROJECT_FILE}: the resources file cannot be read') from None
     if not regular:
         raise refusal(f'{PROJECT_FILE}: resources is not a regular file')
-    if len(data) > FILE_LIMIT:
-        raise refusal(f'{PROJECT_FILE}: the resources file is larger than 64 KiB')
-    try:
-        policy = resources.validate_policy(json.loads(data.decode('utf-8')))
-    except (ValueError, RecursionError, resources.AdmissionError) as exc:
-        raise refusal(f'{PROJECT_FILE}: the resources file is not a valid resource policy'
-                      + (f' ({exc.args[-1]})' if isinstance(exc, resources.AdmissionError) and exc.args else '')) from None
+    policy = parse_policy(data, PROJECT_FILE)
     ceiling = resources.DEFAULTS
     over = [f'{section}.{field}' for section, field in RESOURCE_LIMITS if policy[section][field] > ceiling[section][field]]
     over += [f'{section}.memory' for section in ('runtime', 'build')
@@ -391,7 +441,7 @@ def check_project_resources(path):
         raise refusal(f'{PROJECT_FILE}: the resources file asks for more than the built-in limits ({", ".join(over)})',
                       'A project may only ask for less than the default. To allow more, pass --resources or name the file '
                       'in your own user file.')
-    return str(target)
+    return str(target), policy, hashlib.sha256(data).hexdigest()
 
 
 def semantic(key, value, where):
@@ -404,10 +454,7 @@ def semantic(key, value, where):
         raise refusal(f'{where}: image is not a Docker image reference (it must start with a letter or a digit)')
     if key == 'network' and not NETWORK.fullmatch(value):
         raise refusal(f'{where}: network is not none, bridge, endpoint-only or the name of a Docker network')
-    if key == 'session' and not lab_env.SESSION_RE.fullmatch(value):
-        raise refusal(f'{where}: a session id is 1 to 64 letters, digits, underscores, dots and hyphens')
-    if key == 'resources' and not os.path.isfile(value):
-        raise refusal(f'{where}: resources names a file that does not exist: {value}')
+    # The form of a session id is judged where the session is used (lab_env.resolve_session), as it always was.
 
 
 # Resolving ------------------------------------------------------------------------------------------------
@@ -415,14 +462,25 @@ def semantic(key, value, where):
 class Outcome:
     def __init__(self):
         self.values, self.sources, self.origins, self.files, self.notes, self.patterns = {}, {}, {}, [], [], []
+        self.policy = None        # (policy, SHA-256) of the resources file of a layer, read once
+        self.no_defaults = False  # PI_LAB_NO_DEFAULTS=1
 
 
 def resolve(lab, keys, builtin, typed, *, args=None, environ=None, ignore=()):
-    """Merge the layers for these keys. `builtin` and `typed` map keys to values; `ignore` names keys that a compiled
-    plan fixes: they keep their built-in or typed value whatever a file or variable says."""
+    """Merge the layers for these keys. `builtin` and `typed` map keys to values.
+
+    What was typed is taken as it is, whatever it holds, and a key that was typed is not looked up in a file or the
+    environment: a command whose every key is typed reads no file. `ignore` names the keys that a compiled plan fixes:
+    they keep their built-in or typed value whatever a file or variable says. With PI_LAB_NO_DEFAULTS=1 only the
+    command line and the built-in values are left."""
     environ = os.environ if environ is None else environ
     outcome = Outcome()
-    wanted = [key for key in keys if key not in ignore]
+    outcome.no_defaults = switch(environ)
+    if outcome.no_defaults and getattr(args, 'config', None) is not None:
+        raise refusal('--config cannot be used while PI_LAB_NO_DEFAULTS=1: no defaults file is read',
+                      'Unset PI_LAB_NO_DEFAULTS, or leave out --config.')
+    settled = {key for key in typed if key != 'exclude'}
+    wanted = [] if outcome.no_defaults else [key for key in keys if key not in ignore and key not in settled]
     layers = [(BUILT_IN, {key: value for key, value in builtin.items() if key in keys})]
     origins = {BUILT_IN: {}, COMMAND: {key: OPTIONS[key][0] for key in typed}}
     sources = []
@@ -443,14 +501,20 @@ def resolve(lab, keys, builtin, typed, *, args=None, environ=None, ignore=()):
     variables, variable_origins = environment_values(wanted, environ)
     layers.append((ENVIRONMENT, variables))
     origins[ENVIRONMENT] = variable_origins
-    layers.append((COMMAND, dict(typed)))
+    layers.append((COMMAND, {key: value for key, value in typed.items() if key == 'exclude'}))
     values, which = defaults_layers.resolve(layers)
+    for key in settled:
+        values[key], which[key] = typed[key], COMMAND
+    where = lambda key: (origins[ENVIRONMENT][key] if which[key] == ENVIRONMENT
+                         else f'{LAYER_TEXT[which[key]].capitalize()} ({origins[which[key]].get(key, "")})')
     if which.get('resources') == PROJECT:
-        values['resources'] = check_project_resources(values['resources'])
-    for key in ('image', 'platform', 'profile', 'resources', 'host_gateway', 'results_dir', 'network', 'session'):
-        if key in values and which[key] not in (BUILT_IN, COMMAND) and not (key == 'resources' and which[key] == PROJECT):
-            semantic(key, values[key], f'{LAYER_TEXT[which[key]].capitalize()} ({origins[which[key]].get(key, "")})'
-                     if which[key] != ENVIRONMENT else origins[ENVIRONMENT][key])
+        values['resources'], policy, digest = check_project_resources(values['resources'])
+        outcome.policy = (policy, digest)
+    elif which.get('resources') in (USER, CONFIG, ENVIRONMENT):
+        outcome.policy = read_policy(values['resources'], where('resources'))
+    for key in ('image', 'platform', 'profile', 'host_gateway', 'results_dir', 'network', 'session'):
+        if key in values and which[key] not in (BUILT_IN, COMMAND):
+            semantic(key, values[key], where(key))
     outcome.values, outcome.sources, outcome.origins, outcome.files = values, which, origins, [s.row() for s in sources]
     if 'exclude' in values:
         owner = {}
@@ -462,8 +526,10 @@ def resolve(lab, keys, builtin, typed, *, args=None, environ=None, ignore=()):
     return outcome
 
 
-def describe(outcome, keys):
-    """The record of what is in effect: every key with its value and where the value came from."""
+def describe(outcome, keys, *, record=False):
+    """What is in effect: every key with its value and where the value came from.
+
+    In a record (summary.json, the dry run) a session id is only said to be set, not written down."""
     rows = {}
     for key in keys:
         if key == 'exclude':
@@ -471,8 +537,14 @@ def describe(outcome, keys):
                          'patterns': [dict(row) for row in outcome.patterns]}
             continue
         source = outcome.sources.get(key, BUILT_IN)
-        rows[key] = {'value': outcome.values.get(key), 'source': source,
-                     'origin': outcome.origins.get(source, {}).get(key)}
+        row = {'value': outcome.values.get(key), 'source': source, 'origin': outcome.origins.get(source, {}).get(key)}
+        if key == 'resources' and outcome.policy is not None:
+            row['sha256'] = outcome.policy[1]
+        if key == 'session':
+            row['set'] = bool(row['value'])
+            if record:
+                del row['value']
+        rows[key] = row
     return rows
 
 
@@ -509,6 +581,22 @@ def builtin_default(lab, args, key, typed):
     return getattr(args, key)
 
 
+def exclude_line(lab, outcome):
+    """One line for the terminal: how many exclude patterns came from which layer; the project file is named."""
+    counts = {}
+    for row in outcome.patterns:
+        counts[row['source']] = counts.get(row['source'], 0) + 1
+    parts = []
+    for layer, count in counts.items():
+        text = f'{count} pattern{"" if count == 1 else "s"}' if not parts else str(count)
+        text += f' from {LAYER_TEXT[layer]}'
+        if layer == PROJECT:
+            origin = next(row['origin'] for row in outcome.patterns if row['source'] == PROJECT)
+            text += f' ({lab.printable(str(origin))}: files that match are left out of the copy)'
+        parts.append(text)
+    return 'exclude: ' + ', '.join(parts)
+
+
 def apply(lab, args, make_parser, tokens):
     """Put the defaults of the files and the environment into the parsed arguments of a command.
 
@@ -535,21 +623,25 @@ def apply(lab, args, make_parser, tokens):
             changed.append(key)
         elif key == 'image' and key not in typed and builtin.get(key) != getattr(args, key):
             args.image = builtin[key]
-    record = {'schema': SCHEMA, 'command': args.op, 'keys': describe(outcome, keys), 'files': outcome.files}
+    if outcome.policy is not None and 'resources' in changed:
+        args._defaults_policy = outcome.policy[0]  # the policy that was checked is the one that is used
+    record = {'schema': SCHEMA, 'command': args.op, 'no_defaults': outcome.no_defaults,
+              'keys': describe(outcome, keys, record=True), 'files': outcome.files}
     if ignore:
         record['fixed_by_compiled_plan'] = [key for key in keys if key in ignore]
     args._cli_defaults = record
     for note in outcome.notes:
         lab.note(note)
     named = [key for key in changed if key != 'exclude']
-    if named or 'exclude' in changed:
-        lab.note('Defaults in effect: ' + ', '.join(f'{key} ({LAYER_TEXT[outcome.sources[key]]})' for key in named)
-                 + (', ' if named and 'exclude' in changed else '')
-                 + (f'exclude ({len(outcome.values["exclude"])} patterns; see `defaults show`)' if 'exclude' in changed else ''))
+    if named:
+        lab.note('Defaults in effect: ' + ', '.join(f'{key} ({LAYER_TEXT[outcome.sources[key]]})' for key in named))
+    if 'exclude' in changed:
+        lab.note('Defaults in effect: ' + exclude_line(lab, outcome))
     if args.op == 'runs' and getattr(args, 'runs_op', None) == 'prune' and args.yes:
         source = outcome.sources.get('results_dir', BUILT_IN)
         where = outcome.origins.get(source, {}).get('results_dir') or ''
-        lab.note(f'Results directory: {args.results_dir} (from {LAYER_TEXT[source]}{": " + where if where else ""})')
+        lab.note(f'Results directory: {lab.printable(str(args.results_dir))} (from {LAYER_TEXT[source]}'
+                 f'{": " + lab.printable(where) if where else ""})')
 
 
 def failure_document(args, failure):
@@ -570,7 +662,19 @@ def image_hint(lab, image):
     return (f' The built-in image name is {image} since it names the Pi release; earlier versions used pi-agent-tests:core. '
             'An image you built under that name is not found under this one. Pass --image pi-agent-tests:core (or set '
             'image once in defaults.json, see `defaults show`), or, if that image carries this Pi release, give it the '
-            f'new name with `docker image tag pi-agent-tests:core {image}`.')
+            f'new name with `docker image tag pi-agent-tests:core {shlex.quote(image)}`.')
+
+
+def reused_name(lab, args, contract):
+    """The name a reused image takes in `ensure-image`: the one that was asked for. Only when the built-in name applies
+    (no --image, no --pi-version, no default from a layer) it is taken from the release that the image carries, so that
+    an image of an older release never gets the name of the newest."""
+    row = ((getattr(args, '_cli_defaults', None) or {}).get('keys') or {}).get('image') or {}
+    release = contract.get('release') if isinstance(contract, dict) else None
+    if row.get('source') != BUILT_IN or args.image != lab.DEFAULT_IMAGE or not isinstance(release, str) \
+            or not re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?', release):
+        return args.image
+    return 'pi-agent-tests:core-' + release
 
 
 # `defaults show` ---------------------------------------------------------------------------------------------
@@ -633,7 +737,7 @@ def show(lab, args, report):
         row['option'], row['variable'], row['commands'] = OPTIONS[key][0], OPTIONS[key][1], commands[key]
         if key in NOTES:
             row['note'] = NOTES[key]
-    report.update(keys=rows, files=outcome.files, notes=outcome.notes, order=[BUILT_IN, USER, PROJECT, CONFIG, ENVIRONMENT, COMMAND],
+    report.update(keys=rows, files=outcome.files, notes=outcome.notes, no_defaults=outcome.no_defaults, order=[BUILT_IN, USER, PROJECT, CONFIG, ENVIRONMENT, COMMAND],
                   user_file=_safe_user_path(), project_file=str(Path(os.getcwd()) / PROJECT_FILE))
     if lab.json_output():
         return
@@ -653,9 +757,13 @@ def show(lab, args, report):
     print('Files read:' if outcome.files else 'Files read: none')
     for row in outcome.files:
         print(f'  {row["layer"]}: {lab.printable(row["path"])}')
-    print(f'The user file is {report["user_file"]}; the project file is {report["project_file"]}.')
+    print(f'The user file is {lab.printable(str(report["user_file"]))}; the project file is '
+          f'{lab.printable(report["project_file"])}.')
     for note in outcome.notes:
-        print(f'Note: {note}')
+        print(f'Note: {lab.printable(note)}')
+    if outcome.no_defaults:
+        print('PI_LAB_NO_DEFAULTS=1: no defaults file and none of the variables below is read; only the command line and '
+              'the built-in values are left. PI_LAB_SESSION is read where a session is used, as it always was.')
     print('Environment: ' + ', '.join(f'{variable} sets {key}' for key, (_, variable) in OPTIONS.items() if variable) + '.')
     for key in ('host_gateway', 'exclude', 'session'):
         print(f'{key}: {NOTES[key]}')

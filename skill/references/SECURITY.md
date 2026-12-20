@@ -97,7 +97,8 @@ directory; the user file `defaults.json` in the directory of the saved environme
 and the built-in value. `pi_lab.py defaults show [--format json]` prints each key with its value and where it
 comes from, `run --dry-run` prints the same under `run.defaults`, and `summary.json` and `result.json` of a run
 (also the report of `preflight` and `browser-check`) record it under `cli_defaults`, with the path and the
-SHA-256 of every file that was read. `exclude` is not last-wins: the patterns of all layers are added, and
+SHA-256 of every file that was read and of the resource policy that was used. A session id is not written
+into a record: it says only that a session was set and from which layer (`defaults show` prints it). `exclude` is not last-wins: the patterns of all layers are added, and
 the record says which layer each pattern came from. A missing user or project file is not an error; a file
 named by `--config` or `PI_LAB_CONFIG` that does not exist is.
 
@@ -109,10 +110,17 @@ with `PI_LAB_CONFIG` or `--config`: the link at `defaults.json` is then left alo
 directory above the real file is a link; naming any other file does not excuse the link), must be a regular file of this user that other users cannot
 write, and may be 64 KiB at most. An unknown key, a wrong type, a repeated key or a value that cannot be what
 the option takes is refused with `invalid-defaults`; the message names the file and the key and never quotes
-the value. A command reads a file only when it takes one of the keys the file may hold, so a broken file does
-not stop `status`. What is not checked: a file that its own group can write, access control lists, and the
+the value. A file is read once and what was read is what is used: a resource policy that a layer names is read
+when the defaults are applied, checked, and handed on to the command, so a file that is replaced while the command
+waits for the host lease changes nothing. A command reads no file at all when everything it could take from a file
+is typed: with `--results-dir` typed, `status`, `steer`, `cleanup`, `extend-budget`, `patch-session`, `diff`,
+`apply`, `leftovers` and `runs` go on although the user file is broken. Without it they need the file to know the
+directory, so a broken user file stops them, as it stops every command with an option that was not typed (a command
+that takes `--exclude` always reads the files). A project file is opened only by the commands that take
+`--profile`, `--resources` or `--exclude`. What is not checked: a file that its own group can write, access control lists, and the
 directories above the file; the user file lies in your own configuration directory, so keep that directory
-yours.
+yours. A file that other users can write is refused with the command that repairs it, written for a shell with
+the name quoted; a name that cannot be written on one line gets no command.
 
 **The project file comes with a project and may be somebody else's.** Clone a repository, change into it and
 run this tool, and its `pi-lab.json` applies. It may set only `profile`, `resources` and `exclude`: it cannot
@@ -134,8 +142,8 @@ is bounded and shown:
   so it can replace a resource policy that your user file names with another one within those limits; type
   `--resources` to keep yours. The file is checked only when it wins.
 - `exclude` hides files from the copy of the project that the agents work on and that the checks run in. Every
-  pattern is listed with its layer in the record, one line on the terminal says how many came from where,
-  and the copy reports what it skipped as always. Patterns are matched against file names only.
+  pattern is listed with its layer in the record, one line on the terminal says how many came from which layer
+  and names the project file when it contributes, and the copy reports what it skipped as always. Patterns are matched against file names only.
 - `pi-lab.json` applies to the project it lies in. It is looked for in the current directory only, never in a
   parent. With `--project` naming another directory it is not used, and a note says so; nobody reads a file in
   that other directory either. In your home directory and in `/` no project file is read.
@@ -150,8 +158,16 @@ by `doctor`, `preflight`, `smoke` and `run`.
 A flag such as `--host-gateway` cannot be switched off on a command line. To run one command without a
 default of `host_gateway: true`, set `PI_LAB_HOST_GATEWAY=0` on it: the environment is above the files.
 The results directory means the same to every command that takes it: `run` writes there, and `status`, `diff`,
-`apply`, `cleanup` and `runs prune` read, apply and delete there. `runs prune` prints the directory and the
-layer it came from on the terminal before it removes anything.
+`apply`, `cleanup` and `runs prune` read, apply and delete there. `runs prune --yes` prints the directory and the
+layer it came from on the terminal before it removes anything; with `--format json` stderr stays free of notes, as for
+every command, and the document that it prints carries both: `results_dir` and `results_dir_source`.
+
+**A campaign reads no defaults.** `PI_LAB_NO_DEFAULTS=1` turns the layers off for a command: no defaults file
+(user, project or `--config`) and none of the nine variables is read, so only the command line and the built-in values
+are left, and `--config` is refused. `PI_LAB_SESSION` keeps the meaning that it had before: it is read where a session is
+used. An empty value counts as unset and any value but `1` is refused by a command that takes a default. The record
+(`cli_defaults.no_defaults`) and `defaults show` say it. The campaign tools in `tools/qualification` set it for every
+process they start, so that a maintainer's `defaults.json` cannot change what a campaign launches.
 
 | Key | Commands that take it |
 |---|---|
@@ -166,7 +182,11 @@ layer it came from on the terminal before it removes anything.
 | `session` | `doctor`, `preflight`, `smoke`, `run` |
 
 `browser-check` always uses the browser profile. `ensure-image --pi-version X` without an image names the image
-`pi-agent-tests:core-X`, so that a build for another release never takes the name of the newest one.
+`pi-agent-tests:core-X`, and `ensure-image --reuse OLD` without an image, which gives the reused image the built-in
+name, names it after the release that the image carries (`pi-agent-tests:core-0.87.1` for an image of Pi 0.87.1), so
+that an image of another release never takes the name of the newest one. The form of a session id is judged where the
+session is used, as it always was: a `PI_LAB_SESSION` that a command does not use is not judged, and an empty typed
+value (`--session ""`) is kept as it is.
 `env check` has its own `--image`, `--platform` and `--resources` and no default.
 
 ## Credentials and network

@@ -145,7 +145,7 @@ def invoke(root,label,argv,timeout,env=None,control=None):
     controls.atomic(folder/'intent.json',{'argv':argv,'timeout_seconds':timeout,'native_platform':'linux/arm64'})
     start=time.monotonic();observed={}
     with (folder/'stdout.json').open('w') as stdout,(folder/'stderr.log').open('w') as stderr:
-        process=subprocess.Popen([sys.executable,str(SKILL/'scripts/pi_lab.py'),*argv],stdout=stdout,stderr=stderr,env=env)
+        process=subprocess.Popen([sys.executable,str(SKILL/'scripts/pi_lab.py'),*argv],stdout=stdout,stderr=stderr,env={**(os.environ if env is None else env),**pi_release.NO_DEFAULTS})
         try:
             while process.poll() is None:
                 if time.monotonic()-start>=timeout:raise TimeoutError('Frozen invocation deadline exceeded')

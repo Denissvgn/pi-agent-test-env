@@ -55,8 +55,13 @@ def read(path):
     return json.loads(Path(path).read_text())
 
 
+# A maintainer's defaults files and variables never reach a campaign: every process it starts reads none (see
+# references/SECURITY.md, "Defaults from files and the environment").
+NO_DEFAULTS = {'PI_LAB_NO_DEFAULTS': '1'}
+
+
 def command(argv, timeout=120, required=True):
-    result = subprocess.run(argv, text=True, capture_output=True, timeout=timeout)
+    result = subprocess.run(argv, text=True, capture_output=True, timeout=timeout, env={**os.environ, **NO_DEFAULTS})
     if required and result.returncode:
         raise RuntimeError('Command failed: '+argv[0]+' '+str(result.returncode)+' '+result.stderr[-1500:])
     return result
@@ -190,7 +195,7 @@ def invoke(root, label, arguments, *, timeout=800, control=None):
     atomic(folder / 'intent.json', {'argv': argv, 'started_at': lab.now()})
     with (folder / 'stdout.json').open('w') as out, (folder / 'stderr.log').open('w') as err:
         process = subprocess.Popen(argv, stdout=out, stderr=err, start_new_session=True,
-                                   env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+                                   env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', **NO_DEFAULTS})
         start = time.monotonic()
         action = None
         try:
@@ -361,6 +366,7 @@ def checker_env(extra=None):
     result = {k: v for k, v in os.environ.items() if not k.startswith('PI_APP_') and k != 'PI_LAB_API_KEY'}
     result['PYTHONDONTWRITEBYTECODE'] = '1'
     result.update(extra or {})
+    result.update(NO_DEFAULTS)
     return result
 
 
