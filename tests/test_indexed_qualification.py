@@ -222,6 +222,19 @@ class IntentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Planning hard launch ceiling'):
                 indexed.freeze(self.root/'intent',self.root/'profiles.json',self.root/'images-all.json','fixture',releases=['all'])
         self.assertFalse((self.root/'intent').exists())
+    def test_all_releases_refused_on_the_command_line_with_a_usage_error_and_nothing_written(self):
+        self.write('images-all.json',{kind+'-'+release:{'id':'sha256:'+'a'*64,'platform':'linux/arm64'} for release in release_contracts.RELEASES for kind in ('core','browser')})
+        home=self.root/'home';home.mkdir();temp=self.root/'tmp';temp.mkdir();config=self.root/'config'
+        env={**os.environ,'HOME':str(home),'XDG_CONFIG_HOME':str(config),'TMPDIR':str(temp),'PYTHONDONTWRITEBYTECODE':'1'}
+        env.pop('PI_LAB_SECRETS_DIR',None)
+        import subprocess
+        result=subprocess.run([sys.executable,str(ROOT/'tools/qualification/indexed.py'),'freeze','--root',str(self.root/'intent'),'--profiles',str(self.root/'profiles.json'),
+            '--images',str(self.root/'images-all.json'),'--session','fixture','--release','all'],capture_output=True,text=True,env=env,timeout=120)
+        self.assertEqual(result.returncode,2,result.stderr)
+        self.assertNotIn('Traceback',result.stderr)
+        self.assertIn('Planning hard launch ceiling exceeded',result.stderr);self.assertIn('one or two',result.stderr)
+        self.assertFalse((self.root/'intent').exists())
+        self.assertFalse(config.exists());self.assertEqual(list(temp.iterdir()),[])
     def test_unselected_parallel_manifests_keep_the_first_reviewed_core_image(self):
         manifest={'images':{'core-0.87.1':{'id':'sha256:'+'1'*64},'core-1.2.0':{'id':'sha256:'+'2'*64}}}
         self.assertEqual(indexed.predecessor.primary_core_image(manifest),'sha256:'+'1'*64)

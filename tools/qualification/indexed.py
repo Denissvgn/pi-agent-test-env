@@ -46,6 +46,10 @@ def matrix(releases=None):
     return rows
 
 
+class CeilingRefused(ValueError):
+    """The selected releases would exceed the planning hard launch ceiling; freeze refuses them before writing anything."""
+
+
 def launch_derivation(rows=None):
     """Count every potential started cell, continuation, helper and preflight.
 
@@ -80,7 +84,7 @@ def launch_derivation(rows=None):
         details.append({'id':row['id'],'containers':containers,'networks':networks,'broker_mode':'shared-multiroute' if parallel else 'immutable-per-trial' if indexed else 'legacy-direct'})
     for phase in ('infrastructure','A','B'):totals[phase]['segments']=0 if phase=='infrastructure' else sum(r['segments_ceiling'] for r in rows or matrix() if r['collection']==phase)
     totals['whole']={k:sum(v[k] for v in totals.values()) for k in ('containers','networks','segments')}
-    if totals['whole']['containers']>1600 or totals['whole']['networks']>256:raise ValueError('Planning hard launch ceiling exceeded')
+    if totals['whole']['containers']>1600 or totals['whole']['networks']>256:raise CeilingRefused('Planning hard launch ceiling exceeded: the selected releases need more launches than the campaign allows; select one or two reviewed releases with --release (one or two fit)')
     return {**totals,'infrastructure_paths':infrastructure,'batches':details}
 
 
@@ -710,7 +714,8 @@ def main():
     if args.op=='freeze':
         try:selected_releases(args.release)
         except ValueError as exc:freeze_parser.error(str(exc))
-        value=freeze(args.root,args.profiles,args.images,args.session,args.lock_file,args.release)
+        try:value=freeze(args.root,args.profiles,args.images,args.session,args.lock_file,args.release)
+        except CeilingRefused as exc:freeze_parser.error(str(exc))
     elif args.op=='finish':value=finish(args.root,args.inspection)
     elif args.op=='inspect':
         root,manifest,state=verify(args.root);value={'phase':state['phase'],'cells':manifest['planned_cells'],'segments_ceiling':manifest['segments_ceiling'],'launches':manifest['launch_derivation']['whole'],'scope':manifest['scope']}
