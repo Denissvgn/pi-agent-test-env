@@ -108,8 +108,14 @@ the run. `api_key_env` names `PI_API_KEY` or a variable that ends with `_API_KEY
 A name says that it holds a credential when it ends with `API_KEY`, `_TOKEN`, `PASSWORD`
 or `SECRET`, or when one of its parts between underscores is `KEY`, `KEYS`, `TOKEN`,
 `TOKENS`, `SECRET`, `SECRETS`, `PASSWORD`, `PASSWD`, `PASS`, `PAT`, `CREDENTIAL`,
-`CREDENTIALS` or `AUTH`. The parts do not count in a name that ends with `_BASE_URL`,
-`_HOST`, `_PORT` or `_MODEL`, so `PI_AUTH_HOST` is expanded.
+`CREDENTIALS`, `AUTH`, `PWD`, `PASSPHRASE`, `APIKEY`, `SECRETKEY`, `PRIVATEKEY`,
+`PRIVATE`, `BEARER`, `JWT`, `COOKIE` or `SESSION`. The parts do not count in a name that
+ends with `_BASE_URL`, `_HOST`, `_PORT` or `_MODEL`, so `PI_AUTH_HOST` is expanded. Give a
+variable for an address or a model id one of these four endings: a name that only starts
+with `PI_` says nothing about its value.
+
+`secrets status` without a name also answers for an environment that an earlier version
+saved with another key name. It exits with 3, and its `refused` field says what to change.
 
 One choice stays with the file: an endpoint file from somebody else decides which of your
 variables that end with `_API_KEY` or `_TOKEN`, for example `GITHUB_TOKEN`, is sent to

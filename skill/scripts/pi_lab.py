@@ -3187,13 +3187,16 @@ def cmd_secrets(args) -> int:
             removed = secret_store.delete_secret(args.name, store)
             print(json.dumps({'cleared': args.name, 'removed': removed}, indent=2))
             return 0
-        names = list(args.names)
+        names, refused = list(args.names), {}
         if not names:
             path = Path(args.endpoint) if args.endpoint else lab_env.endpoint_path()
-            names = [load_endpoint(checked_path(path))['api_key_env']] if path.exists() else ['PI_API_KEY']
-        report = [secret_store.status(n, store) for n in names]
+            # An environment that an earlier version saved may name a key that is refused now: say what to change.
+            names = [load_endpoint(checked_path(path), recorded=not args.endpoint)['api_key_env']] if path.exists() else ['PI_API_KEY']
+            refused = {n: {'refused': input_rules.key_name_refusal(n)} for n in names if not input_rules.key_name_allowed(n)}
+        report = [{**secret_store.status(n, store), **refused.get(n, {})} for n in names]
         print(json.dumps(report, indent=2))
-        return 0 if all(r['active_source'] != 'missing' and r.get('store_ok') is not False for r in report) else EXIT_NEEDS_SECRET
+        return 0 if all(r['active_source'] != 'missing' and r.get('store_ok') is not False and 'refused' not in r
+                        for r in report) else EXIT_NEEDS_SECRET
     except secret_store.SecretError as exc:
         raise LabError(str(exc), 'missing-secret', remedy('missing-secret', name=getattr(args, 'name', 'KEY_NAME'))) from None
     return 0
