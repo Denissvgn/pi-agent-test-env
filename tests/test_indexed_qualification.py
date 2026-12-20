@@ -193,7 +193,8 @@ class IntentTests(unittest.TestCase):
         paths=indexed.launch_derivation(rows)['infrastructure_paths']
         self.assertEqual((paths['image_admission'],paths['dom_image_probes'],paths['dom_workers']),(2,1,1))
         self.assertEqual(indexed.matrix(['1.2.0','0.87.1']),indexed.matrix(CHARACTERIZED))
-        self.assertEqual(indexed.matrix(),indexed.matrix(release_contracts.RELEASES))
+        self.assertEqual(indexed.matrix(),indexed.matrix(release_contracts.RELEASES[-1:]))
+        self.assertEqual(indexed.matrix(['all']),indexed.matrix(release_contracts.RELEASES))
     def test_release_selection_rejects_empty_duplicate_or_unreviewed_releases(self):
         for value in ([],['1.2.0','1.2.0'],['9.9.9']):
             with self.subTest(value=value):
@@ -214,6 +215,13 @@ class IntentTests(unittest.TestCase):
         indexed.verify(self.root/'intent')
         self.assertEqual(indexed.predecessor.primary_core_image(manifest),'sha256:'+'b'*64)
         self.assertEqual(indexed.manifest_releases(manifest),('1.2.0',))
+    def test_all_releases_are_refused_by_the_launch_ceiling_before_anything_is_written(self):
+        images={kind+'-'+release:{'id':'sha256:'+'a'*64,'platform':'linux/arm64'} for release in release_contracts.RELEASES for kind in ('core','browser')}
+        self.write('images-all.json',images)
+        with patch.object(secret_store,'default_store',return_value=self.store),patch.object(indexed.lab,'command',side_effect=AssertionError('No Docker permitted')),patch.object(indexed.pi_release,'native',side_effect=AssertionError('No native execution permitted')):
+            with self.assertRaisesRegex(ValueError,'Planning hard launch ceiling'):
+                indexed.freeze(self.root/'intent',self.root/'profiles.json',self.root/'images-all.json','fixture',releases=['all'])
+        self.assertFalse((self.root/'intent').exists())
     def test_unselected_parallel_manifests_keep_the_first_reviewed_core_image(self):
         manifest={'images':{'core-0.87.1':{'id':'sha256:'+'1'*64},'core-1.2.0':{'id':'sha256:'+'2'*64}}}
         self.assertEqual(indexed.predecessor.primary_core_image(manifest),'sha256:'+'1'*64)

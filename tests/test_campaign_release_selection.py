@@ -1,0 +1,200 @@
+"""Release selection of the native campaign planners: default, 'all', repeats and old manifests.
+
+Planning only: no Docker, no model endpoint and no secret store is touched. Every
+command line runs with a temporary HOME and without PI_LAB_* variables.
+"""
+import argparse,json,os,shutil,subprocess,sys,tempfile,unittest
+from pathlib import Path
+from unittest.mock import patch
+ROOT=Path(__file__).resolve().parents[1]
+sys.path[:0]=[str(ROOT/'tools/qualification'),str(ROOT/'skill/scripts'),str(ROOT/'skill/runtime')]
+import experiments,indexed,parallel,pi_release,release_contracts
+
+NEWEST=release_contracts.RELEASES[-1]
+ALL=tuple(release_contracts.RELEASES)
+BAD_SELECTIONS=([],['all','all'],['all',NEWEST],[NEWEST,NEWEST],['9.9.9'],[NEWEST,'9.9.9'])
+
+
+class SelectionTests(unittest.TestCase):
+    def test_default_selects_only_the_newest_reviewed_release_in_every_planner(self):
+        self.assertEqual(len(ALL),3)
+        self.assertEqual(pi_release.selected_releases(),(NEWEST,))
+        self.assertEqual(indexed.selected_releases(),(NEWEST,))
+        self.assertEqual(parallel.pi_release.selected_releases(None),(NEWEST,))
+        self.assertEqual({row['release'] for row in indexed.matrix()},{NEWEST})
+        self.assertEqual({row['release'] for row in parallel.matrix()},{NEWEST})
+        self.assertEqual({cell['release'] for cell in pi_release.cells()},{NEWEST})
+
+    def test_all_selects_every_reviewed_release_in_contract_order_for_every_planner(self):
+        self.assertEqual(pi_release.selected_releases(['all']),ALL)
+        self.assertEqual(indexed.selected_releases(['all']),ALL)
+        self.assertEqual({row['release'] for row in parallel.matrix(['all'])},set(ALL))
+        self.assertEqual({cell['release'] for cell in pi_release.cells(['all'])},set(ALL))
+
+    def test_named_releases_keep_contract_order_whatever_the_order_given(self):
+        self.assertEqual(indexed.selected_releases([ALL[-1],ALL[0]]),(ALL[0],ALL[-1]))
+        self.assertEqual(parallel.matrix([ALL[-1],ALL[0]]),parallel.matrix([ALL[0],ALL[-1]]))
+
+    def test_invalid_selections_are_refused_by_every_planner(self):
+        for value in BAD_SELECTIONS:
+            with self.subTest(value=value):
+                for function in (pi_release.selected_releases,indexed.selected_releases,parallel.matrix,pi_release.cells):
+                    with self.assertRaises(ValueError):function(value)
+
+    def test_manifest_without_the_field_keeps_the_release_span_it_was_frozen_with(self):
+        # Before the field existed, every planner spanned every reviewed release; such manifests read as before.
+        old={'batches':[],'images':{},'planned_cells':330}
+        self.assertEqual(pi_release.frozen_releases(old),ALL)
+        self.assertEqual(indexed.manifest_releases(old),ALL)
+        self.assertEqual(indexed.matrix(indexed.manifest_releases(old)),indexed.matrix(ALL))
+        self.assertEqual(len(pi_release.cells(pi_release.frozen_releases(old))),90)
+        self.assertEqual(sum(row['cells'] for row in parallel.matrix(pi_release.frozen_releases(old))),186)
+
+    def test_manifest_with_the_field_reads_its_recorded_selection(self):
+        recorded={'releases':[NEWEST]}
+        self.assertEqual(indexed.manifest_releases(recorded),(NEWEST,))
+        self.assertEqual(pi_release.frozen_releases(recorded),(NEWEST,))
+        self.assertEqual(indexed.matrix(indexed.manifest_releases(recorded)),indexed.matrix())
+
+
+class CountTests(unittest.TestCase):
+    def test_planned_counts_per_selection_are_computed_from_the_planners(self):
+        self.assertEqual((len(pi_release.cells()),sum(c['segments_max'] for c in pi_release.cells())),(30,45))
+        self.assertEqual((len(pi_release.cells(['all'])),sum(c['segments_max'] for c in pi_release.cells(['all']))),(90,135))
+        self.assertEqual((sum(r['cells'] for r in parallel.matrix()),sum(r['segments_ceiling'] for r in parallel.matrix())),(62,96))
+        self.assertEqual((sum(r['cells'] for r in parallel.matrix(['all'])),sum(r['segments_ceiling'] for r in parallel.matrix(['all']))),(186,288))
+        counts=indexed.campaign_counts(indexed.matrix())
+        self.assertEqual((counts['planned_cells'],counts['segments_ceiling']),(110,156))
+        self.assertEqual(indexed.launch_derivation(indexed.matrix())['whole']['containers'],724)
+
+
+class CommandLineTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.mkdtemp();self.addCleanup(shutil.rmtree,self.tmp,ignore_errors=True)
+        self.env={k:v for k,v in os.environ.items() if not k.startswith('PI_LAB_')}
+        self.env.update(HOME=self.tmp,PYTHONDONTWRITEBYTECODE='1')
+
+    def tool(self,name,*args):
+        return subprocess.run([sys.executable,str(ROOT/'tools/qualification'/name),*args],capture_output=True,text=True,
+                              env=self.env,cwd=self.tmp,timeout=120)
+
+    def test_help_documents_the_default_and_all_for_every_tool_that_selects(self):
+        for name,command in (('indexed.py','freeze'),('parallel.py','freeze'),('pi_release.py','freeze')):
+            with self.subTest(tool=name):
+                result=self.tool(name,command,'--help')
+                self.assertEqual(result.returncode,0,result.stderr)
+                text=' '.join(result.stdout.split())
+                self.assertIn('--release RELEASE',text)
+                self.assertIn('default: the newest reviewed release',text)
+                self.assertIn("'all' selects every reviewed release",text)
+
+    def test_repeated_named_release_is_refused_by_every_tool(self):
+        cases={'indexed.py':['freeze','--root',str(Path(self.tmp)/'r'),'--profiles','p.json','--images','i.json','--session','s'],
+               'parallel.py':['freeze','--root',str(Path(self.tmp)/'r'),'--images','i.json','--endpoint','e.json','--session','s'],
+               'pi_release.py':['freeze','--evidence',str(Path(self.tmp)/'r'),'--session','s']}
+        for name,base in cases.items():
+            with self.subTest(tool=name):
+                result=self.tool(name,*base,'--release',NEWEST,'--release',NEWEST)
+                self.assertEqual(result.returncode,2,result.stdout+result.stderr)
+                self.assertIn('Select the newest reviewed Pi release',result.stderr)
+                self.assertFalse((Path(self.tmp)/'r').exists())
+
+    def test_all_combined_with_a_name_is_refused_by_every_tool(self):
+        cases={'indexed.py':['freeze','--root',str(Path(self.tmp)/'r'),'--profiles','p.json','--images','i.json','--session','s'],
+               'parallel.py':['freeze','--root',str(Path(self.tmp)/'r'),'--images','i.json','--endpoint','e.json','--session','s'],
+               'pi_release.py':['freeze','--evidence',str(Path(self.tmp)/'r'),'--session','s']}
+        for name,base in cases.items():
+            with self.subTest(tool=name):
+                result=self.tool(name,*base,'--release','all','--release',NEWEST)
+                self.assertEqual(result.returncode,2,result.stderr)
+                self.assertIn('Select the newest reviewed Pi release',result.stderr)
+                self.assertFalse((Path(self.tmp)/'r').exists())
+
+    def test_unknown_release_is_refused_by_every_tool_before_anything_is_written(self):
+        cases={'indexed.py':['freeze','--root',str(Path(self.tmp)/'r'),'--profiles','p.json','--images','i.json','--session','s'],
+               'parallel.py':['freeze','--root',str(Path(self.tmp)/'r'),'--images','i.json','--endpoint','e.json','--session','s'],
+               'pi_release.py':['freeze','--evidence',str(Path(self.tmp)/'r'),'--session','s']}
+        for name,base in cases.items():
+            with self.subTest(tool=name):
+                result=self.tool(name,*base,'--release','9.9.9')
+                self.assertEqual(result.returncode,2,result.stderr)
+                self.assertIn('Select the newest reviewed Pi release',result.stderr)
+                self.assertFalse((Path(self.tmp)/'r').exists())
+
+    def test_release_is_a_freeze_input_for_pi_release(self):
+        result=self.tool('pi_release.py','status','--evidence',str(Path(self.tmp)/'r'),'--release',NEWEST)
+        self.assertEqual(result.returncode,2)
+        self.assertIn('--release is a freeze input',result.stderr)
+
+
+class InProcessCommandLineTests(unittest.TestCase):
+    """The parsed command line reaches each freeze with the selection the user typed."""
+    def test_indexed_passes_no_selection_by_default_and_every_repeated_name(self):
+        base=['freeze','--root','r','--profiles','p','--images','i','--session','s']
+        with patch.object(indexed,'freeze',return_value={}) as frozen:
+            with patch.object(sys,'argv',['indexed.py',*base]):indexed.main()
+            self.assertIsNone(frozen.call_args[0][5])
+            with patch.object(sys,'argv',['indexed.py',*base,'--release',ALL[0],'--release',ALL[-1]]):indexed.main()
+            self.assertEqual(frozen.call_args[0][5],[ALL[0],ALL[-1]])
+            with patch.object(sys,'argv',['indexed.py',*base,'--release','all']):indexed.main()
+            self.assertEqual(frozen.call_args[0][5],['all'])
+        self.assertEqual(indexed.selected_releases(frozen.call_args[0][5]),ALL)
+
+    def test_parallel_passes_the_selection_to_its_freeze(self):
+        base=['freeze','--root','r','--images','i','--endpoint','e','--session','s']
+        with patch.object(parallel,'freeze',return_value={}) as frozen:
+            with patch.object(sys,'argv',['parallel.py',*base]):parallel.main()
+            self.assertIsNone(frozen.call_args[0][-1])
+            with patch.object(sys,'argv',['parallel.py',*base,'--release','all']):parallel.main()
+            self.assertEqual(frozen.call_args[0][-1],['all'])
+
+    def test_pi_release_passes_the_selection_to_its_freeze(self):
+        base=['pi_release.py','freeze','--evidence','r','--session','s']
+        with patch.object(pi_release,'freeze',return_value='r') as frozen:
+            with patch.object(sys,'argv',base):pi_release.main()
+            self.assertIsNone(frozen.call_args[0][3])
+            with patch.object(sys,'argv',[*base,'--release',ALL[0],'--release',ALL[1]]):pi_release.main()
+            self.assertEqual(frozen.call_args[0][3],[ALL[0],ALL[1]])
+
+class RecordedSelectionTests(unittest.TestCase):
+    """A freeze writes its selection, and only that selection's cells and images, into the manifest it verifies."""
+    def setUp(self):
+        self.tmp=tempfile.mkdtemp();self.addCleanup(shutil.rmtree,self.tmp,ignore_errors=True)
+        self.root=Path(self.tmp)
+        self.endpoint=self.root/'endpoint.json'
+        self.endpoint.write_text(json.dumps({'base_url':'http://example.invalid/v1','model':'fixture','api_key_env':'MODEL_API_KEY',
+                                             'context_window':32768,'max_tokens':1024}))
+        self.images=self.root/'images.json'
+        self.images.write_text(json.dumps({p+'-'+r:{'id':'sha256:'+'a'*64} for p in ('core','browser') for r in ALL}))
+
+    def test_parallel_freeze_records_the_newest_selection_and_matches_its_matrix(self):
+        def native(image=None):return image or {'NCPU':18,'MemTotal':8*1024**3,'OSType':'linux','Architecture':'arm64'}
+        with patch.object(parallel.pi_release,'native',side_effect=native):
+            parallel.freeze(str(self.root/'parallel'),str(self.images),str(self.endpoint),session='synthetic-confirmed-session')
+            manifest=experiments.read_json(self.root/'parallel/manifest.json')
+            self.assertEqual(manifest['releases'],[NEWEST])
+            self.assertEqual(set(manifest['images']),{'core-'+NEWEST,'browser-'+NEWEST})
+            self.assertEqual(manifest['planned_cells'],62)
+            parallel.verify(self.root/'parallel')
+            with patch.object(parallel.pi_release,'native',side_effect=native):
+                parallel.freeze(str(self.root/'parallel-all'),str(self.images),str(self.endpoint),session='synthetic-confirmed-session',releases=['all'])
+            every=experiments.read_json(self.root/'parallel-all/manifest.json')
+            self.assertEqual((every['releases'],every['planned_cells'],len(every['images'])),(list(ALL),186,6))
+            parallel.verify(self.root/'parallel-all')
+
+    def test_pi_release_freeze_records_the_newest_selection_and_its_cells(self):
+        with patch.object(pi_release.lab,'resolve_endpoint_path',return_value=self.endpoint):
+            pi_release.freeze(self.root/'native','synthetic-confirmed-session')
+            manifest=experiments.read_json(self.root/'native/manifest.json')
+            self.assertEqual((manifest['releases'],len(manifest['cells'])),([NEWEST],30))
+            pi_release.verify(self.root/'native')
+            pi_release.freeze(self.root/'native-all','synthetic-confirmed-session',None,['all'])
+            every=experiments.read_json(self.root/'native-all/manifest.json')
+            self.assertEqual((every['releases'],len(every['cells'])),(list(ALL),90))
+            self.assertEqual(sum(c['segments_max'] for c in every['cells']),135)
+            pi_release.verify(self.root/'native-all')
+
+
+
+if __name__=='__main__':
+    unittest.main()

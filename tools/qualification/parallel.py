@@ -58,14 +58,13 @@ def expected_fault_segments(kind):
 
 
 def primary_core_image(manifest):
-    """Core image of the first selected release; unselected campaigns keep 0.87.1."""
-    releases=manifest.get('releases') or list(release_contracts.RELEASES)
-    return manifest['images']['core-'+releases[0]]['id']
+    """Core image of the first selected release; a manifest without a selection keeps 0.87.1."""
+    return manifest['images']['core-'+pi_release.frozen_releases(manifest)[0]]['id']
 
 
-def matrix():
+def matrix(releases=None):
     rows=[]
-    for release in release_contracts.RELEASES:
+    for release in pi_release.selected_releases(releases):
         for kind in POSITIVE:
             cells=12 if kind=='credentials' else 6
             stages=3 if kind=='credentials' else 2 if kind=='coding' else 1
@@ -86,13 +85,14 @@ def token_budget(value):
     return value
 
 
-def freeze(root,images_file,endpoint_file,session=None,coding_max_total_tokens=64000,other_positive_max_total_tokens=64000):
+def freeze(root,images_file,endpoint_file,session=None,coding_max_total_tokens=64000,other_positive_max_total_tokens=64000,releases=None):
+    releases=pi_release.selected_releases(releases)
     coding_max_total_tokens=token_budget(coding_max_total_tokens)
     other_positive_max_total_tokens=token_budget(other_positive_max_total_tokens)
     root=Path(root).resolve()
     if root.exists():raise ValueError('Fresh qualification directory required')
     selected=json.loads(Path(images_file).read_text());images={}
-    for release in release_contracts.RELEASES:
+    for release in releases:
         for profile in ('core','browser'):
             name=profile+'-'+release;image=selected[name]['id']
             images[name]={'id':pi_release.native(image),'platform':'linux/arm64'}
@@ -101,8 +101,8 @@ def freeze(root,images_file,endpoint_file,session=None,coding_max_total_tokens=6
     root.mkdir(mode=0o700,parents=True)
     controls.atomic(root/'endpoint.json',endpoint)
     controls.atomic(root/'worker.json',WORKER)
-    rows=matrix();manifest={'schema':1,'qualification_id':str(uuid.uuid4()),'source':pi_release.source_identity(),
-       'images':images,'endpoint_sha256':provenance.digest({k:v for k,v in endpoint.items() if k!='api_key_env'}),
+    rows=matrix(releases);manifest={'schema':1,'qualification_id':str(uuid.uuid4()),'source':pi_release.source_identity(),
+       'releases':list(releases),'images':images,'endpoint_sha256':provenance.digest({k:v for k,v in endpoint.items() if k!='api_key_env'}),
        'model_deployment_limits':'unknown; existing deployment retained','host':host,'session':session,
        'worker_resources':WORKER,'concurrency':CONCURRENCY,
        'inference_preflight':parallel_contract.preflight_limits(CONCURRENCY),
@@ -134,7 +134,7 @@ def verify(root):
         raise ValueError('Frozen inference preflight limits changed before admission')
     token_budget(manifest.get('coding_max_total_tokens'))
     token_budget(manifest.get('other_positive_max_total_tokens'))
-    if manifest['batches']!=matrix():raise ValueError('Fixed batch matrix changed')
+    if manifest['batches']!=matrix(pi_release.frozen_releases(manifest)):raise ValueError('Fixed batch matrix changed')
     if manifest['endpoint_sha256']!=provenance.digest({k:v for k,v in lab.load_endpoint(root/'endpoint.json').items() if k!='api_key_env'}):
         raise ValueError('Frozen endpoint changed')
     return root,manifest,experiments.read_json(root/'state.json')
@@ -209,7 +209,7 @@ def infrastructure(root):
         infrastructure_overlap(root,manifest)
         infrastructure_cancel(root,manifest)
         infrastructure_owner_loss(root,manifest)
-        for release in release_contracts.RELEASES:
+        for release in pi_release.frozen_releases(manifest):
             result=invoke(root,'dom-'+release,['browser-check','--image',manifest['images']['browser-'+release]['id'],
                 '--profile','browser','--platform','linux/arm64','--browser-sandbox-policy','chromium-userns',
                 '--resources',str(root/'worker.json'),'--results-dir',str(root/'dom')],240)
@@ -677,10 +677,14 @@ def main():
     freeze_parser=sub.add_parser('freeze');freeze_parser.add_argument('--root',required=True);freeze_parser.add_argument('--images',required=True);freeze_parser.add_argument('--endpoint',required=True);freeze_parser.add_argument('--session',required=True)
     freeze_parser.add_argument('--coding-max-total-tokens',type=int,choices=(64000,128000),default=64000)
     freeze_parser.add_argument('--other-positive-max-total-tokens',type=int,choices=(64000,128000),default=64000)
+    freeze_parser.add_argument('--release',action='append',help="Reviewed Pi release to qualify (repeatable); default: the newest reviewed release; 'all' selects every reviewed release")
     for name in ('infrastructure','collect'):
         item=sub.add_parser(name);item.add_argument('--root',required=True)
     args=parser.parse_args()
-    if args.operation=='freeze':print(json.dumps(freeze(args.root,args.images,args.endpoint,args.session,args.coding_max_total_tokens,args.other_positive_max_total_tokens),indent=2))
+    if args.operation=='freeze':
+        try:pi_release.selected_releases(args.release)
+        except ValueError as exc:freeze_parser.error(str(exc))
+        print(json.dumps(freeze(args.root,args.images,args.endpoint,args.session,args.coding_max_total_tokens,args.other_positive_max_total_tokens,args.release),indent=2))
     elif args.operation=='infrastructure':infrastructure(args.root)
     else:collect(args.root)
 
