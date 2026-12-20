@@ -40,6 +40,42 @@ def sequence(mode):
     return []
 
 
+# The challenge of `pi_lab.py smoke`, and the proof that its verifier reads in a container of its own.
+CHALLENGE = '/opt/pi-control/challenge.json'
+PROOF = '/workspace/agent-proof.json'
+SMOKE_MODES = ('smoke', 'smoke-wrong-sequence')
+
+
+def challenge_of(messages):
+    """The challenge as a model sees it: the text that the read tool returned in this conversation.
+
+    A ValueError when the request does not carry it; nothing here knows the answer from elsewhere."""
+    result = next((m for m in messages if m.get('role') == 'tool'), {}).get('content')
+    if isinstance(result, list):
+        result = ''.join(part.get('text', '') for part in result if isinstance(part, dict))
+    value = json.loads(result) if isinstance(result, str) else None
+    if (not isinstance(value, dict) or type(value.get('nonce')) is not str
+            or type(value.get('a')) is not int or type(value.get('b')) is not int):
+        raise ValueError('The request holds no smoke challenge')
+    return value
+
+
+def smoke_sequence(mode, messages):
+    """The tool calls of a smoke, the write from the challenge in the request.
+
+    `smoke-wrong-sequence` leaves the write out: every call succeeds, a required tool is missing and no proof exists."""
+    calls = [tool('read', {'path': CHALLENGE})]
+    if mode == 'smoke-wrong-sequence':
+        return calls + [tool('bash', {'command': f"python3 -c \"import json;json.load(open('{CHALLENGE}'));print('NO_PROOF_WRITTEN')\""})]
+    if not any(m.get('role') == 'tool' for m in messages):
+        return calls
+    challenge = challenge_of(messages)
+    return calls + [
+        tool('write', {'path': PROOF, 'content': json.dumps({'nonce': challenge['nonce'], 'sum': challenge['a'] + challenge['b']})}),
+        tool('bash', {'command': f"python3 -c \"import json;c=json.load(open('{CHALLENGE}'));p=json.load(open('{PROOF}'));"
+                                 "assert p=={'nonce':c['nonce'],'sum':c['a']+c['b']};print('AGENT_PROOF_OK')\""})]
+
+
 class Authority:
     def __init__(self, control, observations):
         self.control = Path(control); self.observations = Path(observations)
@@ -155,7 +191,7 @@ def handler(authority):
                 if mode in ('error', 'provider-fatal', 'rate-error'):
                     return self.reply({'error': {'message': 'deliberate diagnostic provider failure', 'type': 'qualification'}},
                                       429 if mode == 'rate-error' else 503)
-                calls = sequence(mode)
+                calls = smoke_sequence(mode, body.get('messages', [])) if mode in SMOKE_MODES else sequence(mode)
                 batch = []
                 if mode == 'boundary':
                     # Three bounded tool batches plus final completion fit the
@@ -192,8 +228,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--control', required=True); parser.add_argument('--observations', required=True)
     parser.add_argument('--port', type=int, default=8080)
+    parser.add_argument('--bind', default='0.0.0.0', help='Listen on this address only (default: %(default)s, for use inside a container)')
     args = parser.parse_args()
-    server = ThreadingHTTPServer(('0.0.0.0', args.port), handler(Authority(args.control, args.observations)))
+    server = ThreadingHTTPServer((args.bind, args.port), handler(Authority(args.control, args.observations)))
     server.serve_forever(poll_interval=.1)
 
 
