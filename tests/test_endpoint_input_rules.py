@@ -41,7 +41,8 @@ class NameRuleTests(unittest.TestCase):
             return lab.normalize_endpoint({**ENDPOINT, field: text})[field]
 
     def test_addresses_and_model_ids_are_expanded_in_every_field(self):
-        for name in ('PI_MODEL', 'PI_BASE_HOST', 'PI_X', 'UNSLOTH_HOST', 'VLLM_MODEL', 'LLM_BASE_URL', 'LLM_PORT', 'PI_LAB_SECRETS_DIR'):
+        for name in ('PI_MODEL', 'PI_BASE_HOST', 'PI_X', 'UNSLOTH_HOST', 'VLLM_MODEL', 'LLM_BASE_URL', 'LLM_PORT', 'PI_KEYCLOAK_HOST',
+                     'SECRET_HOST', 'PI_AUTH_BASE_URL', 'TOKEN_PORT', 'PI_TOKENIZER_MODEL', 'PI_TOKENIZER', 'PI_MONKEY', 'PI_PATH', 'PI_AUTHOR'):
             for field in ('base_url', 'host_base_url', 'model'):
                 with self.subTest(name=name, field=field):
                     self.assertIn('some-value', self.expanded(field, name, 'some-value'))
@@ -55,20 +56,25 @@ class NameRuleTests(unittest.TestCase):
 
     def test_a_credential_name_is_never_expanded(self):
         for name in ('PI_API_KEY', 'OPENAI_API_KEY', 'PI_ACCESS_TOKEN', 'PI_AUTH_TOKEN', 'PI_PASSWORD', 'PI_CLIENT_SECRET', 'GITHUB_TOKEN',
-                     'PI_HUB_TOKEN', 'PGPASSWORD'):
+                     'PI_HUB_TOKEN', 'PGPASSWORD', 'AWS_SECRET_ACCESS_KEY', 'PI_AWS_SECRET_ACCESS_KEY', 'GITHUB_PAT', 'PI_GITHUB_PAT',
+                     'PI_PRIVATE_KEY', 'PI_OPENAI_KEY', 'PI_DB_PASSWD', 'PI_DB_PASS', 'PI_SECRET_VALUE', 'PI_CREDENTIALS', 'PI_LAB_SECRETS_DIR',
+                     *(f'{start}{word}{end}' for word in sorted(input_rules.CREDENTIAL_WORDS) for start in ('PI_', '') for end in ('', '_X'))):
             for field in ('base_url', 'host_base_url', 'model'):
                 with self.subTest(name=name, field=field):
                     said = refusal(self, self.expanded, field, name, CANARY)
                     self.assertIn('${' + name + '}', said)
                     self.assertIn('holds a credential', said)
                     self.assertIn('api_key_env', said)
+                    self.assertNotIn('rename', said.lower())  # advice to rename it would put the credential into the URL
+                    self.assertNotIn('PI_', said.replace('${' + name + '}', ''))
 
     def test_any_other_name_is_refused_with_the_rule_and_the_new_name(self):
-        for name in ('HOME', 'AWS_SECRET_ACCESS_KEY', 'LLM_URL', 'MODEL', 'HOST', '_X'):
+        for name in ('HOME', 'DATABASE_URL', 'LLM_URL', 'MODEL', 'HOST', '_X'):
             with self.subTest(name=name):
                 said = refusal(self, self.expanded, 'base_url', name, CANARY)
                 self.assertIn('${' + name + '}', said)
                 self.assertIn(input_rules.EXPANSION_RULE, said)
+                self.assertIn('only if it is the address or the model id', said)
                 self.assertIn('PI_' + name.strip('_'), said)
 
     def test_the_rule_comes_before_the_question_whether_the_variable_is_set(self):
@@ -87,6 +93,7 @@ class NameRuleTests(unittest.TestCase):
                 said = refusal(self, lab.normalize_endpoint, {**ENDPOINT, 'api_key_env': name})
                 self.assertIn(name, said)
                 self.assertIn(input_rules.KEY_NAME_RULE, said)
+                self.assertIn('only if it is the key of that server', said)
                 self.assertIn(better, said)
                 self.assertTrue(input_rules.key_name_allowed(better))
         # What is no variable name may be the key itself: it is not repeated.

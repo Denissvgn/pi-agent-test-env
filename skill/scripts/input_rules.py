@@ -16,6 +16,10 @@ PROMPT_BYTES = 128 * 1024
 TEMPLATE = re.compile(r'\$\{([A-Z_][A-Z0-9_]*)\}')
 # A name that says that its variable holds a credential. Image variables are checked with it too.
 CREDENTIAL_NAME = re.compile(r'(API_KEY|ACCESS_TOKEN|AUTH_TOKEN|PASSWORD|SECRET)$')
+# Words that say the same in any place of a name, as in AWS_SECRET_ACCESS_KEY, unless the name ends as an address or a
+# model id does: PI_KEYCLOAK_HOST and SECRET_HOST name a host.
+CREDENTIAL_WORDS = frozenset(('KEY', 'KEYS', 'TOKEN', 'TOKENS', 'SECRET', 'SECRETS', 'PASSWORD', 'PASSWD', 'PASS', 'PAT',
+                              'CREDENTIAL', 'CREDENTIALS', 'AUTH'))
 EXPANDED_SUFFIXES = ('_BASE_URL', '_HOST', '_PORT', '_MODEL')
 KEY_SUFFIXES = ('_API_KEY', '_TOKEN')
 EXPANSION_RULE = 'only a name that starts with PI_ or ends with _BASE_URL, _HOST, _PORT or _MODEL is expanded'
@@ -26,11 +30,17 @@ def key_name_allowed(name) -> bool:
     return isinstance(name, str) and name.endswith(KEY_SUFFIXES)
 
 
+def credential_name(name: str) -> bool:
+    """Whether the name of a variable says that it holds a credential: such a variable is never expanded."""
+    return (CREDENTIAL_NAME.search(name) is not None or key_name_allowed(name)
+            or not name.endswith(EXPANDED_SUFFIXES) and not CREDENTIAL_WORDS.isdisjoint(name.split('_')))
+
+
 def key_name_refusal(name: str) -> str:
     """Why this variable cannot be the key of an endpoint, and what to rename it to."""
     better = (re.sub(r'_?KEY$', '', name).strip('_') or 'MODEL') + '_API_KEY'
-    return (f'api_key_env names {name}, but {KEY_NAME_RULE}. Store or export the key under such a name, for example '
-            f'{better}, and write that name into the endpoint file (`env save --api-key-env {better}` for the saved environment)')
+    return (f'api_key_env names {name}, but {KEY_NAME_RULE}. The value is sent to the server of the endpoint: only if it is the '
+            f'key of that server, store or export it under such a name, for example {better}, and write that name into the endpoint file (`env save --api-key-env {better}` for the saved environment)')
 
 
 def require_key_name(name) -> None:
@@ -48,13 +58,16 @@ def expand(value) -> str:
 
     def replace(match):
         name = match.group(1)
-        if CREDENTIAL_NAME.search(name) or key_name_allowed(name):
+        if credential_name(name):
             raise LabError(f'${{{name}}} is not expanded: the name says that the variable holds a credential, and a credential '
-                           'never becomes part of a URL or a model id. Name the variable of the key in api_key_env only; if this '
-                           'one holds no credential, rename it, for example to PI_MODEL_SERVER_HOST', 'invalid-endpoint')
+                           'never becomes part of a URL or a model id. Do not copy it into a variable with another name. The '
+                           'key of the endpoint is named in api_key_env only; an address or a model id belongs in a variable whose '
+                           'name ends with _BASE_URL, _HOST, _PORT or _MODEL', 'invalid-endpoint')
         if not name.startswith('PI_') and not name.endswith(EXPANDED_SUFFIXES):
-            raise LabError(f'${{{name}}} is not expanded: {EXPANSION_RULE}. Rename the variable to PI_{name.strip("_")} where you '
-                           'export it and in the endpoint file, or write its value into the file', 'invalid-endpoint')
+            raise LabError(f'${{{name}}} is not expanded: {EXPANSION_RULE}. The value is sent to the server of the '
+                           'endpoint: only if it is the address or the model id that the field needs, rename the variable to '
+                           f'PI_{name.strip("_")} where you export it and in the endpoint file, or write its value into the file',
+                           'invalid-endpoint')
         found = os.environ.get(name, '')
         if not found:
             raise LabError(f'Export {name} or replace the template value before running', 'invalid-endpoint')

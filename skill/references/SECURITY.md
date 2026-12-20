@@ -100,11 +100,20 @@ A plan and an endpoint file may come from somebody else, so both reach only what
 need. A `prompt_file` stays in the directory of its plan (TEST-CONTRACT.md). In an
 endpoint file `${NAME}` in `base_url`, `host_base_url` and `model` is replaced by that
 environment variable only when the name starts with `PI_` or ends with `_BASE_URL`,
-`_HOST`, `_PORT` or `_MODEL`, never when the name says that it holds a credential
-(`..._API_KEY`, `..._TOKEN`, `...PASSWORD`, `...SECRET`), and never when the value turns
-out to be the endpoint's key or an application credential of the run. `api_key_env` names
-`PI_API_KEY` or a variable that ends with `_API_KEY` or `_TOKEN`. A refusal has the reason
-`invalid-endpoint` and names the variable and the rule.
+`_HOST`, `_PORT` or `_MODEL`, never when the name says that it holds a credential, and
+never when the value turns out to be the endpoint's key or an application credential of
+the run. `api_key_env` names `PI_API_KEY` or a variable that ends with `_API_KEY` or
+`_TOKEN`. A refusal has the reason `invalid-endpoint` and names the variable and the rule.
+
+A name says that it holds a credential when it ends with `API_KEY`, `_TOKEN`, `PASSWORD`
+or `SECRET`, or when one of its parts between underscores is `KEY`, `KEYS`, `TOKEN`,
+`TOKENS`, `SECRET`, `SECRETS`, `PASSWORD`, `PASSWD`, `PASS`, `PAT`, `CREDENTIAL`,
+`CREDENTIALS` or `AUTH`. The parts do not count in a name that ends with `_BASE_URL`,
+`_HOST`, `_PORT` or `_MODEL`, so `PI_AUTH_HOST` is expanded.
+
+One choice stays with the file: an endpoint file from somebody else decides which of your
+variables that end with `_API_KEY` or `_TOKEN`, for example `GITHUB_TOKEN`, is sent to
+which server. Read its `base_url`, `host_base_url` and `api_key_env` before you use it.
 
 The runner's own requests to the endpoint follow no redirect, not even to the same host:
 one that does would carry the key to the address in the answer. The reason is
