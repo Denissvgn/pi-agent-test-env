@@ -675,9 +675,8 @@ TABLE = (
             'release may differ from its manifest; files you changed on purpose are reported here and do not stop a run.')),
     Reason('state-directory-earlier-name', CONFIGURATION,
            'A per-user state or configuration directory has the earlier name, or both names exist.',
-           ('Read the remedy of the doctor row: it names what applies to your case. Never rename, move or delete either '
-            'directory or create the current-name one by hand. Commands and reasons: references/HARNESSES.md, '
-            '"Earlier and current names".')),
+           ('Follow the remedy of the doctor row for your case. Never rename, move or delete either directory or create '
+            'the current-name one by hand. Details: references/HARNESSES.md, "Earlier and current names".')),
 )
 
 

@@ -58,15 +58,13 @@ A missing target project is reported in one line and nothing is created.
 
 `doctor` checks the installed package against its `MANIFEST.sha256` (`package-integrity`):
 a release archive or an unchanged copy passes, a changed, missing or extra file is
-named (a directory that cannot be read is named once, not once for each file in it),
-and this project's own Git checkout is reported as a development checkout and not
-compared: every pull request that changes `skill/` regenerates the manifest, but files
-being edited differ from it until then. Files a run creates, such as `__pycache__`, are
-not package files and are ignored. `doctor` also names the state, configuration and
-results directories in effect (`state-directory`) and warns when the earlier name is in
-use or both names exist; the next section says what each case means. Neither check
-changes doctor's exit code, and doctor never writes into the package or creates the
-directories it names.
+named, and this project's own Git checkout is reported as a development checkout and not
+compared (files being edited differ from the manifest until it is regenerated). Files a
+run creates, such as `__pycache__`, are ignored. `doctor` also names the state,
+configuration and results directories in effect (`state-directory`) and warns when the
+earlier name is in use or both names exist; see the next section. Neither check changes
+doctor's exit code, and doctor never writes into the package or creates the directories
+it names.
 
 There is no automatic replacement/update option. Review the old destination,
 move it to a backup yourself only with authorization, then repeat installation.
@@ -75,53 +73,32 @@ No command here changes global configuration automatically.
 
 ### Earlier and current names
 
-The per-user directories were renamed from `pi-agentic-development` to
-`pi-agent-test-env`. Never rename, move or delete either directory, and never create the
-current-name directory by hand: the host registry and the run records hold absolute paths,
-so a renamed directory blocks every run with `host-registry-unsafe`, and an empty
-current-name directory takes over. The state directory is `~/.local/state/<name>`, the
-configuration directory `~/.config/<name>/environment`.
+The per-user directories were renamed from `pi-agentic-development` to `pi-agent-test-env`
+(`~/.local/state/<name>` and `~/.config/<name>/environment`). Never rename, move or delete
+either directory, and never create the current-name directory by hand: the host registry and
+the run records hold absolute paths, so a renamed directory blocks every run with
+`host-registry-unsafe`, and an empty current-name directory takes over.
 
-- **Only the earlier state directory, with a `runs` directory in it:** nothing needs doing.
-  The lease, the host registry, the sessions and the runs stay there through any number of
-  runs.
-- **Only the earlier state directory, without a `runs` directory:** the next command that
+- Only the earlier state directory, with a `runs` directory in it: nothing needs doing.
+- Only the earlier state directory, without a `runs` directory: the next command that
   creates a run directory (`run`, `smoke`, `preflight` and `browser-check` do) creates
-  `~/.local/state/pi-agent-test-env/runs`. From then on the lease, the host registry and the
-  sessions are those of the current name, and the confirmed session and the earlier
-  registry are out of sight. Once, before that command, run
-  `mkdir -m 700 ~/.local/state/pi-agentic-development/runs` (mode 0700, as the tool makes
-  its own directories). Afterwards no command moves anything.
-- **Both state directories:** the current name is in use. The sessions, the lease and the
-  host registry of the earlier directory are not consulted, so a container or an unreleased
-  record that an earlier run left behind is not seen by the next run. Older sessions are
-  reached with `PI_LAB_STATE_DIR` naming the earlier directory (it moves neither runs nor
-  the lease). What an earlier run left behind is reached with the earlier lease, as
-  `--lock-file`, and the runs directory that holds the run's evidence, as `--results-dir`.
-  A run made while the earlier directory had a `runs` directory has both in the earlier
-  directory. The run that created the current-name `runs` directory has its evidence there
-  and its lease in the earlier directory. If you do not know which, use each directory in
-  turn: a run that is not in the directory is not found.
+  `~/.local/state/pi-agent-test-env/runs`, and the current name is in use from then on.
+  Once, before that: `mkdir -m 700 ~/.local/state/pi-agentic-development/runs` (the mode
+  the tool gives its own directories).
+- Both state directories: the current name is in use, and the earlier one may hold older
+  runs and sessions. A run is read by the path of its directory, which is in the earlier
+  `runs` directory, or in the current one for the run that created it. A session is read
+  with `PI_LAB_STATE_DIR` naming the earlier directory, which moves only the sessions.
 
-  ```bash
-  E=~/.local/state/pi-agentic-development   # the earlier directory, and its lease below
-  R="$E/runs"                               # or ~/.local/state/pi-agent-test-env/runs, see above
-  python3 "$SKILL_DIR/scripts/pi_lab.py" registry-inspect --lock-file "$E/operation.lock"
-  python3 "$SKILL_DIR/scripts/pi_lab.py" leftovers --results-dir "$R" --lock-file "$E/operation.lock"
-  python3 "$SKILL_DIR/scripts/pi_lab.py" cleanup --run ID --results-dir "$R" --lock-file "$E/operation.lock"
-  python3 "$SKILL_DIR/scripts/pi_lab.py" cleanup --run ID --results-dir "$R" --lock-file "$E/operation.lock" --yes
-  ```
+```bash
+R="$HOME/.local/state/pi-agentic-development/runs"
+python3 "$SKILL_DIR/scripts/pi_lab.py" status --run "$R/RUN_ID"
+PI_LAB_STATE_DIR="$HOME/.local/state/pi-agentic-development" python3 "$SKILL_DIR/scripts/pi_lab.py" env status --session SESSION
+```
 
-  `registry-inspect` only reads. `leftovers` lists the containers of runs that no supervisor
-  holds. The first `cleanup` is a preview that changes nothing; the second removes the
-  containers by label and reconciles the earlier registry. `cleanup` refuses a run admitted
-  under another lease, so it needs `--lock-file` every time. `status --run ID --results-dir "$R"`
-  reads an older run.
-- **Configuration directory:** it does not switch by itself. With only
-  `~/.config/pi-agentic-development/environment` it stays in use, and saving and confirming
-  the environment write there. With both, the current one is used and the environment saved
-  in the earlier one is out of sight; `PI_LAB_CONFIG_DIR` naming the earlier `environment`
-  directory reaches it.
+- Configuration directory: with only the earlier `environment` directory it stays in use.
+  With both, the current one is used; `PI_LAB_CONFIG_DIR` naming the earlier `environment`
+  directory reaches the environment saved there.
 
 ## Archive installation
 

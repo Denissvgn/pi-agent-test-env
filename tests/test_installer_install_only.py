@@ -219,6 +219,28 @@ class InstallOnlyTests(unittest.TestCase):
             with self.subTest(target=name):
                 self.refused(root, target)
 
+    def test_a_target_that_cannot_be_examined_is_one_error_line_and_writes_nothing(self):
+        # Below an unreadable folder, and through a link loop: no traceback, nothing created.
+        root = self.checkout_copy()
+        loop_a, loop_b = self.temp / 'loop-a', self.temp / 'loop-b'
+        loop_a.symlink_to(loop_b)
+        loop_b.symlink_to(loop_a)
+        cases = {'link loop': loop_a / 'project'}
+        locked = self.temp / 'locked'
+        if os.geteuid() != 0:
+            (locked / 'project').mkdir(parents=True)
+            os.chmod(locked, 0)
+            self.addCleanup(os.chmod, locked, 0o755)
+            cases['unreadable folder'] = locked / 'project'
+        for name, target in cases.items():
+            with self.subTest(target=name):
+                before = snapshot(root)
+                done = self.install_from(root, 'codex', target)
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertNotIn('Traceback', done.stderr)
+                self.assertEqual(len([line for line in done.stderr.splitlines() if line.startswith('error:') or ': error:' in line]), 1, done.stderr)
+                self.assertEqual(snapshot(root), before)
+
     def test_an_empty_target_dir_is_refused_with_install_only_and_means_the_current_directory_without_it(self):
         root = self.checkout_copy()
         done = run_installer('--install', 'codex', '--install-only', '--target-dir', '', '--output-dir', str(self.output),

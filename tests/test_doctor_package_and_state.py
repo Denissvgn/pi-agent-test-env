@@ -6,6 +6,7 @@ because no model environment is saved; the tests look at the two new rows and at
 pristine run.
 """
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 TESTS = Path(__file__).resolve().parent
@@ -82,11 +84,10 @@ class StateDirectoryDoctorTests(unittest.TestCase):
         row = rows['state-directory']
         self.assertEqual(row['status'], 'warn')
         self.assertEqual(row['reason'], 'state-directory-earlier-name')
-        self.assertIn('state: ~/.local/state/pi-agentic-development (earlier name, in use because '
-                      '~/.local/state/pi-agent-test-env does not exist)', row['detail'])
+        self.assertIn('state: ~/.local/state/pi-agentic-development (earlier name)', row['detail'])
         self.assertIn('configuration: ~/.config/pi-agentic-development/environment (earlier name', row['detail'])
         self.assertIn('results: ~/.local/state/pi-agentic-development/runs (earlier name', row['detail'])
-        self.assertIn('Never rename, move or delete it', row['remedy'])
+        self.assertIn('Never rename, move or delete', row['remedy'])
         self.assertFalse(self.current_state.exists(), 'doctor must not create the current name')
 
     def test_with_both_names_present_doctor_names_the_one_in_effect_and_warns(self):
@@ -96,9 +97,9 @@ class StateDirectoryDoctorTests(unittest.TestCase):
         code, rows = self.runner.run()
         row = rows['state-directory']
         self.assertEqual(row['status'], 'warn')
-        self.assertIn('state: ~/.local/state/pi-agent-test-env (current name, in use; ~/.local/state/pi-agentic-development '
-                      'also exists and is not used)', row['detail'])
-        self.assertIn('results: ~/.local/state/pi-agentic-development/runs (earlier name, in use because', row['detail'])
+        self.assertIn('state: ~/.local/state/pi-agent-test-env (current name; ~/.local/state/pi-agentic-development '
+                      'also exists)', row['detail'])
+        self.assertIn('results: ~/.local/state/pi-agentic-development/runs (earlier name)', row['detail'])
         self.assertEqual(sorted(p.name for p in self.current_state.iterdir()), [])
 
     def test_a_directory_named_by_a_variable_is_not_a_warning(self):
@@ -135,23 +136,53 @@ class StateDirectoryDoctorTests(unittest.TestCase):
         for situation, text in remedies.items():
             with self.subTest(situation=situation):
                 self.assertLessEqual(len(text), 300, text)
-                self.assertTrue('HARNESSES.md' in text or 'nothing needs doing' in text, text)
+                self.assertIn('Never rename, move or delete', text)
         self.assertEqual(len(set(remedies.values())), len(remedies), 'every situation says something of its own')
 
-    def test_a_named_lease_or_state_directory_is_not_claimed_to_move(self):
-        # With PI_LAB_LOCK_FILE set the lease is not in the state directory; with PI_LAB_STATE_DIR set the sessions are not.
-        self.earlier_state.mkdir(parents=True)
-        lease = str(self.temp / 'named-lease')
-        row = self.runner.run(PI_LAB_LOCK_FILE=lease)[1]['state-directory']
-        self.assertIn('the sessions follow the current name', row['detail'])
-        self.assertNotIn('lease', row['detail'] + row['remedy'])
-        self.assertNotIn('host registry', row['detail'] + row['remedy'])
-        row = self.runner.run(PI_LAB_STATE_DIR=str(self.temp / 'named-state'))[1]['state-directory']
-        self.assertNotIn('sessions', row['remedy'])
-        self.assertIn('the lease and the host registry follow the current name', row['detail'])
-        row = self.runner.run(PI_LAB_LOCK_FILE=lease, PI_LAB_STATE_DIR=str(self.temp / 'named-state'))[1]['state-directory']
-        self.assertEqual(row['status'], 'ok', row)  # nothing moves: nothing to warn about
-        self.assertNotIn('mkdir', row['detail'])
+    def test_the_row_survives_every_combination_of_the_variables_in_every_situation(self):
+        # Each of PI_LAB_STATE_DIR, PI_LAB_LOCK_FILE and PI_LAB_CONFIG_DIR unset, empty and set, in every situation of
+        # the directories: no crash, the status the directories decide, and the sentence of that situation.
+        sys.path.insert(0, str(SKILL / 'scripts'))
+        import pi_lab
+        home = self.home
+        state, config = home / '.local/state', home / '.config'
+        situations = {
+            'none': ([], 'ok', None),
+            'earlier, no runs': ([state / 'pi-agentic-development'], 'warn', 'mkdir -m 700'),
+            'earlier with runs': ([state / 'pi-agentic-development/runs'], 'warn', 'Nothing needs doing'),
+            'both': ([state / 'pi-agentic-development', state / 'pi-agent-test-env'], 'warn', 'may hold older runs and sessions'),
+            'earlier configuration': ([config / 'pi-agentic-development/environment'], 'warn', 'Nothing needs doing'),
+            'both configurations': ([config / 'pi-agentic-development/environment', config / 'pi-agent-test-env/environment'],
+                                    'warn', 'may hold an environment saved earlier'),
+        }
+        values = {'unset': None, 'empty': '', 'set': str(self.temp / 'named')}
+        for name, (directories, status, sentence) in situations.items():
+            for path in (state, config):
+                shutil.rmtree(path, ignore_errors=True)
+            for directory in directories:
+                directory.mkdir(parents=True)
+            for state_value, lock_value, config_value in itertools.product(values.values(), repeat=3):
+                changes = {'HOME': str(home), 'PI_LAB_STATE_DIR': state_value, 'PI_LAB_LOCK_FILE': lock_value, 'PI_LAB_CONFIG_DIR': config_value}
+                label = f'{name}: {changes}'
+                with self.subTest(label), mock.patch.dict(os.environ):
+                    os.environ.pop('XDG_CONFIG_HOME', None)
+                    for variable, value in changes.items():
+                        os.environ.pop(variable, None)
+                        if value is not None:
+                            os.environ[variable] = value
+                    row = pi_lab._state_directory_check()
+                    # The state situations are decided by the directories alone; a variable that moves the
+                    # configuration directory makes the advice for that directory fall away.
+                    advice_falls_away = config_value and name.endswith('configuration') or config_value and name.endswith('configurations')
+                    expected = 'ok' if advice_falls_away or not sentence else status
+                    self.assertEqual(row['status'], expected, row)
+                    if expected == 'ok':
+                        self.assertNotIn('remedy', row)
+                    else:
+                        self.assertIn(sentence, row['remedy'], row)
+                        self.assertTrue(all(len(part) <= 300 for part in row['remedy'].split('. ')), row['remedy'])
+                    self.assertEqual('(set by PI_LAB_STATE_DIR)' in row['detail'], bool(state_value), row['detail'])
+                    self.assertEqual('(set by PI_LAB_CONFIG_DIR)' in row['detail'], bool(config_value), row['detail'])
 
     def test_an_unreadable_state_directory_is_said_to_be_unreadable_not_named(self):
         if os.geteuid() == 0:

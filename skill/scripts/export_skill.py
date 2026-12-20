@@ -276,9 +276,12 @@ def main() -> int:
     if args.install_only:
         # The package itself is never a target; its parent only when that parent is this project's checkout.
         guarded = [ROOT] + ([PROJECT_ROOT] if is_checkout(ROOT) else [])
-        for forbidden in guarded:
-            if is_inside(target_dir, forbidden):
-                parser.error(f'--install-only refuses a target inside the skill package or the checkout: {target_dir}')
+        try:
+            inside = any(is_inside(target_dir, forbidden) for forbidden in guarded)
+        except OSError as exc:  # an unreadable folder or a link loop: the target cannot be judged, so nothing is written
+            parser.error(f'--install-only cannot examine the target {target_dir}: {exc.strerror or type(exc).__name__}')
+        if inside:
+            parser.error(f'--install-only refuses a target inside the skill package or the checkout: {target_dir}')
 
     if not args.install_only:
         # Step 1: Update SHA-256 Manifest

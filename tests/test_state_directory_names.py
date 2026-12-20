@@ -8,23 +8,24 @@ told apart, and each has a control that does what the advice says not to do (or 
 * only the earlier name, without one: the first run without --results-dir creates the current-name runs
   directory and the lease, the host registry and the sessions switch; creating the earlier runs directory
   (mode 0700, as the tool does) or always passing --results-dir keeps all three;
-* both names: the earlier host registry is not consulted by the next run; `registry-inspect`, `leftovers`
-  and `cleanup` reach it with --lock-file.
+* both names: the current one is in use; an older run is read by the path of its directory, an older session
+  with PI_LAB_STATE_DIR.
 
 The registry and the run records hold absolute paths, so a directory renamed after a run blocks the next
 run; the control of that test is the same sequence without the rename.
 """
 import http.server
+import itertools
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 
 TESTS = Path(__file__).resolve().parent
@@ -209,7 +210,7 @@ class StateDirectoryNameTests(unittest.TestCase):
         row = self.w.doctor_row()
         advice = re.search(r'mkdir -m \d+ ~/[\w./-]+/runs', row['remedy'])
         self.assertIsNotNone(advice, row['remedy'])
-        self.assertIn(advice.group(0), row['detail'], 'the row and its remedy give the same command')
+        self.assertNotIn('mkdir', row['detail'], 'the command is given once, in the remedy')
         done = subprocess.run(['sh', '-c', advice.group(0)], env={'HOME': str(self.w.home), 'PATH': '/bin:/usr/bin'},
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -237,15 +238,14 @@ class StateDirectoryNameTests(unittest.TestCase):
         self.w.earlier.mkdir(parents=True)
         without = self.w.doctor_row()
         self.assertEqual(without['status'], 'warn')
-        self.assertIn('has no runs directory', without['detail'])
-        self.assertIn('mkdir -m 700 ~/.local/state/pi-agentic-development/runs', without['detail'])
+        self.assertIn('not created yet', without['detail'])
         self.assertIn('mkdir -m 700 ~/.local/state/pi-agentic-development/runs', without['remedy'])
         self.assertNotIn('Nothing needs doing', without['remedy'])
         self.assertNotIn('--results-dir', without['detail'] + without['remedy'], 'one safe way only')
         (self.w.earlier / 'runs').mkdir(mode=0o700)
         with_runs = self.w.doctor_row()
         self.assertIn('Nothing needs doing', with_runs['remedy'])
-        self.assertNotIn('has no runs directory', with_runs['detail'])
+        self.assertNotIn('not created yet', with_runs['detail'])
         self.assertNotIn('mkdir', with_runs['detail'] + with_runs['remedy'])
 
     def test_after_the_mkdir_no_command_that_creates_a_run_directory_moves_anything(self):
@@ -314,18 +314,62 @@ class StateDirectoryNameTests(unittest.TestCase):
         self.assertTrue((self.w.current / 'sessions' / f'{SESSION}.json').is_file())
         self.assertFalse((self.w.earlier / 'sessions' / f'{SESSION}.json').exists())
 
-    def test_doctor_says_what_is_in_use_and_that_the_earlier_registry_is_not_consulted(self):
+    def test_doctor_says_what_is_in_use_and_that_the_earlier_one_also_exists(self):
         self.w.earlier.mkdir(parents=True)
         self.w.current.mkdir()
         row = self.w.doctor_row()
         self.assertEqual(row['status'], 'warn')
-        self.assertTrue(row['detail'].startswith('state: ~/.local/state/pi-agent-test-env (current name, in use; '), row['detail'])
-        self.assertIn('also exists and is not used', row['detail'])
-        self.assertIn('the lease, the host registry and the sessions in ~/.local/state/pi-agentic-development are not consulted', row['remedy'])
-        self.assertIn('leftovers of earlier runs are not seen', row['remedy'])
-        self.assertNotIn('--lock-file', row['detail'] + row['remedy'], 'the commands are in HARNESSES.md only')
+        self.assertTrue(row['detail'].startswith('state: ~/.local/state/pi-agent-test-env (current name; '
+                                                 '~/.local/state/pi-agentic-development also exists)'), row['detail'])
+        self.assertIn('may hold older runs and sessions', row['remedy'])
+        self.assertIn('Never rename, move or delete either directory', row['remedy'])
         self.w.current.rmdir()
-        self.assertNotIn('not consulted', self.w.doctor_row()['remedy'], 'control: the earlier name alone is consulted')
+        self.assertNotIn('also exists', self.w.doctor_row()['detail'].split('configuration:')[0], 'control: the earlier name alone')
+
+    def test_the_documented_commands_read_an_older_run_and_an_older_session_in_bash_and_zsh(self):
+        # The code block of HARNESSES.md, pasted into each shell, with the run and the session of a temporary home.
+        self.earlier_only_with_a_saved_session()
+        runs = self.w.earlier / 'runs'
+        runs.mkdir(mode=0o700)
+        self.assertEqual(self.w.run_plan().returncode, 0)
+        run_dir = next(p for p in runs.iterdir() if p.name != 'latest')
+        self.w.current.mkdir()  # both names exist: the earlier one is out of sight by default
+        self.assertNotEqual(self.w.environment_status(), self.baseline)
+        page = (TESTS.parent / 'skill/references/HARNESSES.md').read_text()
+        block = re.search(r'### Earlier and current names.*?```bash\n(.*?)```', page, re.S).group(1)
+        self.assertNotRegex(block, r'(?m)^[^#\n]*\s#', 'no comment behind a command: an interactive zsh would run it as a word')
+        block = block.replace('$SKILL_DIR', str(TESTS.parent / 'skill')).replace('RUN_ID', run_dir.name).replace('SESSION', SESSION)
+        block = block.replace('python3', sys.executable)
+        shells = [shell for shell in ('bash', 'zsh') if shutil.which(shell)]
+        self.assertTrue(shells)
+        for shell in shells:
+            with self.subTest(shell=shell):
+                done = subprocess.run([shutil.which(shell), '-c', block], capture_output=True, text=True,
+                                      env={**self.w.environment, 'HOME': str(self.w.home), 'PYTHONDONTWRITEBYTECODE': '1',
+                                           'PATH': self.w.environment['PATH'] + ':/bin:/usr/bin'})
+                self.assertEqual(done.returncode, self.baseline, done.stdout[-300:] + done.stderr[-300:])
+                self.assertIn('Overall Status:', done.stdout)
+                self.assertNotIn('UNKNOWN', done.stdout)
+
+    def test_doctor_gives_its_report_with_both_names_and_any_variables(self):
+        # The real command line: a report (never a crash) with both names and PI_LAB_STATE_DIR, PI_LAB_LOCK_FILE and
+        # PI_LAB_CONFIG_DIR each unset, empty or set. An empty PI_LAB_LOCK_FILE is refused by the tool itself, before
+        # doctor starts, as for every command.
+        self.w.earlier.mkdir(parents=True)
+        self.w.current.mkdir()
+        named = str(self.w.root / 'named')
+        for state, lock, config in itertools.product((None, '', named), (None, named), (None, '', named)):
+            variables = {name: value for name, value in (('PI_LAB_STATE_DIR', state), ('PI_LAB_LOCK_FILE', lock),
+                                                         ('PI_LAB_CONFIG_DIR', config)) if value is not None}
+            with self.subTest(**variables):
+                done = self.w.command('doctor', '--skip-network', '--format', 'json', **variables)
+                self.assertIn(done.returncode, (1, 2), done.stdout[-200:] + done.stderr[-300:])  # BLOCKED for the missing environment
+                row = {item['check']: item for item in json.loads(done.stdout)['checks']}['state-directory']
+                self.assertEqual(row['status'], 'warn')
+                self.assertIn('may hold older runs and sessions', row['remedy'])
+        refused = self.w.command('doctor', '--skip-network', PI_LAB_LOCK_FILE='')
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn('PI_LAB_LOCK_FILE must be an absolute lease path', refused.stderr)
 
     # -- the configuration directory
 
@@ -339,7 +383,7 @@ class StateDirectoryNameTests(unittest.TestCase):
         self.assertEqual(self.w.environment_status(), 12)
         self.assertFalse(self.w.current_config.exists())
         row = self.w.doctor_row()
-        self.assertIn('stays in use; nothing needs doing', row['remedy'])
+        self.assertIn('Nothing needs doing', row['remedy'])
 
     def test_with_both_configuration_directories_the_saved_environment_is_reached_with_pi_lab_config_dir(self):
         self.w.earlier_config.mkdir(parents=True, mode=0o700)
@@ -349,153 +393,8 @@ class StateDirectoryNameTests(unittest.TestCase):
         self.assertEqual(self.w.environment_status(), 10, 'the environment saved under the earlier name is out of sight')
         self.assertEqual(self.w.environment_status(PI_LAB_CONFIG_DIR=str(self.w.earlier_config)), 12)
         row = self.w.doctor_row()
-        self.assertIn('set PI_LAB_CONFIG_DIR to it', row['remedy'])
-
-
-# A fake docker that keeps the agent container for a few seconds (so the run can be ended while its launch is
-# recorded but not released) and that answers `docker ps` with one labelled container of the run named by
-# FAKE_RUN_ID until `docker rm` names it.
-HANGING = '''
-    elif operation[:1] == ['agent']:
-        if not (state / 'hung').exists():
-            (state / 'hung').write_text('first agent launch')
-            import time
-            time.sleep(6)
-            (state / 'slept').write_text('done')
-            sys.exit(1)
-        agent(args)
-'''
-LISTING = """elif args[:1] == ['rm']:
-    if args[-1] == 'c0ffee01':
-        (state / 'removed').write_text('done')
-    print(args[-1])
-elif args[:2] in (['ps', '-a'], ['ps', '-aq']) or args[:2] == ['network', 'ls']:
-    run = os.environ.get('FAKE_RUN_ID', '')
-    if run and args[0] == 'ps' and not (state / 'removed').exists():
-        if '-aq' in args:
-            print('c0ffee01')
-        else:
-            print('\\t'.join(['c0ffee01', 'pi-lab-fixture', 'exited', '2026-12-20 03:00:00 +0000 UTC', '1', run]))"""
-
-
-class EarlierRegistryTests(unittest.TestCase):
-    """The earlier registry still holds a launch that no run released, and the current name is in use.
-
-    Two kinds of run can have left it: one made while the earlier directory had a runs directory (its evidence and
-    its lease are both in the earlier directory), and the run that made the switch (its evidence is in the current
-    runs directory, its lease in the earlier directory)."""
-
-    started = False
-
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix='pi-state-registry-')
-        self.addCleanup(temporary.cleanup)
-        self.w = Workspace(Path(temporary.name).resolve())
-        docker = self.w.root / 'fake-bin' / 'docker'
-        text = docker.read_text()
-        agent = "    elif operation[:1] == ['agent']:\n        agent(args)\n"
-        rm = "elif args[:1] == ['rm']:\n    print(args[-1])"
-        self.assertIn(agent, text)
-        self.assertIn(rm, text)
-        docker.write_text(text.replace(agent, HANGING.lstrip('\n')).replace(rm, LISTING))
-        self.w.earlier.mkdir(parents=True, mode=0o700)
-        self.w.save_environment()
-        self.lease = self.w.earlier / 'operation.lock'
-        self.addCleanup(self.wait_for_the_fake_agent)
-
-    def wait_for_the_fake_agent(self):
-        # The fake agent container ends by itself; nothing is killed, and the temporary folder is kept until it has.
-        deadline = time.monotonic() + 15
-        while self.started and time.monotonic() < deadline and not (self.w.docker_state / 'slept').exists():
-            time.sleep(0.2)
-
-    def start_and_end_a_run(self, runs: Path) -> str:
-        """Start a real run, end that process (the one this test started) once its agent container is launched; return its run id."""
-        env = {key: value for key, value in os.environ.items()
-               if not key.startswith(('PI_APP_', 'PI_LAB_')) and key not in ('PI_API_KEY', 'DOCKER_HOST', 'PATH')}
-        env.update(PYTHONPATH=str(fake_docker.SCRIPTS), PYTHONDONTWRITEBYTECODE='1', HOME=str(self.w.home), **self.w.environment)
-        argv = [sys.executable, '-c', fake_docker.WRAPPER.format(scripts=str(fake_docker.SCRIPTS)), 'run', '--project', str(self.w.project),
-                '--plan', str(self.w.root / 'plan.json'), '--endpoint', str(self.w.root / 'endpoint.json')]
-        process = subprocess.Popen(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.started = True
-        try:
-            deadline = time.monotonic() + 60
-            while time.monotonic() < deadline:
-                launches = fake_docker.read_lines(self.w.docker_state / 'launches.jsonl')
-                if any(item['operation'][:1] == ['agent'] for item in launches):
-                    break
-                time.sleep(0.2)
-            else:
-                self.fail('the agent container was never launched')
-        finally:
-            process.kill()
-            process.wait()
-        (self.w.docker_state / 'removed').unlink(missing_ok=True)
-        found = [p for p in runs.iterdir() if p.name != 'latest']
-        self.assertEqual(len(found), 1)
-        self.run_dir = found[0]
-        return json.loads((found[0] / 'identity.json').read_text())['run_id']
-
-    def statuses(self, base: Path) -> list:
-        registry = base / 'operation.lock.registry'
-        return sorted(json.loads(path.read_text())['status'] for path in registry.glob('*.json')) if registry.exists() else []
-
-    def reach_the_earlier_registry(self, runs: Path, run_id: str):
-        """The documented commands, to the end: they read the earlier registry, list the leftover and remove it."""
-        variables = {'FAKE_RUN_ID': run_id}
-        # The default lease is the current one: it does not exist yet, so the registry command has nothing to read.
-        self.assertEqual(self.w.command('registry-inspect').returncode, 2)
-        inspected = self.w.command('registry-inspect', '--lock-file', self.lease)
-        self.assertEqual(inspected.returncode, 0, inspected.stdout[-300:])
-        self.assertEqual(json.loads(inspected.stdout)['before']['statuses'].get('intent'), 1)
-        # The next run, by default, registers in the current name and leaves the earlier registry as it was.
-        before = self.statuses(self.w.earlier)
-        self.assertEqual(self.w.run_plan('--results-dir', self.w.root / 'results', **variables).returncode, 0)
-        self.assertEqual(self.statuses(self.w.earlier), before, 'the earlier registry is not consulted by a run')
-        self.assertGreater(len(self.statuses(self.w.current)), 0)
-        # The container of the ended run is still listed, as a leftover of a run that has no supervisor.
-        (self.w.docker_state / 'removed').unlink(missing_ok=True)
-        listed = self.w.command('leftovers', '--results-dir', runs, '--lock-file', self.lease, **variables)
-        self.assertIn('pi-lab-fixture', listed.stdout)
-        self.assertIn('supervisor_gone', listed.stdout)
-        # Without --lock-file, cleanup refuses a run admitted under the earlier lease and removes nothing.
-        refused = self.w.command('cleanup', '--run', run_id, '--results-dir', runs, **variables)
-        self.assertEqual(refused.returncode, 2)
-        self.assertIn('another host lease', refused.stderr)
-        self.assertEqual(self.statuses(self.w.earlier), before)
-        # The advice: preview with the earlier lease, then remove and reconcile.
-        preview = self.w.command('cleanup', '--run', run_id, '--results-dir', runs, '--lock-file', self.lease, **variables)
-        self.assertEqual(preview.returncode, 0, preview.stderr[-300:])
-        self.assertIn('Would remove container pi-lab-fixture', preview.stdout)
-        self.assertEqual(self.statuses(self.w.earlier), before, 'a preview changes nothing')
-        removed = self.w.command('cleanup', '--run', run_id, '--results-dir', runs, '--lock-file', self.lease, '--yes', **variables)
-        self.assertEqual(removed.returncode, 0, removed.stdout[-300:] + removed.stderr[-300:])
-        self.assertTrue((self.w.docker_state / 'removed').exists(), 'docker rm named the leftover container')
-        self.assertNotIn('intent', self.statuses(self.w.earlier), 'cleanup under the earlier lease reconciled the earlier registry')
-        self.assertTrue((self.run_dir / 'result.json').exists())
-
-    def test_a_run_made_while_the_earlier_directory_had_runs(self):
-        # Evidence and lease are both in the earlier directory: --results-dir names the earlier runs directory.
-        (self.w.earlier / 'runs').mkdir(mode=0o700)
-        run_id = self.start_and_end_a_run(self.w.earlier / 'runs')
-        self.assertIn('intent', self.statuses(self.w.earlier), 'the ended run left an unreleased launch')
-        self.assertFalse((self.run_dir / 'result.json').exists())
-        self.w.current.mkdir(mode=0o700)  # both names exist now
-        self.reach_the_earlier_registry(self.w.earlier / 'runs', run_id)
-
-    def test_the_run_that_made_the_switch(self):
-        # No runs directory in the earlier one: the run creates the current-name runs directory (its evidence goes there)
-        # and still takes the earlier lease. --results-dir names the CURRENT runs directory, --lock-file the earlier lease.
-        run_id = self.start_and_end_a_run(self.w.current / 'runs')
-        self.assertTrue(self.w.current.is_dir(), 'both names exist without anyone creating the current name by hand')
-        self.assertFalse((self.w.earlier / 'runs').exists())
-        self.assertIn('intent', self.statuses(self.w.earlier))
-        # With the earlier runs directory, the run is not found: this is why HARNESSES.md names both directories.
-        (self.w.earlier / 'runs').mkdir(mode=0o700)
-        missing = self.w.command('cleanup', '--run', run_id, '--results-dir', self.w.earlier / 'runs', '--lock-file', self.lease)
-        self.assertEqual(missing.returncode, 2)
-        (self.w.earlier / 'runs').rmdir()
-        self.reach_the_earlier_registry(self.w.current / 'runs', run_id)
+        self.assertIn('may hold an environment saved earlier', row['remedy'])
+        self.assertEqual(self.w.environment_status(PI_LAB_CONFIG_DIR=str(self.w.earlier_config)), 12)
 
 
 if __name__ == '__main__':

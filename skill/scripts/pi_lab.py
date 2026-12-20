@@ -3078,88 +3078,70 @@ def _present(path) -> bool:
         raise _Unreadable(f'{_tilde(path)}: {exc.strerror or type(exc).__name__}') from None
 
 
-def _list(words) -> str:
-    words = list(words)
-    return words[0] if len(words) == 1 else ', '.join(words[:-1]) + ' and ' + words[-1]
-
-
-def _follows(runs=False) -> list:
-    """What moves with the state directory name: the sessions, and the lease and host registry unless a variable names the lease."""
-    found = []
-    if os.environ.get('PI_LAB_LOCK_FILE') is None:
-        found += ['the lease', 'the host registry']
-    if os.environ.get('PI_LAB_STATE_DIR') is None:
-        found.append('the sessions')
-    return found + (['the runs'] if runs else [])
-
-
 def _name_row(label: str, locate) -> tuple[str, str, dict]:
     """(situation, text, where) for the state or the configuration directory.
 
-    situation: 'set' (a variable names it), 'current', 'earlier' (in use because the current one does not exist),
-    'both' (the current one is in use, the earlier one also exists) or 'unreadable'."""
+    situation: 'set' (a variable names it), 'current', 'earlier' (the earlier name is in use because the current one
+    does not exist), 'both' (the current one is in use, the earlier one also exists) or 'unreadable'."""
     try:
         where = locate()
         if where['source'].startswith('PI_LAB_'):
             return 'set', f'{label}: {_tilde(where["path"])} (set by {where["source"]})', where
-        _present(where['current']), _present(where['earlier'])
+        _present(where['current'])
+        both = _present(where['earlier'])
     except (_Unreadable, OSError) as exc:
         problem = exc if isinstance(exc, _Unreadable) else f'{_tilde(exc.filename) if exc.filename else label}: {exc.strerror}'
-        return 'unreadable', f'{label}: cannot be read ({problem}); which name is in use is not known', {}
+        return 'unreadable', f'{label}: cannot be read ({problem})', {}
     current, earlier = _tilde(where['current']), _tilde(where['earlier'])
     if where['source'] == 'earlier-name':
-        return 'earlier', f'{label}: {earlier} (earlier name, in use because {current} does not exist)', where
-    if _present(where['earlier']):
-        return 'both', f'{label}: {current} (current name, in use; {earlier} also exists and is not used)', where
+        return 'earlier', f'{label}: {earlier} (earlier name)', where
+    if both:
+        return 'both', f'{label}: {current} (current name; {earlier} also exists)', where
     return 'current', f'{label}: {current} (current name)', where
 
 
 def _runs_row(home: Path) -> tuple[str, str]:
-    """(situation, text) for the results directory, which decides whether a run moves the state directory in use.
+    """(situation, text) for the results directory, from the directories alone: no variable moves it.
 
-    default_runs_dir picks the earlier runs directory only while the current one does not exist; the lease and the
-    sessions follow the state directory. The first command that creates a run directory without --results-dir
-    creates the current runs directory, and when the earlier state directory has none, everything follows it."""
+    default_runs_dir picks the earlier runs directory only while the current one does not exist. The situation is
+    'none' (no earlier state directory), 'earlier-with-runs', 'earlier-no-runs', 'both' or 'unreadable'."""
     state = home / '.local/state'
     current, earlier = state / lab_env.CURRENT_NAME, state / lab_env.EARLIER_NAME
     try:
         if not _present(earlier):
             return 'none', f'results: {_tilde(current / "runs")} (current name)'
+        earlier_runs, current_runs = _present(earlier / 'runs'), _present(current / 'runs')
         if _present(current):
-            if _present(earlier / 'runs') and not _present(current / 'runs'):
-                return 'both', f'results: {_tilde(earlier / "runs")} (earlier name, in use because {_tilde(current / "runs")} does not exist)'
-            also = f'; {_tilde(earlier / "runs")} also exists and is not used' if _present(earlier / 'runs') else ''
-            return 'both', f'results: {_tilde(current / "runs")} (current name, in use{also})'
-        if _present(earlier / 'runs'):
-            return 'earlier-with-runs', f'results: {_tilde(earlier / "runs")} (earlier name, in use)'
+            if earlier_runs and not current_runs:
+                return 'both', f'results: {_tilde(earlier / "runs")} (earlier name)'
+            also = f'; {_tilde(earlier / "runs")} also exists' if earlier_runs else ''
+            return 'both', f'results: {_tilde(current / "runs")} (current name{also})'
+        if earlier_runs:
+            return 'earlier-with-runs', f'results: {_tilde(earlier / "runs")} (earlier name)'
+        return 'earlier-no-runs', f'results: {_tilde(current / "runs")} (current name, not created yet)'
     except _Unreadable as exc:
-        return 'unreadable', f'results: cannot be read ({exc}); which name is in use is not known'
-    if not _follows():
-        return 'none', f'results: {_tilde(current / "runs")} (current name)'
-    return 'earlier-no-runs', (f'results: {_tilde(current / "runs")} (not created yet; {_tilde(earlier)} has no runs directory, so the next '
-                               f'command that creates a run directory creates it, and then {_list(_follows())} follow the current name; '
-                               f'to prevent that, once: mkdir -m 700 {_tilde(earlier / "runs")})')
+        return 'unreadable', f'results: cannot be read ({exc})'
 
 
 def _state_remedy(situation: str, home: Path) -> str:
-    """The advice for one situation: short, and a pointer to references/HARNESSES.md for the commands."""
-    earlier = _tilde(home / '.local/state' / lab_env.EARLIER_NAME)
-    pointer = 'See HARNESSES.md, "Earlier and current names".'
+    """One plain remedy per situation of the state directory names; it does not depend on any variable."""
+    earlier, current = _tilde(home / '.local/state' / lab_env.EARLIER_NAME), _tilde(home / '.local/state' / lab_env.CURRENT_NAME)
     if situation == 'earlier-with-runs':
-        return (f'Nothing needs doing: with its runs directory, {earlier} keeps {_list(_follows(runs=True))}. '
-                f'Never rename, move or delete it, or create the current-name directory by hand. {pointer}')
+        return f'Nothing needs doing. Never rename, move or delete {earlier}.'
     if situation == 'earlier-no-runs':
-        return (f'Once, before the next command that creates a run directory: mkdir -m 700 {earlier}/runs. Otherwise that command '
-                f'moves {_list(_follows())} to the current name; the earlier ones are out of sight. {pointer}')
-    return (f'The current name is in use; {_list(_follows())} in {earlier} are not consulted, so leftovers of earlier runs are not seen. '
-            f'Commands: HARNESSES.md, "Earlier and current names". Never rename, move or delete either directory.')
+        return (f'Once, run: mkdir -m 700 {earlier}/runs. Otherwise the next command that creates a run directory creates '
+                f'{current}/runs, and the current name is in use from then on. Never rename, move or delete it. '
+                'See HARNESSES.md.')
+    return (f'The directories shown are in use; {earlier} also exists and may hold older runs and sessions. '
+            'Never rename, move or delete either directory. See HARNESSES.md.')
 
 
 def _config_remedy(situation: str, where: dict) -> str:
+    earlier = _tilde(where['earlier'])
     if situation == 'earlier':
-        return 'The earlier configuration directory stays in use; nothing needs doing.'
-    return (f'The current configuration directory is in use; to use the environment saved in {_tilde(where["earlier"])}, set '
-            'PI_LAB_CONFIG_DIR to it. See HARNESSES.md, "Earlier and current names".')
+        return f'Nothing needs doing: {earlier} is in use. Never rename, move or delete it.'
+    return (f'{earlier} also exists and may hold an environment saved earlier. Never rename, move or delete either '
+            'configuration directory. See HARNESSES.md.')
 
 
 def _state_directory_check() -> dict:
@@ -3175,15 +3157,14 @@ def _state_directory_check() -> dict:
     runs, runs_text = _runs_row(home)
     item['detail'] = '; '.join((state_text, config_text, runs_text))
     remedies = []
-    if runs in ('earlier-with-runs', 'earlier-no-runs', 'both'):  # the results row knows what the lease and the sessions do
+    if runs in ('earlier-with-runs', 'earlier-no-runs', 'both'):
         remedies.append(_state_remedy(runs, home))
     if config in ('earlier', 'both'):
         remedies.append(_config_remedy(config, config_where))
     if remedies:
         item.update(status='warn', reason='state-directory-earlier-name')
     if 'unreadable' in (state, config, runs):
-        remedies.append('Give this user read access to the directory named, or set PI_LAB_STATE_DIR and PI_LAB_CONFIG_DIR; '
-                        'then run doctor again.')
+        remedies.append('Give this user read access to the directory named.')
         item['status'] = 'warn'
     if remedies:
         item['remedy'] = ' '.join(remedies)
