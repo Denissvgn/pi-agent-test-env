@@ -190,6 +190,22 @@ class DryRunMatchesLaunches(Case):
         self.assertNotIn('application-token-0123456789abcdef', json.dumps(document))
         self.assertMatches(document, launches, timeouts, run_dir)
 
+    def test_one_cpu_without_jobs_passes_one_thread_to_every_stage(self):
+        document, launches, timeouts, run_dir = self.both('--cpus', '1')
+        for stage in document['stages']:
+            self.assertEqual(stage['docker_arguments'][stage['docker_arguments'].index('--cpus') + 1], '1.0')
+        agent = next(stage for stage in document['stages'] if stage['kind'] == 'agent')
+        self.assertIn('PI_TEST_JOBS=1', agent['docker_arguments'])  # the resource policy asks for 2 jobs by default
+        self.assertMatches(document, launches, timeouts, run_dir)
+
+    def test_cpus_from_a_resources_file_are_spelled_as_the_run_spells_them(self):
+        resources = self.root / 'resources.json'
+        resources.write_text(json.dumps({'runtime': {'cpus': 3}}))
+        document, launches, timeouts, run_dir = self.both('--resources', resources)
+        probe = document['stages'][0]['docker_arguments']
+        self.assertEqual(probe[probe.index('--cpus') + 1], '3.0')
+        self.assertMatches(document, launches, timeouts, run_dir)
+
     def test_resource_limits_a_network_and_the_host_gateway(self):
         self.assertMatches(*self.both('--memory', '2g', '--cpus', '1', '--pids-limit', '128', '--jobs', '1',
                                       '--network', 'none', '--host-gateway', '--uid', str(os.getuid())))

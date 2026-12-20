@@ -8,6 +8,7 @@ after. The dry run prints one JSON document in both output formats, builds its D
 function a real run uses, and shows no key value.
 """
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -31,6 +32,7 @@ import pi_lab as lab  # noqa: E402
 import reasons  # noqa: E402
 import resources  # noqa: E402
 import run_preview  # noqa: E402
+import scoring  # noqa: E402
 import secret_store  # noqa: E402
 import test_application_preparation as preparation_fixture  # noqa: E402
 
@@ -44,6 +46,9 @@ PLAN = {'schema': 1, 'name': 'fixture',
         'checks': [{'name': 'oracle', 'argv': ['true']}]}
 ENDPOINT = {'base_url': 'http://example.invalid/v1', 'model': 'fixture-model', 'context_window': 8192,
             'max_tokens': 1024, 'api_key_env': 'FIXTURE_ENDPOINT_API_KEY'}
+SCORER = {'schema': 1, 'id': 'answer', 'version': '1', 'assets': [{'source': 'artifact.py', 'target': 'artifact.py'}],
+          'score_domain': {'min': 0, 'max': 1, 'direction': 'higher', 'pass_threshold': 1},
+          'required_assertions': ['answer'], 'zero_test_policy': 'fail', 'all_skipped_policy': 'fail'}
 MISSING = 'run needs '
 
 
@@ -289,6 +294,15 @@ class RefusalTests(Fixture):
                 with self.subTest(case=name, format=fmt):
                     self.refused(argv, reason, fmt)
 
+    def test_a_scorer_file_that_cannot_be_read_is_refused_as_the_run_refuses_it(self):
+        self.plan.write_text(json.dumps({**PLAN, 'checks': [{'name': 'oracle', 'argv': ['true'], 'scorer': SCORER}]}))
+        for extra in ((), ('--dry-run',)):
+            for fmt in ('text', 'json'):
+                with self.subTest(extra=extra, format=fmt):
+                    self.assertIn('Scorer asset cannot be read: artifact.py', self.refused(self.options(*extra), 'invalid-plan', fmt))
+        (self.root / 'artifact.py').write_text('print(1)')
+        self.assertEqual(self.invoke(self.options('--dry-run'), 'json')[0], 0)
+
     def test_no_run_directory_lease_or_home_file_exists_after_a_refusal(self):
         self.refused(self.options(plan=False) + ['--plan', str(self.root / 'absent.json')], 'invalid-plan')
         self.assertFalse(self.results.exists())
@@ -342,6 +356,30 @@ class HandOverTests(Fixture):
         self.assertEqual(lab.plan_for_run(args, args._loaded_plan[1], self.root, lab.profile_for_run(args))['agents'][0]['name'], 'dev')
         self.assertEqual(lab.endpoint_for_run(args)['model'], 'fixture-model')
         self.assertEqual(lab.profile_for_run(args)['id'], 'builtin')
+
+    def test_the_agent_profile_of_the_check_is_the_one_the_run_uses(self):
+        shutil.copytree(ROOT / 'assets/profiles/fixture-lookup', self.root / 'profile')
+        args, admitted = self.checked('--agent-profile', self.root / 'profile' / 'profile.json')
+        shutil.rmtree(self.root / 'profile')  # a run that read the file again would not find it
+        with mock.patch.object(lab, 'load_agent_profile', side_effect=forbidden('load_agent_profile')):
+            profile = lab.profile_for_run(args)
+            profile['id'] = 'changed'
+            again = lab.profile_for_run(args)
+        self.assertEqual((again['kind'], again['id']), ('fixture-lookup', admitted.profile['id']))
+        self.assertEqual(again, admitted.profile)
+
+    def test_the_scorer_files_of_the_check_are_the_ones_the_run_freezes(self):
+        (self.root / 'artifact.py').write_text('print("as checked")')
+        self.plan.write_text(json.dumps({**PLAN, 'checks': [{'name': 'oracle', 'argv': ['true'], 'scorer': SCORER}]}))
+        args, admitted = self.checked()
+        contract = admitted.plan['checks'][0]['scorer']
+        (self.root / 'artifact.py').write_text('print("changed after the check")')
+        frozen = scoring.freeze(contract, self.root / 'frozen', lab.scorer_contents(args, 0, contract))
+        self.assertEqual((self.root / 'frozen' / 'artifact.py').read_text(), 'print("as checked")')
+        self.assertEqual(frozen['assets'], {'artifact.py': hashlib.sha256(b'print("as checked")').hexdigest()})
+        # A contract that is not the one checked, or a library caller that hands nothing over, reads the file now.
+        self.assertIsNone(lab.scorer_contents(args, 0, {**contract, 'version': '2'}))
+        self.assertIsNone(lab.scorer_contents(lab.parser().parse_args(self.options()), 0, contract))
 
     def test_a_library_caller_that_hands_nothing_over_reads_the_files(self):
         args = lab.parser().parse_args(self.options('--environment', self.environment_file))

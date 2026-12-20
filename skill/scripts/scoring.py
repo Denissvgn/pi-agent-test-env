@@ -43,9 +43,9 @@ def validate(value,base):
     return out
 
 
-def freeze(contract,root):
-    root.mkdir()
-    hashes={};total=0
+def read_assets(contract):
+    """The content of every asset of the contract by target, read once: the file the plan names is the plan's to get right."""
+    contents={};total=0
     for asset in contract['assets']:
         try:
             fd=os.open(asset['source'],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
@@ -58,6 +58,17 @@ def freeze(contract,root):
             raise ScorerError('Scorer asset cannot be read: '+asset['target']+' ('+type(exc).__name__+')') from None
         total+=len(content)
         if total>16*1024*1024:raise ScorerError('Scorer assets exceed 16 MiB')
+        contents[asset['target']]=content
+    return contents
+
+
+def freeze(contract,root,contents=None):
+    """Write the assets below root; `contents` is what read_assets returned earlier, else the files are read now."""
+    root.mkdir()
+    if contents is None:contents=read_assets(contract)
+    hashes={}
+    for asset in contract['assets']:
+        content=contents[asset['target']]
         dest=root/asset['target'];dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(content);dest.chmod(0o444)
         hashes[asset['target']]=hashlib.sha256(content).hexdigest()
     digest=hashlib.sha256(json.dumps(hashes,sort_keys=True).encode()).hexdigest()

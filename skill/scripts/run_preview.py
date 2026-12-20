@@ -107,12 +107,12 @@ def build(lab, args, admitted) -> dict:
     in_place = bool(args.in_place)
     workspace = admitted.project if in_place else runroot / 'workspace'
     helpers = runroot / 'trusted-runtime'
-    # The namespace a real run holds after the host check, with the requested limits where the
-    # daemon's clamp would apply and the platform left to the daemon.
+    # The namespace a real run holds after the host check: the limits as the run derives them from the
+    # request, where only the daemon's allocation could lower them further, and the platform left to the daemon.
     launch = argparse.Namespace(**vars(args))
     launch.platform = args.platform or PLATFORM
-    launch.memory, launch.cpus = resources.mebibytes(resources.memory_bytes(runtime['memory'])), runtime['cpus']
-    launch.pids_limit, launch.jobs = runtime['pids_limit'], runtime['jobs']
+    launch.memory, launch.cpus = resources.mebibytes(resources.memory_bytes(runtime['memory'])), resources.cpu_limit(runtime['cpus'])
+    launch.pids_limit, launch.jobs = runtime['pids_limit'], resources.job_limit(runtime['jobs'], launch.cpus)
     launch._attempt_identity = {'run_id': RUN}
     launch.native_platform = NATIVE
     # The image probe runs before the image reports a Chromium path; later stages use the reported one.
@@ -207,8 +207,9 @@ def build(lab, args, admitted) -> dict:
         'limits': {
             'resources_requested': runtime,
             'host_budget': admitted.policy['host_budget'],
-            'resources_effective': ('decided from the Docker allocation when the run starts, never above the '
-                                    'requested values'),
+            'resources_effective': ('the CPU limit and thread count in the stage arguments are the ones the run passes '
+                                    'unless the Docker allocation lowers them: it is known only when the run starts, '
+                                    'and never above the requested values'),
             'budget_overrides': admitted.overrides or {},
             'stages': {task['name']: {key: task[key] for key in ('timeout_seconds', 'max_turns', 'max_total_tokens')}
                        for task in plan['agents']},

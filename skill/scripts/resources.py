@@ -345,6 +345,16 @@ def mebibytes(size: int) -> str:
     return str(size // (1024 ** 2)) + 'm'
 
 
+def cpu_limit(requested, ceiling=math.inf):
+    """The CPU limit a run passes: the requested number as a float, lowered to `ceiling` when the daemon has less."""
+    return min(float(requested), ceiling)
+
+
+def job_limit(requested, cpus):
+    """The thread count a run passes: the requested jobs, lowered to the whole number of CPUs."""
+    return min(requested, max(1, math.floor(cpus)))
+
+
 def configure(args, docker_info):
     """Clamp against total resources allocated to the daemon, not host os.cpu_count()."""
     requested = copy.deepcopy(getattr(args, '_resource_request', None) or requested_policy(args))
@@ -362,10 +372,9 @@ def configure(args, docker_info):
     if cap_cpu < 0.1 or cap_mem < 64 * 1024 ** 2:
         raise DockerResourcesError('Docker allocation is too small for the configured host-budget fractions')
     for section in ('runtime', 'build'):
-        effective[section]['cpus'] = min(float(requested[section]['cpus']), cap_cpu)
+        effective[section]['cpus'] = cpu_limit(requested[section]['cpus'], cap_cpu)
         effective[section]['memory'] = mebibytes(min(memory_bytes(requested[section]['memory']), cap_mem))
-    jobs = max(1, math.floor(effective['runtime']['cpus']))
-    effective['runtime']['jobs'] = min(requested['runtime']['jobs'], jobs)
+    effective['runtime']['jobs'] = job_limit(requested['runtime']['jobs'], effective['runtime']['cpus'])
     effective['build']['max_parallelism'] = min(requested['build']['max_parallelism'], max(1, math.floor(effective['build']['cpus'])))
     for field in ('cpus', 'memory', 'pids_limit', 'jobs'):
         setattr(args, field, effective['runtime'][field])

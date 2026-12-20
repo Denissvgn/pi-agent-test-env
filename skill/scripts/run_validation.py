@@ -17,6 +17,7 @@ from pathlib import Path
 from diagnostics import LabError
 import input_rules
 import release_contracts
+import scoring
 
 
 @dataclass
@@ -123,6 +124,9 @@ def _plan(lab, args, project) -> Admitted:
                        'evidence_destination_unavailable') from None
     lab.check_project_contract(project, plan)
     lab.require_stage_networking(plan, args)
+    # Scorer files are read once, here, and handed to the run's freeze; one that cannot be read refuses the plan.
+    args._checked_scorers = {index: (copy.deepcopy(check['scorer']), scoring.read_assets(check['scorer']))
+                             for index, check in enumerate(plan['checks']) if check.get('scorer')}
     args._resource_request = copy.deepcopy(policy)  # the run takes the limits it was checked with
     return Admitted(project=project, plan_path=path, plan=plan, profile=profile, endpoint=endpoint,
                     endpoint_document=document, policy=policy, overrides=overrides, environment=environment)

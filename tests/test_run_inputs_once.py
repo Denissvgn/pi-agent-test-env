@@ -168,7 +168,8 @@ class OnePassInputTests(Fixture):
                                         'required_assertions': ['answer'], 'zero_test_policy': 'fail',
                                         'all_skipped_policy': 'fail'}}]}))
         watched = {'plan': plan, 'prompt file': self.root / 'prompt.md', 'endpoint': self.endpoint,
-                   'environment': environment, 'resources': resources}
+                   'environment': environment, 'resources': resources,
+                   'scorer file': self.root / 'artifact.py'}
         self.environment.update(WATCH=json.dumps({name: str(path) for name, path in watched.items()}),
                                 COUNTS=str(self.root / 'counts.json'))
         result = fake_docker.run_command_line(
@@ -178,7 +179,8 @@ class OnePassInputTests(Fixture):
         self.assertLaunchedEverything(result)
         counts = json.loads((self.root / 'counts.json').read_text())
         # The resource file is read twice at the base: by the run's admission and again by the host check.
-        self.assertEqual(counts, {'plan': 1, 'prompt file': 1, 'endpoint': 1, 'environment': 1, 'resources': 2})
+        self.assertEqual(counts, {'plan': 1, 'prompt file': 1, 'endpoint': 1, 'environment': 1, 'resources': 2,
+                                  'scorer file': 1})
 
 
 if __name__ == '__main__':

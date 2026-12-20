@@ -1927,12 +1927,18 @@ def profile_for_run(args) -> dict:
 def plan_for_run(args, raw: dict, base: Path, profile: dict, external_bindings=False) -> dict:
     """The validated plan: the one the offline check validated, else the validation of `raw`.
 
-    The check hands over what it read once (prompt files and scorer files included), so the run uses
-    what was checked; the caller may change the copy it gets."""
+    The check hands over what it read once (prompt files included), so the run uses what was checked;
+    the caller may change the copy it gets. The scorer files it read once as well come from scorer_contents."""
     handed = getattr(args, '_checked_plan', None)
     if handed is not None and not external_bindings:
         return copy.deepcopy(handed)
     return validate_plan(raw, base, profile, external_bindings=external_bindings)
+
+
+def scorer_contents(args, index: int, contract: dict):
+    """The content of the scorer files of check `index` that the offline check read, else None: read them now."""
+    handed = (getattr(args, '_checked_scorers', None) or {}).get(index)
+    return handed[1] if handed is not None and handed[0] == contract else None
 
 
 def endpoint_for_run(args) -> dict:
@@ -2268,7 +2274,7 @@ def _execute_suite(args,attempt,smoke=False):
         for index,check in enumerate(plan['checks']):
             if check.get('scorer'):
                 parent=runroot/'scorers';parent.mkdir(exist_ok=True)
-                scorer_receipts[index]=scoring.freeze(check['scorer'],parent/str(index))
+                scorer_receipts[index]=scoring.freeze(check['scorer'],parent/str(index),scorer_contents(args,index,check['scorer']))
                 save(parent/(str(index)+'.json'),scorer_receipts[index])
         summary['workspace'] = str(workspace)
         started_ns = time.time_ns()
