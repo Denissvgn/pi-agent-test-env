@@ -12,6 +12,7 @@ import experiments,indexed,parallel,pi_release,release_contracts
 
 NEWEST=release_contracts.RELEASES[-1]
 ALL=tuple(release_contracts.RELEASES)
+ROOT_QUAL=ROOT/'tools/qualification'
 BAD_SELECTIONS=([],['all','all'],['all',NEWEST],[NEWEST,NEWEST],['9.9.9'],[NEWEST,'9.9.9'])
 
 
@@ -131,6 +132,38 @@ class RecordedSelectionUseTests(unittest.TestCase):
         self.assertEqual(indexed.browser_gates(manifest),[('dom-'+NEWEST,'sha256:'+'1'*64)])
         every={'images':{'browser-'+r:{'id':'sha256:'+str(i)*64} for i,r in enumerate(ALL)}}
         self.assertEqual([label for label,_ in parallel.browser_gates(every)],['dom-'+r for r in ALL])
+
+
+class CallSiteTests(unittest.TestCase):
+    """The helpers that hold the selection are used where the campaign runs them, and not replaced by a loop."""
+    @staticmethod
+    def called_in(path,function):
+        import ast
+        tree=ast.parse(Path(path).read_text())
+        bodies=[node for node in ast.walk(tree) if isinstance(node,ast.FunctionDef) and node.name==function]
+        if len(bodies)!=1:raise AssertionError(f'{function} not found once in {path}')
+        names=set()
+        for node in ast.walk(bodies[0]):
+            if isinstance(node,ast.Call):
+                target=node.func
+                if isinstance(target,ast.Name):names.add(target.id)
+                elif isinstance(target,ast.Attribute):names.add(target.attr)
+        return names
+
+    def test_admission_targets_and_the_admission_run_follow_the_selection(self):
+        self.assertEqual(indexed.admission_targets({'releases':[NEWEST]}),[{'id':'admission-'+NEWEST,'release':NEWEST}])
+        self.assertEqual([t['release'] for t in indexed.admission_targets({})],list(ALL))
+        with patch.object(indexed,'admission_oracles') as oracles:
+            indexed.admit_selected_releases('root',{'releases':[NEWEST]})
+        oracles.assert_called_once_with('root',{'id':'admission-'+NEWEST,'release':NEWEST},{'releases':[NEWEST]})
+
+    def test_collect_phase_admits_through_the_helper(self):
+        self.assertIn('admit_selected_releases',self.called_in(ROOT_QUAL/'indexed.py','collect_phase'))
+        self.assertNotIn('admission_oracles',self.called_in(ROOT_QUAL/'indexed.py','collect_phase'))
+
+    def test_the_dom_gates_are_built_by_the_helpers_at_their_call_sites(self):
+        self.assertIn('browser_gates',self.called_in(ROOT_QUAL/'indexed.py','infrastructure'))
+        self.assertIn('browser_gates',self.called_in(ROOT_QUAL/'parallel.py','infrastructure'))
 
 
 class CountTests(unittest.TestCase):

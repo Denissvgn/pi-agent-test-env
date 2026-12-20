@@ -25,6 +25,15 @@ def selected_releases(value=None):
 def manifest_releases(manifest):return pi_release.frozen_releases(manifest)
 
 
+def admission_targets(manifest):
+    """Admission oracle target of each selected release."""
+    return [{'id':'admission-'+release,'release':release} for release in manifest_releases(manifest)]
+
+
+def admit_selected_releases(root,manifest):
+    for target in admission_targets(manifest):admission_oracles(root,target,manifest)
+
+
 def browser_gates(manifest):
     """Sandboxed DOM gate label and browser image of each selected release."""
     return [('dom-'+release,manifest['images']['browser-'+release]['id']) for release in manifest_releases(manifest)]
@@ -628,9 +637,7 @@ def collect_phase(root,collection):
             state['batches'].append(result);state['segments']+=result['segments'];state['active_batch']=None
             state['remaining_not_run'].remove(batch['id']);controls.atomic(root/'state.json',state)
             print(json.dumps({'collection':collection,'batch':batch['id'],'passed':True,'segments':state['segments']}),flush=True)
-        if collection=='B':
-            for release in manifest_releases(manifest):
-                admission_oracles(root,{'id':'admission-'+release,'release':release},manifest)
+        if collection=='B':admit_selected_releases(root,manifest)
         state['phase']=collection+'_qualified'
     except BaseException as exc:state.update(phase='blocked',reason=type(exc).__name__);raise
     finally:
