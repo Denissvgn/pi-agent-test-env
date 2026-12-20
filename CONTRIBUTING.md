@@ -85,9 +85,9 @@ reason. It reads no secret and it is no required check, because most pull
 requests do not start it; on a pull request that did start it, the review gate
 counts it like any other check. A scripted model shows that the image, the
 container boundary, the worker and the evidence work together on that platform.
-It shows nothing about a real model and is not a qualification. The same commands
-run on a Linux host of either architecture; the directory must be new and outside
-the repository:
+It shows nothing about a real model and is not a qualification. The workflow runs
+these commands, and they have run on native AMD64 Linux only; the directory must
+be new and outside the repository:
 
 ```bash
 python3 tools/ci/scripted_smoke.py image --work /tmp/pi-scripted-smoke --platform linux/amd64

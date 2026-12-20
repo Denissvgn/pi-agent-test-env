@@ -84,6 +84,7 @@ def docker(real, arguments):
     if arguments[:2] == ['buildx', 'build']:
         with open(state / 'builds.jsonl', 'a') as stream:
             stream.write(json.dumps(arguments) + '\n')
+        sys.stderr.write(os.environ.get('SCRIPTED_AGENT_BUILD_OUTPUT', ''))
         return 0
     if arguments[:1] == ['inspect'] and arguments[-1].startswith('buildx_buildkit_'):
         print(json.dumps([{'Id': 'builder', 'Image': 'buildkit', 'HostConfig': {

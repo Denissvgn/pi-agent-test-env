@@ -21,13 +21,16 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import traceback
 import urllib.request
 
 sys.dont_write_bytecode = True
@@ -49,6 +52,32 @@ MODES = {'complete': 'smoke', 'wrong-sequence': 'smoke-wrong-sequence'}
 
 class SmokeError(Exception):
     """The smoke could not be judged: something it needs did not work."""
+
+
+def harmless(line):
+    """One line as the runner of a workflow can only read it as text.
+
+    The runner takes commands from the log: `::name::` at the start of a line, where it first trims leading space,
+    and `##[name]` anywhere in a line. So indenting a line does not help; the two marks are taken apart instead.
+    Every character that is not printable ASCII is written as its escape, so none can end the line, be trimmed, or
+    stand unseen inside a mark."""
+    line = ''.join(c if ' ' <= c <= '~' else c.encode('unicode_escape').decode() for c in line)
+    return re.sub(r'##(?=\[)', r'##\\', re.sub(r':(?=:)', r':\\', line))
+
+
+def say(text, indent=''):
+    """Everything that this program prints, whoever wrote it: its own lines and those of other programs.
+
+    Only argparse prints by itself: the usage, and arguments that the caller of this program chose."""
+    for line in text.splitlines():
+        print(indent + harmless(line), flush=True)
+
+
+def relay(source):
+    """Print what a program writes to its stderr, as it comes."""
+    with open(source, 'rb') as stream:
+        while line := stream.readline(65536):
+            say(line.decode(errors='replace'))
 
 
 def field(value, *path):
@@ -98,6 +127,7 @@ def judge_smoke(case, code, result, image, platform, release):
         (('result', 'infrastructure', 'status'), 'ready'), (('result', 'infrastructure', 'reason'), None),
         (('result', 'termination', 'reason'), 'completed'),
         (('result', 'agents', 0, 'process', 'exit_code'), 0), (('result', 'agents', 0, 'process', 'cleanup_confirmed'), True),
+        (('result', 'agents', 0, 'invocation_verified'), passed), (('result', 'invocation', 'status'), 'verified' if passed else 'invalid'),
         # The verifier ran in a container of its own, and agrees.
         (('result', 'checks', 0, 'name'), 'independent-proof'), (('result', 'checks', 0, 'process', 'exit_code'), 0 if passed else 1),
         (('result', 'task_result', 'status'), 'pass' if passed else 'fail')]
@@ -108,12 +138,6 @@ def judge_smoke(case, code, result, image, platform, release):
         expected += [(('result', 'verdict', 'outcome'), 'agent_incomplete'), (('result', 'verdict', 'attribution'), 'model'),
                      (('result', 'agents', 0, 'errors'), ['Required successful tool missing: write'])]
     return differences({'exit': code, 'result': result}, expected)
-
-
-def show(text):
-    """Output of other programs, indented so that the log of a workflow never reads a line of it as a command."""
-    for line in text.splitlines():
-        print('    ' + line)
 
 
 def bridge_address():
@@ -194,8 +218,13 @@ def pi_lab(work, argv, timeout, key=None):
     if key:
         environment[KEY_NAME] = key
     argv = [str(item) for item in [*argv, '--resources', RESOURCES, '--lock-file', work / 'state/operation.lock']]
-    print('$ pi_lab.py ' + ' '.join(argv), flush=True)
-    process = subprocess.Popen([sys.executable, str(PI_LAB), *argv], stdout=subprocess.PIPE, text=True, env=environment)
+    say('$ pi_lab.py ' + ' '.join(argv))
+    # Its stderr also carries the output of the image build, from npm, Debian and Docker: it goes through say() too.
+    source, sink = os.pipe()
+    process = subprocess.Popen([sys.executable, str(PI_LAB), *argv], stdout=subprocess.PIPE, stderr=sink, text=True, env=environment)
+    os.close(sink)
+    reader = threading.Thread(target=relay, args=(source,), daemon=True)
+    reader.start()
     try:
         output, _ = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -206,11 +235,13 @@ def pi_lab(work, argv, timeout, key=None):
             process.kill()
             process.communicate()
         raise SmokeError(f'{argv[0]} did not end within {timeout} seconds') from None
+    finally:
+        reader.join(timeout=30)  # a process that outlives the command may keep the pipe open
     try:
         document = json.loads(output)
     except ValueError:
         document = None
-    print(f'exit {process.returncode}', flush=True)
+    say(f'exit {process.returncode}')
     return process.returncode, document
 
 
@@ -232,14 +263,14 @@ def explain(document, keys):
         for key in keys:
             text = text.replace(key, '<REDACTED>')
         if text.strip():
-            print(f'  {path.relative_to(folder)}:')
-            show(text)
+            say(f'{path.relative_to(folder)}:', '  ')
+            say(text, '    ')
 
 
 def verdict(name, problems):
     for problem in problems:
-        print(f'  {name}: {problem}')
-    print(f'{name}: ' + ('as expected' if not problems else 'NOT as expected'), flush=True)
+        say(f'{name}: {problem}', '  ')
+    say(f'{name}: ' + ('as expected' if not problems else 'NOT as expected'))
     return not problems
 
 
@@ -276,8 +307,7 @@ def run(work, platform, case, listen=None):
             if problems:
                 explain(document, keys)
         if not all(good):
-            print('  requests that the scripted model answered: '
-                  + str(len(service.observed()['requests'])), flush=True)
+            say('requests that the scripted model answered: ' + str(len(service.observed()['requests'])), '  ')
         return all(good)
 
 
@@ -295,7 +325,10 @@ def main(argv=None):
     try:
         good = build(work, args.platform) if args.command == 'image' else run(work, args.platform, args.command, args.listen)
     except (SmokeError, OSError, subprocess.SubprocessError) as exc:
-        print(f'{args.command}: {type(exc).__name__}: {exc}')
+        say(f'{args.command}: {type(exc).__name__}: {exc}')
+        return 2
+    except Exception:  # its message may quote a document; Python would print it as it is
+        say(traceback.format_exc())
         return 2
     return 0 if good else 1
 
