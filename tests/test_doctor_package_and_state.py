@@ -184,23 +184,28 @@ class StateDirectoryDoctorTests(unittest.TestCase):
                     self.assertEqual('(set by PI_LAB_STATE_DIR)' in row['detail'], bool(state_value), row['detail'])
                     self.assertEqual('(set by PI_LAB_CONFIG_DIR)' in row['detail'], bool(config_value), row['detail'])
 
-    def test_an_unreadable_state_directory_is_said_to_be_unreadable_not_named(self):
+    def test_an_unreadable_state_or_configuration_directory_is_said_to_be_unreadable_not_named(self):
+        # Doctor must give its report on every supported Python: before 3.14, Path.exists() raises PermissionError for a
+        # path below an unreadable folder, where 3.14 answers False.
         if os.geteuid() == 0:
             self.skipTest('root reads any directory')
         self.earlier_state.mkdir(parents=True)
-        base = self.home / '.local/state'
-        os.chmod(base, 0)
-        try:
-            row = self.runner.run()[1]['state-directory']
-        finally:
-            os.chmod(base, 0o755)
-        self.assertEqual(row['status'], 'warn')
-        self.assertIn('state: cannot be read', row['detail'])
-        self.assertIn('results: cannot be read', row['detail'])
-        self.assertNotIn('current name)', row['detail'].split('configuration:')[0])
-        self.assertIn('read access to the directory named and the folders above it', row['remedy'])
-        self.assertEqual(self.runner.run()[1]['state-directory']['status'], 'warn', 'control: readable again, and the earlier name warns')
-        self.assertNotIn('cannot be read', self.runner.run()[1]['state-directory']['detail'])
+        (self.earlier_config / 'environment').mkdir(parents=True)
+        for label, base in (('state', self.home / '.local/state'), ('configuration', self.home / '.config')):
+            with self.subTest(unreadable=label):
+                os.chmod(base, 0)
+                try:
+                    code, rows = self.runner.run()
+                finally:
+                    os.chmod(base, 0o755)
+                row = rows['state-directory']
+                self.assertEqual(row['status'], 'warn')
+                self.assertIn(f'{label}: cannot be read', row['detail'])
+                self.assertNotIn(f'{label}: ~/.', row['detail'].split('; ')[0] if label == 'state' else row['detail'].split('; ')[1])
+                self.assertIn('read access to the directory named and the folders above it', row['remedy'])
+        row = self.runner.run()[1]['state-directory']
+        self.assertEqual(row['status'], 'warn', 'control: readable again, and the earlier names warn')
+        self.assertNotIn('cannot be read', row['detail'])
 
     def test_the_new_rows_never_block_the_run(self):
         # The exit code is the same whether or not the earlier names are present.

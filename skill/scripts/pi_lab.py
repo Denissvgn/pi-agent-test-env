@@ -3395,7 +3395,7 @@ def default_runs_dir() -> str:
         return '~/.local/state/pi-agent-test-env/runs'
     new_dir = home / '.local/state/pi-agent-test-env/runs'
     old_dir = home / '.local/state/pi-agentic-development/runs'
-    if not new_dir.exists() and old_dir.exists():
+    if not lab_env.path_exists(new_dir) and lab_env.path_exists(old_dir):
         return str(old_dir)
     return str(new_dir)
 
@@ -3404,7 +3404,7 @@ def host_lock_file() -> str:
     """The shared per-user host lease used when no explicit lease is selected."""
     new_lock = Path.home() / '.local/state/pi-agent-test-env/operation.lock'
     old_lock = Path.home() / '.local/state/pi-agentic-development/operation.lock'
-    if not new_lock.parent.exists() and old_lock.parent.exists():
+    if not lab_env.path_exists(new_lock.parent) and lab_env.path_exists(old_lock.parent):
         return str(old_lock)
     return str(new_lock)
 
