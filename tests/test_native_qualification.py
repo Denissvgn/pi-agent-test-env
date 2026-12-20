@@ -135,13 +135,13 @@ class PlanningTests(unittest.TestCase):
                 driver.atomic(root/'manifest.json',prior)
                 driver.atomic(root/'integrity.json',{'manifest_sha256':driver.hashlib.sha256((root/'manifest.json').read_bytes()).hexdigest()})
                 driver.atomic(root/'state.json',{'phase':'images_admitted','images':images})
-            save();self.assertEqual(driver.reuse_admitted_images(root,source),{key:value['id'] for key,value in images.items()})
+            save();self.assertEqual(driver.reuse_admitted_images(root,source,driver.release_contracts.RELEASES),{key:value['id'] for key,value in images.items()})
             prior['source']['runner']='changed';save()
-            with self.assertRaisesRegex(ValueError,'scope'):driver.reuse_admitted_images(root,source)
+            with self.assertRaisesRegex(ValueError,'scope'):driver.reuse_admitted_images(root,source,driver.release_contracts.RELEASES)
             prior['source']['runner']=source['runner'];images['core-0.87.1']['id']='mutable:tag';save()
-            with self.assertRaisesRegex(ValueError,'immutable'):driver.reuse_admitted_images(root,source)
+            with self.assertRaisesRegex(ValueError,'immutable'):driver.reuse_admitted_images(root,source,driver.release_contracts.RELEASES)
             (root/'manifest.json').write_text('{}')
-            with self.assertRaisesRegex(ValueError,'manifest changed'):driver.reuse_admitted_images(root,source)
+            with self.assertRaisesRegex(ValueError,'manifest changed'):driver.reuse_admitted_images(root,source,driver.release_contracts.RELEASES)
 
     def test_service_cleanup_requires_owned_network_absence_before_private_store_removal(self):
         for network_exists in (True,False):
@@ -236,7 +236,7 @@ class PlanningTests(unittest.TestCase):
             self.assertEqual(final['failed_or_blocked_cell'],'test-cell')
 
     def test_matrix_is_fixed_serial_and_distinguishes_real_inference(self):
-        cells = driver.cells()
+        cells = driver.cells(driver.release_contracts.RELEASES)
         # Every reviewed release adds the same 30 cells, 45 segment slots and 18 real-model cells.
         for release in driver.release_contracts.RELEASES:
             mine = [c for c in cells if c['release'] == release]
@@ -259,8 +259,8 @@ class PlanningTests(unittest.TestCase):
         names = {
             'application_owner_consumer', 'application_owner_consumer_policy',
             'application_owner_consumer_worker', 'application_owner_migration',
-            'application_owner_reader_conformance', 'fixtures', 'indexed', 'indexed_budget',
-            'legacy_registry_v1', 'parallel', 'parallel_service', 'pi_release', 'service',
+            'application_owner_reader_conformance', 'campaign_runs', 'fixtures', 'indexed', 'indexed_budget',
+            'legacy_registry_v1', 'parallel', 'parallel_service', 'pi_release', 'service', 'usage',
         }
         value = driver.source_identity()
         self.assertEqual(set(value['harness_files']), {

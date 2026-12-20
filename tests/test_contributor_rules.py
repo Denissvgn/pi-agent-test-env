@@ -304,21 +304,23 @@ class CampaignArithmeticTests(unittest.TestCase):
         self.assertEqual(tuple(int(value) for value in match.groups()),
                          (one['records'], ownership_registry.MAX_RECORDS, two['records']))
 
-    def test_three_release_default_exceeds_the_launch_ceiling(self):
+    def test_default_is_the_newest_release_and_all_three_exceed_the_launch_ceiling(self):
         text = self.campaign_text()
         three_cells, three = self.computed(3)
         self.assertIsNone(three, 'three releases fit the ceiling, so the document must not say they exceed it')
-        match = re.search(r'default selection is (\d+) cells and exceeds the planning hard launch ceiling '
+        match = re.search(r'--release all selects (\d+) cells and exceeds the planning hard launch ceiling '
                           r'\((\d+) container launches or (\d+) networks\)', text)
-        self.assertIsNotNone(match, 'three-release sentence not found')
+        self.assertIsNotNone(match, 'all-release sentence not found')
         ceilings = re.search(r"\['containers'\]\s*>\s*(\d+)\s+or\s+totals\['whole'\]\['networks'\]\s*>\s*(\d+)",
                              inspect.getsource(indexed.launch_derivation))
         self.assertIsNotNone(ceilings, 'launch ceilings not found in the campaign tool')
         self.assertEqual(tuple(int(value) for value in match.groups()),
                          (three_cells, int(ceilings.group(1)), int(ceilings.group(2))))
-        self.assertEqual(indexed.selected_releases(), tuple(release_contracts.RELEASES))
+        self.assertEqual(indexed.selected_releases(), (release_contracts.RELEASES[-1],))
+        self.assertEqual(indexed.selected_releases(['all']), tuple(release_contracts.RELEASES))
+        self.assertEqual(indexed.launch_derivation(indexed.matrix())['whole']['containers'], self.computed(1)[1]['launches'])
         with self.assertRaises(ValueError):
-            indexed.launch_derivation(indexed.matrix())
+            indexed.launch_derivation(indexed.matrix(['all']))
         for count in (1, 2):
             _, within = self.computed(count)
             self.assertLessEqual(within['launches'], int(ceilings.group(1)))
