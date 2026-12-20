@@ -62,7 +62,7 @@ class SizeTests(Case):
         with self.assertRaises(OSError):
             run_store.disk_bytes(self.top / 'alias')
 
-    def test_a_directory_that_cannot_be_listed_is_counted_and_a_strict_walk_repairs_or_refuses_it(self):
+    def test_a_directory_that_cannot_be_opened_is_counted_and_a_strict_walk_refuses_it_without_repair(self):
         (self.tree / 'locked').mkdir()
         (self.tree / 'locked' / 'inner').write_text('x')
         os.chmod(self.tree / 'locked', 0)
@@ -71,9 +71,12 @@ class SizeTests(Case):
         try:
             quiet = run_store.walk(fd)
             self.assertEqual(quiet['unreadable'], 0 if AS_ROOT else 1)
-            self.assertEqual(stat.S_IMODE(os.lstat(self.tree / 'locked').st_mode), 0, 'measuring changes no mode')
-            # a strict walk is what a removal starts with, and it may give the owner access back
-            run_store.walk(fd, strict=True)
+            if not AS_ROOT:
+                with self.assertRaises(run_store.StoreError) as raised:
+                    run_store.walk(fd, strict=True)
+                self.assertEqual(raised.exception.reason, 'unreadable')
+            self.assertEqual(stat.S_IMODE(os.lstat(self.tree / 'locked').st_mode), 0,
+                             'neither a measuring nor a strict walk changes a mode')
         finally:
             os.close(fd)
 

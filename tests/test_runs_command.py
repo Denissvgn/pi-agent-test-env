@@ -542,11 +542,10 @@ class ProtectionTests(Case):
             return real(fd, strict)
         with mock.patch.object(run_store, 'walk', side_effect=strict_fails):
             code, document, _, err = self.store.prune('--keep', '0', '--yes')
-        self.assertEqual((code, document['status'], document['reason']), (2, 'INCOMPLETE', 'prune-incomplete'))
-        self.assertEqual(document['failed'][0]['error'], 'other-device')
+        self.assertEqual((code, document['status'], document['failed']), (0, 'PRUNED', []))
+        self.assertEqual([row['id'] for row in document['skipped']], [old.name])
         self.assertEqual(tree(old), before)
         self.assertTrue((old / 'result.json').exists())
-        self.assertEqual(json.loads(err)['reason'], 'prune-incomplete')
 
 
 class InterruptionTests(Case):
@@ -999,9 +998,9 @@ def runs_start(run):
     return dt.datetime.fromisoformat(json.loads((run / 'result.json').read_text())['started_at']).timestamp()
 
 
-def write_record(store, run, status, application_helper=False):
-    """A launch-registry record that names `run`, in the registry that belongs to the store's lease."""
-    root = Path(str(store.lease) + '.registry')
+def write_record(store, run, status, application_helper=False, lease=None):
+    """A launch-registry record that names `run`, in the registry that belongs to a lease (default: the store's)."""
+    root = Path(str(lease or store.lease) + '.registry')
     registry = ownership_registry.Registry(root)
     identity = json.loads((run / 'identity.json').read_text())
     record = {'schema': 1, 'launch_id': str(uuid.uuid4()), 'generation': str(uuid.uuid4()),

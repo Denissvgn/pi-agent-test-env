@@ -108,7 +108,8 @@ class Store:
         """The real command line in this process: (exit code, stdout, stderr)."""
         out, err = io.StringIO(), io.StringIO()
         extra = ['--results-dir', str(self.results)] if results else []
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        # lab.cli leaves the output format of the command behind: no later test may see it
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.dict(lab.OUTPUT):
             try:
                 code = lab.cli([*argv, *extra])
             except SystemExit as exc:  # a command line that argparse rejects

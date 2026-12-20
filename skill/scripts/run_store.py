@@ -38,8 +38,13 @@ REASONS = {
     'other-owner': 'it belongs to another user',
     'other-device': 'it is on another file system than the results directory',
     'unreadable': 'it cannot be opened',
-    'unreadable-tree': 'its tree is too deep, changes while it is read or cannot be read',
-    'record-damaged': 'its record is missing, damaged or not of a known form',
+    'unreadable-tree': ('a directory in its tree cannot be opened, the tree is deeper than 200 levels or it changes '
+                        'while it is read: give the owner access (chmod -R u+rwX on the run directory) or remove '
+                        'the run yourself'),
+    'stages-damaged': ('its stages/ directory, a stage directory or a stage descriptor cannot be read completely, '
+                       'has more than 256 stages, or has no absolute lease path, so the lease that guards the run '
+                       'is not known'),
+    'record-damaged': 'a record of it (identity.json, result.json) is missing, damaged or not of a known form',
     'identity-mismatch': 'its name, its identity.json and its result disagree: it was moved, renamed or copied',
     'latest': 'the latest link names it',
     'latest-unknown': 'the latest link cannot be read',
@@ -128,7 +133,7 @@ def _walk(fd, device, strict, depth, seen, total):
     if depth > MAX_DEPTH:
         raise StoreError('the tree is deeper than %d levels' % MAX_DEPTH, 'too-deep')
     try:
-        entries = _entries(fd, repair=strict)
+        entries = _entries(fd)
     except OSError as exc:
         if strict:
             raise StoreError(f'a directory cannot be listed ({error_name(exc)})', 'unreadable') from None
@@ -149,7 +154,7 @@ def _walk(fd, device, strict, depth, seen, total):
             total['mounts'] += 1
             continue
         try:
-            child = _open_child(fd, name, info, repair=strict)
+            child = _open_child(fd, name, info)
         except StoreError as exc:
             if strict or exc.reason != 'unreadable':
                 raise
@@ -310,7 +315,7 @@ class Context:
 
     def __post_init__(self):
         self.device = os.fstat(self.results_fd).st_dev
-        self.experiment = any((folder / 'experiment.json').exists() or (folder / 'experiment.json').is_symlink()
+        self.experiment = any(_present(folder / 'experiment.json')
                               for folder in (self.results_path, *self.results_path.parents))
         self.read_latest()
 
@@ -341,6 +346,18 @@ class Context:
         return self._registries[key]
 
 
+def _present(path):
+    """Whether something is at `path`. Only a missing path (or a missing parent) is absent: a path that cannot
+    be looked at counts as present, so that an experiment that cannot be seen protects its runs."""
+    try:
+        os.lstat(path)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
 def _read_registry(lease):
     import ownership_registry
     import registry_diagnostics
@@ -355,7 +372,7 @@ def _read_registry(lease):
         records = ownership_registry.Registry(root, create=False).load(observe=True)
         # Only the records that keep a run matter, and each is searched as text once for every run.
         return 'ok', [json.dumps(record) for record in records if _holds(record)]
-    except (ownership_registry.RegistryError, registry_diagnostics.RegistryError, OSError, ValueError) as exc:
+    except Exception as exc:  # whatever fails while the registry is read: its records are not known
         return 'unknown', type(exc).__name__
 
 
@@ -445,18 +462,67 @@ def _outcome_of(fd):
     return summary['status'], summary.get('exit_code') if type(summary.get('exit_code')) is int else None
 
 
-def _leases(path, context):
-    """The host leases this run recorded, and the lease that the command was given."""
-    import run_cleanup
-    recorded = {os.path.realpath(lease) for lease in run_cleanup.recorded_leases(path)}
-    return sorted(recorded | {os.path.realpath(context.lease)})
+MAX_STAGES = 256
 
 
-def _check_host(run, path, context):
-    """Reasons that come from the lease and the registry of the run."""
+def stage_leases(fd):
+    """(lease paths that the stages of the run recorded, whether every stage was read completely).
+
+    A run without stages/ never started a stage, so nothing is recorded. Anything else that cannot be
+    read completely is not known: stages/ that is no directory or cannot be opened or listed, more than
+    MAX_STAGES entries, an entry that is no directory, a stage directory that cannot be opened, a
+    descriptor.json that is missing, unreadable or no object, or one whose admission_lock_file is not an
+    absolute path (the runner writes one into every descriptor)."""
+    try:
+        info = os.stat('stages', dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return set(), True
+    except OSError:
+        return set(), False
+    if not stat.S_ISDIR(info.st_mode):
+        return set(), False
+    leases = set()
+    try:
+        stages = _open_child(fd, 'stages', info)
+    except StoreError:
+        return set(), False
+    try:
+        try:
+            entries = _entries(stages)
+        except OSError:
+            return set(), False
+        if len(entries) > MAX_STAGES:
+            return set(), False
+        for name, entry in entries:
+            if not stat.S_ISDIR(entry.st_mode):
+                return set(), False
+            try:
+                stage = _open_child(stages, name, entry)
+            except StoreError:
+                return set(), False
+            try:
+                value, _ = _read(stage, 'descriptor.json')
+            except (OSError, StoreError):
+                return set(), False
+            finally:
+                os.close(stage)
+            lease = value.get('admission_lock_file') if isinstance(value, dict) else None
+            if not isinstance(lease, str) or not os.path.isabs(lease):
+                return set(), False
+            leases.add(os.path.realpath(lease))
+    finally:
+        os.close(stages)
+    return leases, True
+
+
+def _check_host(run, fd, path, context):
+    """Reasons that come from the leases and the registries of the run."""
     import run_cleanup
+    recorded, known = stage_leases(fd)
+    if not known:
+        run.protect('stages-damaged')
     own = os.path.realpath(context.lease) if context.owned else None
-    for lease in _leases(path, context):
+    for lease in sorted(recorded | {os.path.realpath(context.lease)}):
         if lease != own:
             held = run_cleanup.lease_held(lease)
             if held is True:
@@ -472,23 +538,34 @@ def _check_host(run, path, context):
             run.protect('registry-pending')
 
 
+APPLY_STATUSES = frozenset({'APPLIED', 'FAILED', 'INTERRUPTED'})
+
+
 def examine(name, context, measure=True):
     """The Run that `name` below the results directory is, with every reason that protects it.
 
-    Returns None for an entry that is no run (a file, or a directory with no identity and no run name).
-    Nothing is created or changed; nothing is followed."""
+    Returns None only for an entry that is no run: a name that has vanished since the listing, a file or
+    other non-directory, or a directory whose name is no run id and that has no identity.json. Every other
+    outcome ends in a Run, and every error or default on the way ends in "protected": a look that fails, a
+    record that is missing, unreadable or of another form, a part that is of another type or a link, a value
+    that is absent, and a state that cannot be told. Nothing is created or changed; nothing is followed.
+    A reason is only dropped where the code can name why the part is legitimately absent."""
     path = context.results_path / name
+    run = Run(name=name, path=str(path))
     try:
         info = os.stat(name, dir_fd=context.results_fd, follow_symlinks=False)
     except FileNotFoundError:
-        return None
-    run = Run(name=name, path=str(path))
+        return None  # gone since the listing
+    except OSError:
+        run.protect('unreadable')
+        run.protect('unsealed')
+        return run
     if stat.S_ISLNK(info.st_mode):
         run.protect('link')
         run.protect('unsealed')
         return run
     if not stat.S_ISDIR(info.st_mode):
-        return None
+        return None  # a file or another entry is no run directory
     run.ident = (info.st_dev, info.st_ino)
     if info.st_uid != context.uid:
         run.protect('other-owner')
@@ -504,15 +581,20 @@ def examine(name, context, measure=True):
         opened = os.fstat(fd)
         if (opened.st_dev, opened.st_ino) != run.ident:
             run.protect('unreadable')
-        if not uuid_name(name) and not _has(fd, 'identity.json'):
+        if not uuid_name(name) and _has(fd, 'identity.json') is False:
             return None  # a directory that is no run at all
         _examine_records(run, fd, context)
         if measure:
             try:
-                run.size_bytes = walk(fd)['bytes']
+                total = walk(fd)
+                run.size_bytes = total['bytes']
+                if total['unreadable']:
+                    run.protect('unreadable-tree')
+                if total['mounts']:
+                    run.protect('other-device')
             except (OSError, StoreError):
                 run.protect('unreadable-tree')
-        _check_host(run, path, context)
+        _check_host(run, fd, path, context)
     finally:
         os.close(fd)
     if context.latest_unknown:
@@ -532,21 +614,21 @@ def uuid_name(name):
 
 
 def _has(fd, name):
+    """False when `name` is missing, True when something is there, None when that cannot be told."""
     try:
         os.stat(name, dir_fd=fd, follow_symlinks=False)
         return True
-    except OSError:
+    except FileNotFoundError:
         return False
+    except OSError:
+        return None
 
 
 def _examine_records(run, fd, context):
     name = run.name
     try:
         identity, _ = _read(fd, 'identity.json')
-    except FileNotFoundError:
-        identity = None
-        run.protect('record-damaged')
-    except (OSError, StoreError):
+    except (OSError, StoreError):  # missing, unreadable, a link or of another type, too large, not JSON
         identity = None
         run.protect('record-damaged')
     if identity is not None:
@@ -561,7 +643,7 @@ def _examine_records(run, fd, context):
     try:
         result, written = _read(fd, 'result.json')
     except FileNotFoundError:
-        run.protect('unsealed')
+        run.protect('unsealed')  # no seal: the run has not ended, or its supervisor was lost
         run.outcome, run.exit_code = _outcome_of(fd)
         _examine_apply(run, fd)
         return
@@ -573,9 +655,12 @@ def _examine_records(run, fd, context):
     valid = (isinstance(result, dict) and result.get('document_type') == 'run_result' and result.get('schema') == 2
              and result.get('sealed') is True and isinstance(result.get('status'), str)
              and identity is not None and result.get('run_id') == run.run_id
-             and result.get('attempt_id') == run.attempt_id)
+             and result.get('attempt_id') == run.attempt_id
+             # every sealed result carries both keys; without them membership of an experiment is not known
+             and 'experiment_id' in result and 'trial_id' in result)
     started = _time(result.get('started_at')) if isinstance(result, dict) else None
-    if not valid or started is None:
+    finished = _time(result.get('finished_at')) if isinstance(result, dict) else None
+    if not valid or started is None or finished is None:
         run.protect('unsealed')
         run.protect('record-damaged')
         _examine_apply(run, fd)
@@ -585,16 +670,15 @@ def _examine_records(run, fd, context):
     run.exit_code = result['exit_code'] if type(result.get('exit_code')) is int else None
     run.started_at, run.started = result['started_at'], started
     run.disk_bytes = result['disk_bytes'] if type(result.get('disk_bytes')) is int else None
-    if result.get('experiment_id') or result.get('trial_id'):
+    if result['experiment_id'] or result['trial_id']:
         run.protect('experiment')
-    finished = _time(result.get('finished_at'))
-    if (started > context.now + TOLERANCE or (finished is not None and finished < started)
-            or written < started - TOLERANCE):
+    if started > context.now + TOLERANCE or finished < started or written < started - TOLERANCE:
         run.protect('clock')
     _examine_apply(run, fd)
 
 
 def _examine_apply(run, fd):
+    """A missing apply.json means that nothing was applied. Anything else must say that it ended."""
     try:
         record, _ = _read(fd, 'apply.json')
     except FileNotFoundError:
@@ -602,8 +686,8 @@ def _examine_apply(run, fd):
     except (OSError, StoreError):
         run.protect('applying')
         return
-    if not isinstance(record, dict) or record.get('status') in (None, 'APPLYING') or not isinstance(record.get('status'), str):
-        run.protect('applying')
+    if not isinstance(record, dict) or record.get('status') not in APPLY_STATUSES:
+        run.protect('applying')  # APPLYING, no status, or a status that is not known
 
 
 # Scanning and removing ------------------------------------------------------------------------------
@@ -710,7 +794,11 @@ def _remove_run(context, chosen, done):
     selected = types.SimpleNamespace(st_dev=chosen.ident[0], st_ino=chosen.ident[1], st_uid=context.uid, st_mode=0)
     fd = _open_child(context.results_fd, chosen.name, selected)
     try:
-        walk(fd, strict=True)
+        try:
+            walk(fd, strict=True)
+        except StoreError as exc:
+            # The look that selected this run found a tree that could be read in full without repair.
+            raise StoreError(f'{chosen.name} changed since it was looked at: {exc}', 'changed') from None
         with resources.deferred_interrupts():
             husk = '.pruning-' + uuid.uuid4().hex
             try:
