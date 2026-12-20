@@ -177,6 +177,15 @@ class SelectionTests(Case):
         self.assertEqual(self.ids(document), [runs[1].name, runs[2].name])
         self.assertTrue(runs[0].exists())
 
+    def test_latest_through_another_link_protects_the_run_it_leads_to(self):
+        runs = self.sealed(3)
+        os.symlink(runs[0], self.top / 'current')  # its name says nothing about the run
+        self.store.latest(self.top / 'current')
+        code, document, _, _ = self.store.prune('--keep', '0', '--yes')
+        self.assertEqual(self.ids(document), [runs[1].name, runs[2].name])
+        self.assertEqual(self.protected(document, runs[0]), ['latest'])
+        self.assertTrue((runs[0] / 'result.json').exists())
+
     def test_an_unreadable_latest_protects_everything(self):
         runs = self.sealed(3)
         with mock.patch.object(run_store.os, 'readlink', side_effect=PermissionError(13, 'denied')):

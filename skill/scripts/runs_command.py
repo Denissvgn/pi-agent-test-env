@@ -297,9 +297,11 @@ def _prune(lab, args, report):
                     report['status'] = 'INCOMPLETE'
                 _print_prune(lab, report)
             if report['failed']:
-                raise LabError(f'{len(report["failed"])} run(s) could not be removed completely: '
-                               + '; '.join(f'{row["id"]} ({row["error"]})' for row in report['failed']),
-                               'prune-incomplete')
+                failure = LabError(f'{len(report["failed"])} run(s) could not be removed completely: '
+                                   + '; '.join(f'{row["id"]} ({row["error"]})' for row in report['failed']),
+                                   'prune-incomplete')
+                failure.status = report['status']
+                raise failure
 
 
 def _report_selection(lab, args, report, runs, partial):

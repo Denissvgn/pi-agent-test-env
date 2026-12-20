@@ -2580,7 +2580,8 @@ def find_run_dir(args) -> Path:
             return latest.resolve()
         except Exception:
             pass
-    runs = sorted([p for p in results.glob('*') if p.is_dir() and p.name != 'latest'],
+    # A hidden name is never a run: `runs prune` gives one to a run that it is removing.
+    runs = sorted([p for p in results.glob('*') if p.is_dir() and p.name != 'latest' and not p.name.startswith('.')],
                   key=lambda p: p.stat().st_mtime)
     if runs:
         return runs[-1]
@@ -3832,7 +3833,8 @@ def classify_failure(exc, phase=None) -> dict:
     code = fields['reason']
     if diagnostic is not None or isinstance(exc, RUNNER_ERRORS):
         # Runner-owned and input errors are blocked; the caller names the phase only when it knows it.
-        return {'kind': 'blocked', 'status': 'BLOCKED', 'exit_code': EXIT_NEEDS_SECRET if code == 'missing-secret' else 2,
+        return {'kind': 'blocked', 'status': exc.status if isinstance(exc, LabError) else 'BLOCKED',
+                'exit_code': EXIT_NEEDS_SECRET if code == 'missing-secret' else 2,
                 'reason': code, 'phase': phase,
                 'message': diagnostic.get('message', code) if diagnostic is not None else str(exc),
                 'remedy': fields.get('remedy') or None,
@@ -3875,7 +3877,7 @@ def emit_failure(exc, *, phase=None, held_by=''):
         location = f' phase={phase}' if phase and failure['kind'] == 'blocked' else ''
         if failure['kind'] == 'blocked':
             unmapped = f' ({type(exc).__name__})' if failure['unmapped'] else ''
-            label = f'BLOCKED [{failure["reason"]}]{location}{unmapped}'
+            label = f'{failure["status"]} [{failure["reason"]}]{location}{unmapped}'
         else:
             label = f'INTERNAL [{type(exc).__name__}]'
         print(' '.join(sanitize(f'{label}: {failure["message"]}').splitlines()), file=sys.stderr)

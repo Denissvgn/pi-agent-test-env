@@ -525,18 +525,24 @@ does not exist holds no record: neither protects, except as `cleanup-unconfirmed
 | `identity-mismatch` | has a name, an `identity.json` and a result that disagree: it was renamed or copied (a moved results directory is no mismatch) |
 | `link`, `other-owner`, `other-device`, `unreadable` | is a link, belongs to another user, lies on another file system (or holds a mount), or cannot be opened |
 | `unreadable-tree` | has a directory that its owner cannot open, a tree deeper than 200 levels, or a tree that changes while it is read. Nothing is repaired: give yourself access (`chmod -R u+rwX` on the run directory) or remove the run yourself |
-| `stages-damaged` | has a `stages/` that is no directory or cannot be opened or listed, more than 256 stages, an entry in it that is no directory, a stage directory that cannot be opened, or a `descriptor.json` that is missing, unreadable, no object or without an absolute `admission_lock_file`; or lacks the descriptor of a stage that the rest of the run names: the lease that guards the run is not known |
+| `stages-damaged` | has a `stages/` that is no directory or cannot be opened or listed, more than 256 stages, an entry in it that is no directory, a stage directory that cannot be opened, or a `descriptor.json` that is missing, unreadable, no object or without an absolute `admission_lock_file`; or lacks the descriptor of a stage that the rest of the run names: the lease that guards the run is not known. Give yourself access if only that is missing; otherwise remove the run yourself when no run is working, no container of it is left and it is no application run |
 | `cleanup-unconfirmed` | says in its result or in a receipt of its image probe that a container was not confirmed gone, while the registry of its lease does not exist, or no stage recorded which lease that is. See whether a container of the run still exists (`docker ps -a`), remove it, then remove the run yourself. With a registry that can be read, its records decide |
 | `latest`, `latest-unknown` | is named by the `latest` link (a broken link names the run by its last component), or the link cannot be read |
 | `experiment` | belongs to an experiment, or the results directory lies inside one (`experiment.json` in it or above, or a path that cannot be looked at) |
-| `registry-pending`, `registry-unknown` | is named by a record of the host registry that is not released, or by a released owner-proof or application-helper record; or that registry cannot be read. A pending record of the network of an `endpoint-only` run names no run and does not protect it: the next admission removes that network without the run directory |
+| `registry-pending`, `registry-unknown` | is named by a record of the host registry that is not released, or by a released owner-proof or application-helper record; or that registry cannot be read. A pending record of the network of an `endpoint-only` run names no run and does not protect it: the next admission removes that network without the run directory. A record that is not released is settled by the next run or by `registry-recover`; for the others see below |
 | `applying` | has an `apply.json` whose status is not `APPLIED`, `FAILED` or `INTERRUPTED` (so `APPLYING`), or that cannot be read |
-| `supervisor-active`, `lease-unknown` | recorded a host lease (or runs under the lease of the command) that is held now, or cannot be examined |
+| `supervisor-active`, `lease-unknown` | recorded a host lease (or runs under the lease of the command) that is held now, or cannot be examined (see that the `admission_lock_file` of its stages is a plain file that you can read) |
 | `clock` | started after now, or has a `finished_at` before its start, or a `result.json` written before its start: the host clock cannot be trusted for it |
 
 A directory below the results directory whose name is a run id and that holds nothing is listed as a
 run that is `unsealed` and `record-damaged`, and is never removed; a directory with another name and no
 `identity.json` is no run and is only counted. `runs prune` leaves no such directory behind.
+
+A run with an owner-proof or application-helper record stays for good: such a record is never compacted.
+There is no safe way to free the space of such a run. A later admission reads its files again, with an
+owner proof each time and with a helper record alone whenever another record is pending, and refuses to
+start when they are gone or differ from the proof. So removing or changing such a run by hand, or its record,
+can stop every later run under that lease. Leave it as it is.
 
 Age is measured on the host clock, which `runs prune` prints as `reference_time`. A clock that was set
 back protects the runs that now lie in its future. A clock that was set forward makes every run old, and
@@ -575,12 +581,13 @@ A process that is killed outright can leave one hidden directory that has no sea
 list` names it and the next `runs prune --yes` finishes it. A step that the system refuses (a results
 directory without write permission, a file of another user, an input/output error) fails that run only:
 it is one row under `failed` with the errno name (`EACCES`, `EIO`, ...) or `partial`, the command goes on
-with the other selected runs, and ends with exit code 2 and `prune-incomplete`. A run that changed since
+with the other selected runs, and ends with exit code 2 and `prune-incomplete` (on stderr `INCOMPLETE
+[prune-incomplete]`, not `BLOCKED`). A run that changed since
 it was read, or that another command works on, is not a failure: it is listed under `skipped`, with exit
 code 0. After the first rename the run is given its name back if a step fails; if even that is refused, it
 stays whole, with its seal, under its hidden name (`left` in the row), and the next `runs prune --yes`
 gives it its name back (`partial_restored`) instead of removing it. A hidden directory that can be neither
-finished nor given back (its `identity.json` is damaged, its name is taken) is one row under `failed`, with
+finished nor given back (its `identity.json` is damaged, its name is taken, it is a link) is one row under `failed`, with
 its name under `left`, and never stops the other runs. Hard links lose only their name in the
 run.
 

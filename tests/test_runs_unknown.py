@@ -289,6 +289,21 @@ class TableTests(Case):
                 with hold(lease):
                     self.assertIn('stages-damaged', self.kept(old))
 
+    def test_a_descriptor_that_cannot_be_read_protects_also_when_nothing_else_names_its_stage(self):
+        """An interrupted stage may leave no log, so its descriptor is all that says which lease it had."""
+        for damage in (truncated, unreadable):
+            if damage is unreadable and AS_ROOT:
+                continue
+            with self.subTest(damage.__name__):
+                self.setUp()
+                old, new, lease = self.prepared()
+                third = self.top / 'third-lease'
+                record_lease(old, third)
+                path = self.stage(old, 'setup-9-extra') / 'descriptor.json'
+                damage(path)
+                with hold(third):
+                    self.assertEqual(self.kept(old), ['stages-damaged'])
+
     def test_each_place_that_names_a_stage_is_asked(self):
         def nothing(old):
             self.edit(old, lambda value: (value.update(agents=[], checks=[]), value['invocation'].update(attempted_stages=0)))

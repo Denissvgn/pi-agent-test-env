@@ -44,7 +44,9 @@ REASONS = {
                         'the run yourself'),
     'stages-damaged': ('its stages/ directory, a stage directory or a stage descriptor cannot be read completely, '
                        'has more than 256 stages, has no absolute lease path, or does not hold every stage that the '
-                       'rest of the run names, so the lease that guards the run is not known'),
+                       'rest of the run names, so the lease that guards the run is not known: give yourself access if '
+                       'only that is missing; otherwise, when no run is working, no container of this run is left '
+                       '(`docker ps -a`) and it is no application run, remove it yourself'),
     'cleanup-unconfirmed': ('its records say that a container was not confirmed gone, and the registry that could tell '
                             'what became of it is missing or not known: see whether a container of this run still '
                             'exists (`docker ps -a`), remove it, then remove the run yourself'),
@@ -53,11 +55,14 @@ REASONS = {
     'latest': 'the latest link names it',
     'latest-unknown': 'the latest link cannot be read',
     'experiment': 'it belongs to an experiment',
-    'registry-pending': 'the host registry holds a record of it that is not released',
+    'registry-pending': ('the host registry holds a record of it that is not released, which the next run settles, or '
+                         'an owner-proof or application-helper record, which keeps it for good: do not remove or '
+                         'change such a run yourself, later runs check its files and refuse to start without them'),
     'registry-unknown': 'the host registry cannot be read',
     'applying': 'an apply of its change is unfinished or its record cannot be read',
     'supervisor-active': 'the host lease of the run is held, so a supervisor may be working',
-    'lease-unknown': 'the host lease of the run cannot be examined',
+    'lease-unknown': ('the host lease of the run cannot be examined: see that the admission_lock_file in its '
+                      'stages/*/descriptor.json is a plain file that you can read'),
     'clock': 'its times disagree or lie in the future, so the host clock cannot be trusted for it',
 }
 
@@ -830,8 +835,13 @@ def finish_partial(context, names, removed, restored):
     for name in names:
         try:
             info = os.stat(name, dir_fd=context.results_fd, follow_symlinks=False)
+            if stat.S_ISLNK(info.st_mode):
+                refuse(name, 'link', f'{name} is a link and not a run that was hidden: remove the link yourself '
+                                     '(`rm` on its name, without a slash at the end); what it points to stays')
+                continue
             if not stat.S_ISDIR(info.st_mode) or info.st_uid != context.uid or info.st_dev != context.device:
-                refuse(name, 'not-ours', f'{name} is no directory of this user on this file system')
+                refuse(name, 'not-ours', f'{name} is no directory of this user on this file system, so it is '
+                                         'not touched: remove it yourself if it is yours to remove')
                 continue
             child = _open_child(context.results_fd, name, info)
             try:

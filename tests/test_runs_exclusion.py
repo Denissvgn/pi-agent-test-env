@@ -4,6 +4,7 @@ Real processes where the claim is about processes: a child that holds the lock o
 that is held open by a hook while a real prune runs, a real prune that is hit by a signal. HOME, XDG and
 every path are temporary; no Docker, model or network.
 """
+import argparse
 import errno
 import fcntl
 import json
@@ -251,6 +252,52 @@ class ReportTests(Case):
 
 
 class HiddenDirectoryTests(Case):
+    def test_the_failure_line_of_an_incomplete_prune_says_incomplete_as_the_report_does(self):
+        runs = self.sealed(3, start=20)
+        self.store.latest(runs[-1])
+        hidden = self.store.results / ('.pruning-' + 'd' * 32)
+        os.symlink(self.top, hidden)
+        code, out, err = self.store.cli('runs', 'prune', '--keep', '1', '--yes', '--lock-file', str(self.store.lease))
+        self.assertEqual(code, 2)
+        self.assertIn('Removed ' + runs[0].name, out)
+        self.assertEqual(err.split(':')[0], 'INCOMPLETE [prune-incomplete]')
+        code, document, out, err = self.store.prune('--keep', '1', '--yes')
+        self.assertEqual((document['status'], json.loads(err)['status']), ('INCOMPLETE', 'INCOMPLETE'))
+        with hold(self.store.lease):  # nothing was begun
+            code, document, out, err = self.store.prune('--keep', '1', '--yes')
+        self.assertEqual((document['status'], json.loads(err)['status']), ('BLOCKED', 'BLOCKED'))
+
+    def test_a_hidden_name_that_is_a_link_is_named_with_the_way_out_and_never_followed(self):
+        runs = self.sealed(2, start=20)
+        self.store.latest(runs[-1])
+        outside = self.top / 'outside'
+        outside.mkdir()
+        (outside / 'precious').write_text('mine')
+        hidden = self.store.results / ('.pruning-' + 'e' * 32)
+        os.symlink(outside, hidden)
+        code, out, err = self.store.cli('runs', 'prune', '--keep', '0', '--yes', '--lock-file', str(self.store.lease))
+        self.assertEqual(code, 2)
+        self.assertRegex(out, f'Not removed {hidden.name}: .*remove the link yourself')
+        self.assertEqual((outside / 'precious').read_text(), 'mine')
+        hidden.unlink()  # what the row says
+        code, document, out, err = self.store.prune('--keep', '0', '--yes')
+        self.assertEqual((code, document['status']), (0, 'PRUNED'))
+
+    def test_without_a_latest_link_a_hidden_directory_is_never_the_run_of_another_command(self):
+        runs = self.sealed(2, start=20)
+        (self.store.results / 'latest').unlink()
+        hidden = self.store.results / ('.pruning-' + 'f' * 32)
+        runs[0].rename(hidden)
+        os.utime(runs[1], (1, 1))  # the hidden one is the newest directory
+        args = argparse.Namespace(run=None, results_dir=str(self.store.results))
+        self.assertEqual(lab.find_run_dir(args), runs[1])
+        code, out, err = self.store.cli('diff', '--project', str(self.top / 'work2' / 'project'), '--format', 'json')
+        self.assertEqual(json.loads(out)['run_dir'], str(runs[1]), out)
+        runs[1].rename(self.top / 'elsewhere')
+        with self.assertRaises(lab.LabError) as caught:
+            lab.find_run_dir(args)
+        self.assertEqual(caught.exception.reason, 'run-not-found')
+
     def test_a_hidden_run_with_a_damaged_identity_is_one_failed_row_and_the_others_go_on(self):
         for damage in ('{"run_id": 5}', '{"run_id": null}', '{"run_id": ["x"]}', '{"run_id": "notes"}',
                        '{"run_id": "../elsewhere"}', '[]', '{', None):

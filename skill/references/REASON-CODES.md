@@ -38,7 +38,8 @@ and paste the output between the markers.
   `result.json`. On the terminal an unmapped `ValueError` or `OSError` prints
   `BLOCKED [internal-error] (ValueError): message` with exit code 2, any other
   unexpected class prints `INTERNAL [ClassName]: message` with exit code 70, and
-  an error that names its own code prints `BLOCKED [code]: message`.
+  an error that names its own code prints `BLOCKED [code]: message`; `runs prune` prints
+  `INCOMPLETE [prune-incomplete]: message` when it had begun.
 
 With `--format json` (`run`, `smoke`, `preflight`, `doctor`, `ensure-image`, `env`
 and `status`), a failure is exactly one JSON object on stderr with the fields
