@@ -72,6 +72,21 @@ RULES = (
     ('Note: nothing here', 'Note: nothing here', []),
     ('api key: "x y" more', f'api key: {R} more', ['x y']),
     ('Password policy: minimum 12 characters.', f'Password policy: {R} 12 characters.', ['minimum']),
+    ('**Password:** hunter2', '**Password:** <credential removed>', ['hunter2']),
+    ('`password`: `hunter2`', '`password`: `<credential removed>`', ['hunter2']),
+    ('| password | hunter2 |', '| password | <credential removed> |', ['hunter2']),
+    ('os.environ["API_KEY"] = "hunter2"', 'os.environ["API_KEY"] = <credential removed>', ['hunter2']),
+    ('password \u2192 hunter2', 'password \u2192 <credential removed>', ['hunter2']),
+    ('password => hunter2', 'password => <credential removed>', ['hunter2']),
+    ('curl -ubob:hunter2', 'curl -u<credential removed>', ['bob:hunter2', 'hunter2']),
+    ('**PASSWORD:** HUNTER2', '**PASSWORD:** <credential removed>', ['HUNTER2']),
+    ('| PASSWORD | HUNTER2 |', '| PASSWORD | <credential removed> |', ['HUNTER2']),
+    ('| Key | Value |', '| Key | Value |', []),
+    ('| PASS | 12 |', '| PASS | 12 |', []),
+    ('**PASS:** 12', '**PASS:** 12', []),
+    ('`max_tokens`: `4096`', '`max_tokens`: `4096`', []),
+    ('the `token` count is 12', 'the `token` count is 12', []),
+    ('| KEY | ORANGE |', '| KEY | ORANGE |', []),
 )
 # A strong name with nothing behind its colon: the next non-empty line goes (YAML).
 YAML = ('password:', '  hunter2', 'after the value', ['hunter2'])

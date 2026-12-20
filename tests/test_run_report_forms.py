@@ -46,6 +46,7 @@ PROSE = (
     'The file lists one key per line.', 'Set the timeout to 900 seconds.', 'max_total_tokens: 500000',
     'maximum tokens: 4096', 'keys: 3 items', 'See and/or and 1/2 for details.', 'The ratio is 3/4 of the total.',
     'HTML tags such as </div> and <br/> stay.', 'Password policy: minimum 12 characters.',
+    '| Key | Value |', '| PASS | 12 |', '**PASS:** 12', '`max_tokens`: `4096`', 'the `token` count is 12',
     'Use --verbose to print more.', 'The api_key_env field names a variable.', 'counts: tokens=12',
     'Run the check again after the fix.', 'Lines 10 to 20 changed.', 'Output went to stdout and stderr.',
     'The secretary is in room 4.',
@@ -146,7 +147,7 @@ class FormTests(Base):
         import run_report
         self.make()
         logs = json.loads((self.run_dir / 'result.json').read_text())['agents'][0]['logs']
-        for filler in ('/', ':', 'a=', 'password:', 'key '):
+        for filler in ('/', ':', 'a=', 'password:', 'key ', '*', 'password|'):
             with self.subTest(filler=filler):
                 size = run_report.TEXT_LIMIT + 1000
                 (self.run_dir / logs / 'final.txt').write_text((filler * (size // len(filler) + 1))[:size])

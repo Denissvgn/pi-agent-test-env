@@ -411,7 +411,8 @@ names none. It refuses a run that is not sealed or whose record is damaged, and 
 a change summary shows its files with unknown counts. `--output` writes a new file and never replaces one. Every value is
 a Markdown code span, so names and agent text cannot make links, images, tables or mentions. The agent text is filtered by patterns: a value after a strong credential name (password, secret, cookie, API key and
 similar) goes after = or :, a value after a weak name (key, token) goes when it is not a plain number and, after a colon,
-when it looks like a secret; known token shapes, curl user values, Authorization and cookie lines, the endpoint's host names,
+when it looks like a secret, and a value after a strong name followed by a table bar or an arrow goes; known token shapes,
+curl user values, Authorization and cookie lines, the endpoint's host names,
 private addresses and absolute paths go. Words that are not recognised are listed in the report itself. Read the report
 before posting it. The report never shows the check commands or the project path, and lists its own
 limits in a section at its end.

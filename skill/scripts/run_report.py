@@ -40,8 +40,17 @@ SCHEME = re.compile(r'(?i)\b(bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]{8,}')
 # A quoted value ends at its closing quote, an escaped quote does not end it; an unquoted one at the next space.
 VALUE = r'"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])*\'?|[^\s"\'\n]+'
 # NAME=value, NAME: value, "name": "value", export NAME="value"; the name may be quoted.
-ASSIGN = re.compile(r'(?<![\w.-])(?P<name>[A-Za-z][\w.-]{0,127}(?:[ \t][A-Za-z][\w.-]{0,127})?)(?P<quote>["\']?)[ \t]*(?P<sep>[:=])[ \t]*'
+# Markup (* _ ` quotes, and ] ) before the separator) between a name and its separator, and (* _ `) between the
+# separator and the value, is skipped: **Password:** x, `password`: `x`, "API_KEY"] = "x".
+ASSIGN = re.compile(r'(?<![\w.-])(?P<name>[A-Za-z][\w.-]{0,127}(?:[ \t][A-Za-z][\w.-]{0,127})?)(?P<quote>["\']?)'
+                    r'(?P<pre>[*_`"\'\])]{0,4})[ \t]*(?P<sep>[:=])(?!>)[ \t]*(?P<post>[*_`]{0,4})[ \t]*'
                     r'(?P<value>' + VALUE + ')')
+# A strong name followed by a table bar, an arrow (-> => →): the value after it goes. Only strong names: a weak
+# column such as Key keeps its values.
+STRONG_TEXT = (r'[\w.-]{0,64}(?:password|passwd|pwd|passphrase|secret|credential|cookie|'
+               r'(?:api|access|private|auth|refresh)[ _.-]?(?:key|token))[\w.-]{0,64}')
+TABLE = re.compile(r'(?<![\w.-])(?P<name>' + STRONG_TEXT + r')(?P<pre>[*_`"\'\])]{0,4})[ \t]*'
+                    r'(?P<sep>\|+|->|=>|\u2192)[ \t]*(?P<post>[*_`]{0,4})[ \t]*(?P<value>(?!\|)' + VALUE + ')', re.IGNORECASE)
 # --name value and --name=value.
 FLAG = re.compile(r'(?<![\w-])--(?P<name>[A-Za-z][A-Za-z0-9_.-]{0,127})(?P<sep>=|[ \t]+)(?P<value>' + VALUE + ')')
 # Known shapes of tokens, wherever they stand. The repository has no list of its own; these are the public prefixes.
@@ -59,7 +68,7 @@ KNOWN_SHAPES = tuple(re.compile(pattern) for pattern in (
     r'(?<![A-Za-z0-9_-])eyJ[\w-]+\.[\w-]+\.[\w-]+',
 ))
 # curl -u name:value and --user name:value: the value goes.
-CURL_USER = re.compile(r'(?<![\w-])(?:-u|--user)(?:=|[ \t]+)(?P<value>"[^"\n]*"?|\'[^\'\n]*\'?|[^\s"\'\n:]*:[^\s"\'\n]*)')
+CURL_USER = re.compile(r'(?<![\w-])(?:-u|--user)(?:=|[ \t]*)(?P<value>"[^"\n]*"?|\'[^\'\n]*\'?|[^\s"\'\n:]*:[^\s"\'\n]*)')
 # A cookie name: the rest of the line goes.
 COOKIE_LINE = re.compile(r'(?im)(\b[\w.-]{0,64}cookie[\w.-]{0,64}[ \t]*[:=])[^\n]*')
 # A strong name with nothing behind its colon: the next non-empty line is its value (YAML).
@@ -97,8 +106,10 @@ NOTES = (
     'when the name is compound, quoted or upper case, or when the value has 8 or more characters with a digit, or 20 or '
     'more. PASS counts only in a compound name. A cookie line and an Authorization line go to their end; an unquoted '
     'value ends at a space, a quoted one at its closing quote. Known token shapes (GitHub, GitLab, Slack, AWS, Google, '
-    'Hugging Face, npm, Stripe, sk- and JWT) go wherever they stand; curl -u and --user values go; the next line after a '
-    'strong name with nothing behind its colon goes.',
+    'Hugging Face, npm, Stripe, sk- and JWT) go wherever they stand; curl -u and --user values go, with or without a space; '
+    'the next line after a strong name with nothing behind its colon goes. A strong name followed by a table bar, `->`, `=>` or \u2192 '
+    'takes the value after it; a weak name (a column Key) keeps its values. Markup between a name and its separator, and '
+    'between the separator and the value (`**`, `_`, a backtick, quotes), is skipped, and a closing markup character is kept.',
     'Addresses: the endpoint\'s host names, with any subdomain or longer name, and every private or link-local address in '
     'any spelling (leading zeros, IPv4-mapped IPv6), are shown as `<address removed>`; loopback stays. Paths: `/workspace` '
     'is shown relative to the project; an absolute path after a character that is not a word, such as `<`, `>`, `=`, '
@@ -108,7 +119,8 @@ NOTES = (
     'control and invisible characters as escapes such as `\\x1b`.',
     'The run removes the key values it knows from the output it captures, before its final text is written: the agent '
     'text here comes from that cleaned stream. A key shorter than 8 characters is not removed there (key_rules).',
-    'Not recognised: a credential under a name without a strong or weak word; a weak name with a colon and a value of '
+    'Not recognised: a table whose header names a strong word and whose values stand in the rows below (| user | password |); '
+    'a call such as setPassword("x"); a flag with the value glued on, such as mysql -pVALUE; a credential under a name without a strong or weak word; a weak name with a colon and a value of '
     'less than 8 characters or without a digit (token: somevalue); a value that is only digits after a weak name; a '
     'quoted value whose closing quote is missing, which runs to the end of the line; an unquoted value with a space, of '
     'which only the first word goes; an address written as one number (3232235777) or in hexadecimal; a name that resolves '
@@ -308,11 +320,11 @@ def credential_assignment(name: str, quoted: bool, sep: str, value: str) -> bool
         return False
     if is_strong(name):
         return True
-    if numeric(value):
+    if numeric(value.strip('*_`"\'')):
         return False
     if sep == '=':
         return True
-    plain = value.strip('"\'')
+    plain = value.strip('*_`"\'')
     compound = bool(re.search(r'[_.\-]|[a-z][A-Z]', name))
     return (quoted or compound or name.isupper() or (len(plain) >= 8 and any(ch.isdigit() for ch in plain))
             or len(plain) >= 20)
@@ -373,13 +385,24 @@ def agent_text(lab, root: Path, label):
     return body.decode('utf-8', 'backslashreplace'), max(0, size - TEXT_LIMIT)
 
 
+def _closing(value: str) -> str:
+    tail = re.search(r'[*_`]+$', value)
+    return tail.group(0) if tail else ''
+
+
 def _assign(match) -> str:
     if match.group('value').startswith('<credential'):
         return match.group(0)  # already removed by an earlier rule, such as a cookie line
     if not credential_assignment(match.group('name'), bool(match.group('quote')), match.group('sep'),
                                  match.group('value')):
         return match.group(0)
-    return match.string[match.start():match.start('value')] + CREDENTIAL
+    return match.string[match.start():match.start('value')] + CREDENTIAL + _closing(match.group('value'))
+
+
+def _table(match) -> str:
+    if not credential_name(match.group('name')) or match.group('value').startswith('<credential'):
+        return match.group(0)
+    return match.string[match.start():match.start('value')] + CREDENTIAL + _closing(match.group('value'))
 
 
 def _next_line(match) -> str:
@@ -451,6 +474,7 @@ class Report:
             text = shape.sub(CREDENTIAL, text)
         text = CURL_USER.sub(lambda match: match.string[match.start():match.start('value')] + CREDENTIAL, text)
         text = NEXT_LINE.sub(_next_line, text)
+        text = TABLE.sub(_table, text)
         text = ASSIGN.sub(_assign, text)
         text = FLAG.sub(_flag, text)
         text = IS_VALUE.sub(_is_value, text)
