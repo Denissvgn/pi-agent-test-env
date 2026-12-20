@@ -21,10 +21,13 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import pi_lab as lab
 import run_report
 from test_run_changes import Base
+from run_report import span
 
 SECRET = 'SECRETPASS'
 KEY = 'sk-LEAKKEY123456789'
 ADDRESS = '10.9.8.7'
+HOST = 'modelserver.lan'
+IPV6 = 'fd00::1'
 FENCE = re.compile(r'^(`{3,})')
 
 
@@ -88,6 +91,24 @@ def tables(markdown):
                 found.append(rows)
                 rows = []
     return found
+
+
+def sections(markdown):
+    """The text under each level-two heading, with fenced blocks kept whole."""
+    found, title, fence = {}, None, None
+    for line in markdown.split('\n'):
+        match = FENCE.match(line)
+        if fence is None and match:
+            fence = match.group(1)
+        elif fence is not None and line.strip() == fence:
+            fence = None
+        elif fence is None and line.startswith('## '):
+            title = line[3:]
+            found[title] = []
+            continue
+        if title is not None:
+            found[title].append(line)
+    return {key: '\n'.join(lines) for key, lines in found.items()}
 
 
 def bare(cell):
@@ -168,20 +189,20 @@ class ReportTests(Base):
         self.assertIn('fail', check_rows[0][1])
 
     def test_no_credential_path_or_address_in_a_hostile_fixture(self):
-        # Hostile values in every place a report could show them: endpoint, agent and check names, file names,
-        # image, verdict, scope, the agent's text and the plan. None may reach the report.
+        # Hostile values in every place a report could show them: the endpoint (user information, a host name, an IPv6
+        # literal), agent, check and file names, image, verdict, scope, the agent's text. None may reach the report.
         self.make()
-        url = f'http://user:{SECRET}@{ADDRESS}:8000/v1'
+        url = f'http://user:{SECRET}@{HOST}:8443/v1'
         result_path = self.run_dir / 'result.json'
         result = json.loads(result_path.read_text())
         result['endpoint']['model'] = f'model-{KEY}-@someone'
-        for route in result['endpoint']['routes'].values():
-            route['url'] = url
-        result['agents'][0]['name'] = f'dev [link](https://{ADDRESS}/x) @someone'
-        result['checks'][0]['name'] = f'oracle|`<img src=x onerror=1>`\x1b[31m'
+        result['endpoint']['routes']['base_url']['url'] = url
+        result['endpoint']['routes']['host_base_url']['url'] = f'http://[{IPV6}]:8000/v1'
+        result['agents'][0]['name'] = f'dev [link](https://{ADDRESS}/x) @{HOST}'
+        result['checks'][0]['name'] = f'oracle|`<img src=x onerror=1>`\x1b[31m {IPV6}'
         result['image']['reference'] = f'https://user:{SECRET}@registry.example/img'
         result['verdict']['reason'] = 'completed\u202e <b>x</b>'
-        result['scope'] = f'Only checks; key {KEY}; under {self.home}/x and {self.top}/y'
+        result['scope'] = f'Only checks; key {KEY}; under {self.home}/x and {self.top}/y; {ADDRESS}:8000'
         result['host'] = {'native_platform': 'linux/arm64 <b>', 'selected_platform': 'linux/arm64'}
         result_path.write_text(json.dumps(result))
         plan_path = self.run_dir / 'plan.json'
@@ -190,25 +211,31 @@ class ReportTests(Base):
         plan_path.write_text(json.dumps(plan))
         changes_path = self.run_dir / 'changes.json'
         changes = json.loads(changes_path.read_text())
-        renames = {'edit.txt': 'x|pipe`tick<img src=x>@someone.txt', 'gone.txt': 'a\nnewline\x1b.txt',
-                   'new/added.txt': 'new/[link](evil.example)@someone.md', 'tool.sh': 'n' * 3010 + '.sh'}
+        renames = {'edit.txt': 'x|pipe`tick<img src=x>@someone.txt', 'gone.txt': f'{HOST.upper()}-[{IPV6}]:8000.txt',
+                   'new/added.txt': 'new/[link](evil.example)@someone.md', 'tool.sh': 'n' * 3000 + '.sh'}
         changes_path.write_text(json.dumps({renames.get(name, name): value for name, value in changes.items()}))
         agent_text = [f'Reviewer note: see {url} and https://user:{SECRET}@host.example/x',
                       f'Authorization: Bearer {KEY}', f'password={SECRET}', f'{self.home}/private/notes.txt',
-                      f'{self.top}/elsewhere/file', '/Users/example/private/file', 'colour \x1b[31mred\x07 bell',
-                      '\u202eright to left', '`ticks` and | pipes', '<img src="x">', '[link](evil.example)', '@someone',
-                      'x' * 5000]
+                      f'{self.top}/elsewhere/file', '/srv/archive/private/file', '/workspace/src/app.py',
+                      '/workspace', '/workspace-old/x', '/opt/pi-control/segments/x.json', '/tmp/leftover',
+                      f'connect {HOST}:8443, {ADDRESS}:8000, [{IPV6}]:8000, {HOST.upper()}, 10.1.2.3 and 127.0.0.1:9000',
+                      'colour \x1b[31mred\x07 bell', '\u202eright to left', '`ticks` and | pipes', '<img src="x">',
+                      '[link](evil.example)', '@someone', 'x' * 5000]
         agent_text += [f'row {number}' for number in range(260)]
         agent_text[250] = f'line 250 holds {KEY}'
         (self.run_dir / result['agents'][0]['logs'] / 'final.txt').write_text('\n'.join(agent_text))
         code, markdown = self.render()
         self.assertEqual(code, 0, self.err)
         self.assert_structure(markdown)
-        # Markup from the agent may appear, but only inside code spans and fences; assert_structure checks that.
-        for forbidden in (SECRET, KEY, ADDRESS, 'user:', 'https://', 'http://', str(self.home), str(self.top),
-                          '/Users/example', '\x1b', '\x07', '\u202e', 'n' * 301, 'row 259', 'line 250',
-                          'registry.example'):
-            self.assertNotIn(forbidden, markdown, f'{forbidden!r} leaked into the report')
+        lowered = markdown.lower()
+        for forbidden in (SECRET, KEY, ADDRESS, '10.1.2.3', IPV6, HOST, 'user:', 'https://', 'http://', str(self.home),
+                          str(self.top), '/srv/archive', '/opt/pi-control', '/tmp/leftover', '\x1b',
+                          '\x07', '\u202e', 'n' * 301, 'row 259', 'line 250', 'registry.example'):
+            self.assertNotIn(forbidden.lower(), lowered, f'{forbidden!r} leaked into the report')
+        # Loopback and the host alias of the containers may stay; a path under /workspace is shown relative.
+        self.assertNotIn('/workspace', sections(markdown)['What the agents wrote'])
+        self.assertIn('127.0.0.1:9000', markdown)
+        self.assertIn('src/app.py', markdown)
         self.assertIn('row 100', markdown)
         self.assertNotIn('row 200', markdown)
         self.assertIn('x|pipe', markdown.replace('\\|', '|'))
@@ -260,6 +287,81 @@ class ReportTests(Base):
         self.assertTrue(done.stdout.startswith('# Run report'), done.stdout[:200])
         self.assertEqual(done.stderr, '')
         self.assertNotIn(str(self.top), done.stdout)
+
+    def test_stages_and_checks_show_termination_and_stage_access(self):
+        self.make()
+        result_path = self.run_dir / 'result.json'
+        result = json.loads(result_path.read_text())
+        result['agents'][0]['process']['termination_reason'] = 'completed'
+        result['checks'][0]['process']['termination_reason'] = 'cleanup_error'
+        result_path.write_text(json.dumps(result))
+        code, markdown = self.render()
+        self.assertEqual(code, 0, self.err)
+        stage = next(rows for rows in tables(markdown) if rows[0][0] == 'Stage')
+        self.assertEqual(stage[0][9], 'Termination')
+        self.assertEqual(bare(stage[1][9]), 'completed')
+        self.assertEqual(bare(stage[0][3]), 'Access')
+        self.assertEqual(bare(stage[1][3]), 'rw')
+        check = next(rows for rows in tables(markdown) if rows[0][0] == 'Check')
+        self.assertEqual(check[0][4], 'Termination')
+        self.assertEqual(bare(check[1][4]), 'cleanup_error')
+        self.assertNotIn('none per stage', markdown)
+
+    def test_reviewer_section_names_no_stage_and_every_text_sits_under_what_the_agents_wrote(self):
+        self.make()
+        code, markdown = self.render()
+        self.assertEqual(code, 0, self.err)
+        found = sections(markdown)
+        reviewer = found['Reviewer findings']
+        self.assertIn("Reviewer findings are the reviewer agent's text; they are not parsed into approval.", reviewer)
+        self.assertIn('does not mark which agent stage', reviewer)
+        self.assertNotIn('```', reviewer)
+        self.assertIn('synthetic', found['What the agents wrote'])
+
+    def test_access_is_unknown_when_the_plan_does_not_match_the_sealed_result(self):
+        self.make()
+        plan_path = self.run_dir / 'plan.json'
+        plan = json.loads(plan_path.read_text())
+        plan['agents'][0]['access'] = 'ro'
+        plan_path.write_text(json.dumps(plan))
+        code, markdown = self.render()
+        self.assertEqual(code, 0, self.err)
+        stage = next(rows for rows in tables(markdown) if rows[0][0] == 'Stage')
+        self.assertEqual(stage[1][3], 'unknown')
+        self.assertIn('The plan of this run does not match the sealed result', sections(markdown)['Reviewer findings'])
+
+    def test_a_run_without_a_change_summary_shows_its_files_and_unknown_counts(self):
+        # The shape of a run that has changes.json but no `changes`, verdict, usage, host or network in result.json.
+        self.make()
+        result_path = self.run_dir / 'result.json'
+        result = json.loads(result_path.read_text())
+        for key in ('changes', 'verdict', 'usage_summary', 'host', 'network'):
+            result.pop(key)
+        result_path.write_text(json.dumps(result))
+        code, markdown = self.render()
+        self.assertEqual(code, 0, self.err)
+        self.assertNotIn('No change was recorded', markdown)
+        changed = next(rows for rows in tables(markdown) if rows[0][0] == 'Path')
+        self.assertEqual(sorted(bare(row[0]) for row in changed[1:]),
+                         sorted(json.loads((self.run_dir / 'changes.json').read_text())))
+        self.assertIn('Recorded counts: unknown', markdown)
+        self.assertIn('Omitted paths: unknown', markdown)
+        outcome = next(rows for rows in tables(markdown) if rows[0][0] == 'Field')
+        self.assertEqual([row[1] for row in outcome if row[0] == 'Verdict'], ['unknown'])
+        self.assertEqual([row[1] for row in outcome if row[0] == 'Workspace'], [span('isolated-copy')])
+
+    def test_stdout_that_is_not_utf8_does_not_fail(self):
+        self.make()
+        changes_path = self.run_dir / 'changes.json'
+        changes = json.loads(changes_path.read_text())
+        changes['résumé 日本.txt'] = changes.pop('edit.txt')
+        changes_path.write_text(json.dumps(changes))
+        env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONIOENCODING': 'ascii'}
+        done = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'pi_lab.py'), 'report', '--run', str(self.run_dir)],
+                              env=env, capture_output=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('résumé 日本.txt'.encode('utf-8'), done.stdout)
+        self.assertEqual(done.stderr, b'')
 
     def test_escaping_keeps_markup_and_pipes_inside_the_cell(self):
         for text in ('plain', 'a|b', 'tick`s', '`', '<img src=x>', '[link](x)', '@someone', 'trail\\', ''):

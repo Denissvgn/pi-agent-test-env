@@ -1,21 +1,23 @@
 """`report`: a Markdown account of one sealed run, for a pull request or for a user.
 
-The report is built from result.json of the run (sealed), from changes.json when the run recorded a change, and from
-the text that each agent stage wrote. It shows the fields that render() names and nothing else: no trace, log, plan
-or endpoint file is read, and nothing is recomputed.
+The report is built from result.json of the run (sealed), from changes.json when the run has one, from the text that
+each agent stage wrote, and from plan.json for each agent's access, but only when plan.json matches plan_sha256 of the
+sealed result. It shows the fields that render() names and nothing else; nothing is recomputed from traces.
 
-Every value and every name is written as a Markdown code span, so text from an agent, a file name or a check name
-is shown as text: it cannot be a link, an image, a mention or a table break. The agent's text is quoted in a fence,
-which is literal too. Before anything is shown, the runner's own rule removes web addresses and the values of the
-secrets it knows; this module adds the forms listed in NOTES. Paths are shown relative to the run directory.
+Every value and every name is written as a Markdown code span, so text from an agent, a file name or a check name is
+shown as text: it cannot be a link, an image, a mention or a table break. The agent's text is quoted in a fence, which
+is literal too. Before anything is shown, the runner's own rule removes web addresses and the values of the secrets it
+knows; this module adds the forms listed in NOTES.
 """
 from pathlib import Path
+import ipaddress
 import os
 import re
 import sys
 
 import application_credentials
 from diagnostics import LabError, failure_text
+import provenance
 import run_changes
 import secret_store
 
@@ -25,30 +27,46 @@ CELL_LIMIT = 300  # Characters of one value in a table.
 LINE_LIMIT = 2000  # Characters of one quoted line.
 CREDENTIAL = '<credential removed>'
 PATH = '<path removed>'
+ADDRESS = '<address removed>'
+NOT_APPLICABLE = 'not applicable'
+# Hosts that may stay in a report: the loopback names and the one the containers use for the host.
+KEPT_HOSTS = frozenset(('localhost', 'host.docker.internal'))
 NAMED = re.compile(r'(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|authorization|password|passwd|secret|token|'
                    r'cookie)\b(\s*[:=]\s*)\S+')
 BEARER = re.compile(r'(?i)\bbearer\s+\S+')
 KEY_SHAPE = re.compile(r'\bsk-[A-Za-z0-9_-]{8,}')
 USER_INFO = re.compile(r'(?<![\w.+-])[^\s/:@<>]+:[^\s/@<>]+@(?=[\w.\[-])')
+# The project inside a container is /workspace; a path there is shown relative to the project.
+WORKSPACE = re.compile(r'(?<![\w~.<>/-])/workspace((?:/[^\s\'"`<>|()\[\]{},;]*)?)(?![\w.-])')
+IPV4 = re.compile(r'(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])')
+IPV6 = re.compile(r'(?<![\w:.])(?:[0-9A-Fa-f]{0,4}:){2,}[0-9A-Fa-f]{0,4}(?![\w:.])')
 # An absolute path: a slash that does not follow a word, so `and/or` and `a/b` are left alone.
 ABSOLUTE = re.compile(r'(?<![\w~.<>])/[^\s\'"`<>|()\[\]{},;]+')
 TICKS = re.compile(r'`+')
+SENTENCE_TEXT = "Reviewer findings are the reviewer agent's text; they are not parsed into approval."
 
 NOTES = (
-    'Only the sealed result of the run, its change record and the text its agent stages wrote are read. No trace, '
-    'log, plan or endpoint file is read.',
-    'Never shown: the address of the model server, environment values, check commands, the project path, the run '
-    'directory path and any key.',
+    'Read: result.json of the run (sealed), changes.json, the text each agent stage wrote, and plan.json for each '
+    'agent\'s access, but only when plan.json matches plan_sha256 of the sealed result. No trace, log or endpoint file '
+    'is read.',
+    'Never shown: the address of the model server, any other host name or address that the endpoint of the run names, '
+    'environment values, check commands, the project path, the run directory path and any key.',
     'Removed from text that is shown: web addresses (shown as `<REDACTED>`); user information in an address; the value '
     'after a name such as key, token, secret, password or cookie, and after the word Bearer; a token that starts with '
-    'sk-; the home directory (shown as `~`); the run directory (shown as `.`); every other absolute path (shown as '
-    '`<path removed>`).',
+    'sk-; the home directory (shown as `~`); the run directory (shown as `.`); a path under `/workspace`, which is the '
+    'project in a container, is shown relative to the project; every other absolute path, such as a container path '
+    'under `/opt` or `/tmp`, is shown as `<path removed>`; a private or link-local address, and an endpoint host name, '
+    'are shown as `<address removed>`. Loopback addresses and `host.docker.internal` stay.',
     'Control and invisible characters are shown as escapes such as `\\x1b`, so a line break in a name shows as '
     '`\\x0a`.',
     'Not removed: the rest of the agent text, file names and check names. They are code spans or fenced text, so '
     'markup in them is shown as text, links do not work and nobody is mentioned.',
-    'A credential that appears without one of those names, without the word Bearer and without the sk- form is not '
-    'detected; the report cannot know a key value it was not given.',
+    'Not detected: a credential that appears without one of the names above, without the word Bearer and without the '
+    'sk- form, and an address written in a form other than a dotted IPv4 or colon-separated IPv6 literal or an endpoint '
+    'host name. The report cannot know a value it was not given.',
+    'The sealed record does not mark which agent stage is a reviewer, so the report does not identify one by name.',
+    'A value the record does not hold is shown as `unknown`. Older runs have no change summary, so their counts and '
+    'omitted-path counts are unknown; they are not counted as zero.',
     'Cut: a table value after 300 characters, a quoted line after 2000 characters and the agent text after 200 lines. '
     'Each cut says how much was left out.',
 )
@@ -79,9 +97,9 @@ def command(args) -> int:
     root, markdown = render(lab, args)
     if args.output:
         target = write_output(lab, root, args.output, markdown)
-        print(f'Wrote {lab.printable(str(target))}')
+        run_changes.write_out(f'Wrote {lab.printable(str(target))}\n'.encode('utf-8', 'backslashreplace'))
         return 0
-    sys.stdout.write(markdown)
+    run_changes.write_out(markdown.encode('utf-8', 'backslashreplace'))
     return 0
 
 
@@ -105,15 +123,30 @@ def load(lab, args):
 
 
 def recorded_changes(lab, root: Path, result: dict):
-    """The entries of changes.json and their omitted-path summary; (None, None) when the run recorded no change."""
-    if result.get('changes') is None:
-        return None, None
+    """(entries, omitted). Both None when the run has no change record; omitted None when the record has no summary."""
+    summary = result.get('changes')
     if not os.path.lexists(root / 'changes.json'):
+        if summary is None:
+            return None, None
         raise LabError('The run records a change but has no changes.json', 'change-record-invalid')
     entries = run_changes.read_entries(lab, root)
-    omitted = run_changes.read_omitted(result['changes'])
+    if summary is None:
+        return entries, None
+    omitted = run_changes.read_omitted(summary)
     run_changes.check_summary(run_changes.Run(root, result, entries, omitted))
     return entries, omitted
+
+
+def plan_access(lab, root: Path, result: dict):
+    """The access of each agent stage in plan.json; None when the plan is missing or does not match the sealed result."""
+    try:
+        plan = run_changes.read_record(root, 'plan.json')
+    except LabError:
+        return None
+    facts = result.get('provenance')
+    if not isinstance(plan, dict) or not isinstance(facts, dict) or provenance.digest(plan) != facts.get('plan_sha256'):
+        return None
+    return {task.get('name'): task.get('access') for task in rows_of(plan.get('agents'))}
 
 
 def write_output(lab, root: Path, name: str, markdown: str) -> Path:
@@ -173,8 +206,29 @@ def table(headers: list[str], rows: list[list[str]]) -> list[str]:
     return lines + ['| ' + ' | '.join(row) + ' |' for row in rows]
 
 
+def endpoint_hosts(result: dict) -> list[str]:
+    """The host names and addresses of the endpoint routes in the sealed result, without the ones that may stay."""
+    from urllib.parse import urlsplit
+    hosts = set()
+    for route in (get(result, 'endpoint', 'routes', default={}) or {}).values():
+        url = route.get('url') if isinstance(route, dict) else None
+        try:
+            host = urlsplit(url).hostname if isinstance(url, str) else None
+        except ValueError:
+            host = None
+        if not host or host.lower() in KEPT_HOSTS:
+            continue
+        try:
+            if ipaddress.ip_address(host).is_loopback:
+                continue
+        except ValueError:
+            pass
+        hosts.add(host.lower())
+    return sorted(hosts, key=len, reverse=True)
+
+
 def agent_text(lab, root: Path, label):
-    """The text an agent stage wrote, read without following a link; None when it wrote none."""
+    """The text an agent stage wrote, read without following a link; None when its log directory holds none."""
     if not isinstance(label, str) or label in ('', '.', '..') or '/' in label or '\x00' in label:
         return None
     try:
@@ -189,18 +243,43 @@ def agent_text(lab, root: Path, label):
     return body[:TEXT_LIMIT].decode('utf-8', 'backslashreplace')
 
 
+def _workspace(match) -> str:
+    parts = [part for part in match.group(1).split('/') if part]
+    if any(part in ('.', '..') for part in parts):
+        return PATH
+    return '/'.join(parts) or '.'
+
+
+def _address(match) -> str:
+    """A private or link-local address is removed; loopback and public addresses are not."""
+    token = match.group(0)
+    try:
+        address = ipaddress.ip_address(token)
+    except ValueError:
+        return token
+    return ADDRESS if not address.is_loopback and (address.is_private or address.is_link_local) else token
+
+
 class Report:
     def __init__(self, lab, root: Path, result: dict, entries, omitted):
         self.lab, self.root, self.result = lab, root, result
         self.entries, self.omitted = entries, omitted
+        self.summary = result.get('changes') if isinstance(result.get('changes'), dict) else None
+        self.access = plan_access(lab, root, result)
+        self.hosts = endpoint_hosts(result)
         self.redactor = application_credentials.Redactor(secret_store.diagnostic_secrets())
         self.homes = sorted({str(Path.home()), os.path.expanduser('~')} - {'', '/'}, key=len, reverse=True)
 
     def scrub(self, text: str) -> str:
         text = failure_text(text, self.redactor)
+        text = WORKSPACE.sub(_workspace, text)
         text = text.replace(str(self.root) + '/', '').replace(str(self.root), '.')
         for home in self.homes:
             text = text.replace(home + '/', '~/').replace(home, '~')
+        for host in self.hosts:
+            text = re.sub(r'(?<![\w.])' + re.escape(host) + r'(?!\w|\.\w)', ADDRESS, text, flags=re.IGNORECASE)
+        text = IPV4.sub(_address, text)
+        text = IPV6.sub(_address, text)
         text = BEARER.sub('Bearer ' + CREDENTIAL, text)
         text = NAMED.sub(lambda match: match.group(1) + match.group(2) + CREDENTIAL, text)
         text = KEY_SHAPE.sub(CREDENTIAL, text)
@@ -229,6 +308,7 @@ class Report:
         out += self.stages()
         out += self.checks()
         out += self.changed_files()
+        out += self.agents_wrote()
         out += self.reviewer()
         out += self.limits()
         out += self.environment()
@@ -263,24 +343,28 @@ class Report:
         usage = self.usage()
         agents = rows_of(self.result.get('agents'))
         checks = {row.get('logs') for row in rows_of(self.result.get('checks'))}
+        labels = {agent.get('logs') for agent in agents}
         rows = []
         for agent in agents:
-            label = agent.get('logs')
-            stats = usage.get(label, {})
+            stats = usage.get(agent.get('logs'), {})
+            access = code(self.access.get(agent.get('name'))) if self.access is not None else 'unknown'
             rows.append([code(agent.get('name')), code(stats.get('kind', 'agent')),
-                         code(get(self.result, 'endpoint', 'model')), code(stats.get('turns')),
+                         code(get(self.result, 'endpoint', 'model')), access, code(stats.get('turns')),
                          code(get(stats, 'tokens', 'input')), code(get(stats, 'tokens', 'output')),
                          code(stats.get('wall_seconds')), code(get(agent, 'process', 'exit_code')),
+                         code(get(agent, 'process', 'termination_reason')),
                          code('verified' if agent.get('invocation_verified') is True else 'not verified')])
         for label, stats in usage.items():
-            if label not in checks and label not in {agent.get('logs') for agent in agents}:
-                rows.append([code(label), code(stats.get('kind')), '-', code(stats.get('turns')),
-                             code(get(stats, 'tokens', 'input')), code(get(stats, 'tokens', 'output')),
-                             code(stats.get('wall_seconds')), '-', '-'])
-        return ['## Stages', '', *table(['Stage', 'Kind', 'Model', 'Turns', 'Input tokens', 'Output tokens',
-                                         'Wall seconds', 'Exit code', 'Invocation'], rows), '',
-                'The record holds one termination reason for the whole run (see Outcome) and none per stage. '
-                'A token count or a time that the run did not measure is shown as unknown.', '']
+            if label not in checks and label not in labels:
+                rows.append([code(label), code(stats.get('kind')), NOT_APPLICABLE, NOT_APPLICABLE,
+                             code(stats.get('turns')), code(get(stats, 'tokens', 'input')),
+                             code(get(stats, 'tokens', 'output')), code(stats.get('wall_seconds')), 'unknown',
+                             'unknown', NOT_APPLICABLE])
+        headers = ['Stage', 'Kind', 'Model', 'Access', 'Turns', 'Input tokens', 'Output tokens', 'Wall seconds',
+                   'Exit code', 'Termination', 'Invocation']
+        return ['## Stages', '', *table(headers, rows), '',
+                'Access is the access the stage had in the sealed plan: `ro` or `rw`. Termination is the reason its '
+                'process record gives. A value the record does not hold is shown as unknown.', '']
 
     def checks(self) -> list[str]:
         code = self.code
@@ -292,26 +376,35 @@ class Report:
             outcome = scorer.get('task_status') if status == 'completed' and scorer.get('task_status') else status
             rows.append([code(check.get('name')), code(outcome), code(get(check, 'process', 'exit_code')),
                          code(usage.get(check.get('logs'), {}).get('wall_seconds')),
+                         code(get(check, 'process', 'termination_reason')),
                          code(f'{check.get("logs")}/') if isinstance(check.get('logs'), str) else code(None)])
-        return ['## Checks', '', *table(['Check', 'Result', 'Exit code', 'Wall seconds', 'Log'], rows), '']
+        headers = ['Check', 'Result', 'Exit code', 'Wall seconds', 'Termination', 'Log']
+        return ['## Checks', '', *table(headers, rows), '']
 
     def changed_files(self) -> list[str]:
         code = self.code
         out = ['## Changed files', '']
         if self.entries is None:
-            out += ['No change was recorded: the run kept no copy of a project to compare '
+            out += ['This run has no change record: changes.json is absent '
                     f'(workspace mode {code(self.result.get("workspace_mode"))}).', '']
             return out
         rows = [[code(entry.path), code(self.label(entry))] for entry in self.entries]
         out += table(['Path', 'Change'], rows)
-        counts = self.result.get('changes') if isinstance(self.result.get('changes'), dict) else {}
-        out += ['', 'Recorded counts: ' + ', '.join(f'{name} {code(counts.get(key))}' for name, key in (
-            ('added', 'added'), ('modified', 'modified'), ('deleted', 'deleted'), ('mode only', 'mode_only'),
-            ('type changed', 'type_changed'), ('links', 'links'))) + '.']
-        if self.omitted and self.omitted.get('total'):
+        if self.summary is None:
+            out += ['', 'Recorded counts: unknown. This run has no change summary in its result, so no counts are '
+                    'recorded for it.', '']
+        else:
+            counts = self.summary
+            out += ['', 'Recorded counts: ' + ', '.join(f'{name} {code(counts.get(key))}' for name, key in (
+                ('added', 'added'), ('modified', 'modified'), ('deleted', 'deleted'), ('mode only', 'mode_only'),
+                ('type changed', 'type_changed'), ('links', 'links'))) + '.', '']
+        if self.summary is None:
+            out += ['Omitted paths: unknown, because this run has no change summary.', '']
+        elif self.omitted and self.omitted.get('total'):
             rules = ', '.join(f'{code(rule)} {code(count)}' for rule, count in self.omitted['rules'].items())
-            out += [f'The change record leaves out {code(self.omitted["total"])} path(s) by rule: {rules or "none named"}.']
-        return out + ['']
+            out += [f'The change record leaves out {code(self.omitted["total"])} path(s) by rule: '
+                    f'{rules or "none named"}.', '']
+        return out
 
     @staticmethod
     def label(entry) -> str:
@@ -325,19 +418,19 @@ class Report:
             return 'mode only'
         return 'modified'
 
-    def reviewer(self) -> list[str]:
+    def agents_wrote(self) -> list[str]:
         code = self.code
-        out = ['## Reviewer findings', '',
-               "Reviewer findings are the reviewer agent's text; they are not parsed into approval.", '']
+        out = ['## What the agents wrote', '']
         agents = rows_of(self.result.get('agents'))
         if not agents:
             return out + ['No agent stage is recorded.', '']
         for agent in agents:
             label = agent.get('logs')
-            out += [f'### {code(agent.get("name"))}', '']
+            access = self.access.get(agent.get('name')) if self.access is not None else None
+            out += [f'### {code(agent.get("name"))}', '', f'Access in the sealed plan: {code(access)}.', '']
             text = agent_text(self.lab, self.root, label)
             if text is None:
-                out += ['No text was recorded for this stage.', '']
+                out += ['The log directory of this stage holds no `final.txt`.', '']
                 continue
             lines = [self.clean(line) for line in text.splitlines()]
             shown = [line[:LINE_LIMIT] + (f' [line cut: {len(line) - LINE_LIMIT} more characters]'
@@ -347,6 +440,15 @@ class Report:
                 out += [f'Only the first {QUOTE_LINES} of {len(lines)} lines are quoted; the rest is in '
                         f'{code(f"{label}/final.txt")}.', '']
         return out
+
+    def reviewer(self) -> list[str]:
+        out = ['## Reviewer findings', '', SENTENCE_TEXT, '']
+        if self.access is None:
+            return out + ['The plan of this run does not match the sealed result, so the access of each stage is '
+                          'unknown. No reviewer is named here.', '']
+        return out + ['The sealed record does not mark which agent stage, if any, is a reviewer, and the report does '
+                      'not guess one from a name. Nothing is placed here; the text of every agent stage is under '
+                      'What the agents wrote.', '']
 
     def limits(self) -> list[str]:
         code = self.code
@@ -376,3 +478,4 @@ class Report:
             ['Network mode', code(get(result, 'network', 'mode'))],
         ]
         return ['## Environment', '', *table(['Field', 'Value'], rows), '']
+
