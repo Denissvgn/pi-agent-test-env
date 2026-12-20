@@ -39,7 +39,9 @@ def snapshot(root: Path) -> dict:
     return found
 
 
-def run_installer(*arguments, script=SCRIPT, cwd=None):
+def run_installer(*arguments, script, cwd=None):
+    """The exporter of `script`: always a copy made by a test, never the repository around these tests (which may be an
+    export without .git, and which the installer must not be started in)."""
     return subprocess.run([sys.executable, str(script), *arguments], capture_output=True, text=True, cwd=cwd,
                           env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
 
@@ -53,10 +55,14 @@ class InstallOnlyTests(unittest.TestCase):
         self.output = self.temp / 'output'
         self.project.mkdir()
         self.output.mkdir()
+        self.base = self.checkout_copy('base')  # the source of every test that does not need a second one
 
     def install_only(self, harness):
-        return run_installer('--install', harness, '--install-only', '--target-dir', str(self.project),
-                             '--output-dir', str(self.output))
+        return self.install_from(self.base, harness, self.project)
+
+    def plain_install(self, harness='codex', target=None, *extra, root=None):
+        return run_installer('--install', harness, '--target-dir', str(target or self.project), '--output-dir', str(self.output),
+                             *extra, script=(root or self.base) / 'skill/scripts/export_skill.py')
 
     def checkout_copy(self, name='checkout') -> Path:
         """A copy shaped like this project's checkout (skill/, .git, tools/check_package.py), with a STALE manifest:
@@ -93,8 +99,7 @@ class InstallOnlyTests(unittest.TestCase):
         root = self.checkout_copy()
         manifest = root / 'skill/MANIFEST.sha256'
         before = manifest.read_bytes()
-        done = run_installer('--install', 'codex', '--target-dir', str(self.project), '--output-dir', str(self.output),
-                             script=root / 'skill/scripts/export_skill.py')
+        done = self.plain_install(root=root)
         self.assertIn(done.returncode, (0, 1), done.stderr)
         self.assertNotEqual(manifest.read_bytes(), before)
 
@@ -103,25 +108,25 @@ class InstallOnlyTests(unittest.TestCase):
             with self.subTest(harness=harness):
                 shutil.rmtree(self.project)
                 self.project.mkdir()
-                before_source, before_output = snapshot(SKILL), snapshot(self.output)
+                before_source, before_output = snapshot(self.base / 'skill'), snapshot(self.output)
                 done = self.install_only(harness)
                 self.assertEqual(done.returncode, 0, done.stderr)
-                self.assertEqual(snapshot(SKILL), before_source)
+                self.assertEqual(snapshot(self.base / 'skill'), before_source)
                 self.assertEqual(snapshot(self.output), before_output)
                 self.assertEqual(sorted(p.name for p in self.output.iterdir()), [])
 
     def test_the_claude_command_file_is_written_into_the_target_only(self):
         # The claude harness also needs its command file; it is written next to the link, in the target project.
-        before_source = snapshot(SKILL)
+        before_source = snapshot(self.base / 'skill')
         self.assertEqual(self.install_only('claude').returncode, 0)
         command = self.project / '.claude/commands/pi-agent-test-env.md'
         self.assertTrue(command.is_file() and not command.is_symlink())
-        self.assertEqual(snapshot(SKILL), before_source)
+        self.assertEqual(snapshot(self.base / 'skill'), before_source)
 
     def test_without_install_only_the_same_command_writes_archives_into_the_output(self):
         # Negative control: the same command line without --install-only changes the output directory.
         before_output = snapshot(self.output)
-        done = run_installer('--install', 'codex', '--target-dir', str(self.project), '--output-dir', str(self.output))
+        done = self.plain_install()
         self.assertIn(done.returncode, (0, 1), done.stderr)
         self.assertNotEqual(snapshot(self.output), before_output)
         self.assertTrue(any(p.suffix == '.zip' for p in self.output.iterdir()))
@@ -134,7 +139,7 @@ class InstallOnlyTests(unittest.TestCase):
         other = self.temp / 'elsewhere'
         other.mkdir()
         cases = {
-            'link to this checkout': lambda: target.symlink_to(SKILL),
+            'link to this checkout': lambda: target.symlink_to(self.base / 'skill'),
             'link elsewhere': lambda: target.symlink_to(other),
             'directory': lambda: (target.mkdir(), (target / 'keep').write_text('kept')),
             'file': lambda: target.write_text('kept'),
@@ -159,7 +164,7 @@ class InstallOnlyTests(unittest.TestCase):
     def test_a_missing_target_is_one_line_and_creates_nothing(self):
         absent = self.temp / 'absent'
         before = snapshot(self.temp)
-        done = run_installer('--install', 'codex', '--install-only', '--target-dir', str(absent), '--output-dir', str(self.output))
+        done = self.install_from(self.base, 'codex', absent)
         self.assertEqual(done.returncode, 1)
         self.assertNotIn('Traceback', done.stderr)
         self.assertEqual(len(done.stderr.strip().splitlines()), 1, done.stderr)
@@ -167,17 +172,18 @@ class InstallOnlyTests(unittest.TestCase):
 
     def test_install_only_needs_an_explicit_target_outside_the_checkout(self):
         # Refused before anything is written: no target, the checkout root, the skill source, and a folder inside either.
-        checkout = SKILL.parent
-        before = snapshot(SKILL)
-        for arguments in ([], ['--target-dir', str(checkout)], ['--target-dir', str(SKILL)],
-                          ['--target-dir', str(SKILL / 'scripts')], ['--target-dir', str(checkout / 'tools')]):
+        checkout, skill = self.base, self.base / 'skill'
+        before = snapshot(checkout)
+        for arguments in ([], ['--target-dir', str(checkout)], ['--target-dir', str(skill)],
+                          ['--target-dir', str(skill / 'scripts')], ['--target-dir', str(checkout / 'tools')]):
             with self.subTest(arguments=arguments):
-                done = run_installer('--install', 'claude', '--install-only', *arguments, '--output-dir', str(self.output))
+                done = run_installer('--install', 'claude', '--install-only', *arguments, '--output-dir', str(self.output),
+                                     script=skill / 'scripts/export_skill.py')
                 self.assertEqual(done.returncode, 2, done.stderr)
                 self.assertNotIn('Traceback', done.stderr)
                 wanted = 'requires --target-dir' if not arguments else 'refuses a target'
                 self.assertIn(wanted, done.stderr)
-        self.assertEqual(snapshot(SKILL), before)
+        self.assertEqual(snapshot(checkout), before)
         self.assertFalse((checkout / '.claude').exists())
 
     def refused(self, root: Path, target) -> None:
@@ -282,7 +288,7 @@ class InstallOnlyTests(unittest.TestCase):
         self.assertIn('refuses a target', refused.stderr)
 
     def test_install_only_needs_install(self):
-        done = run_installer('--install-only')
+        done = run_installer('--install-only', script=self.base / 'skill/scripts/export_skill.py')
         self.assertEqual(done.returncode, 2)
         self.assertIn('--install-only requires --install', done.stderr)
 

@@ -412,19 +412,41 @@ class PackageDoctorTests(unittest.TestCase):
         self.runner.run(package / 'scripts/pi_lab.py')
         self.assertEqual(tree(package), before)
 
+    def checkout_copy(self) -> Path:
+        """A copy shaped like this project's checkout (skill/ with .git and tools/check_package.py beside it), made here: the
+        repository around the tests may be an export without .git, which is no checkout."""
+        root = self.temp / 'checkout'
+        shutil.copytree(SKILL, root / 'skill', ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store'))
+        (root / '.git').mkdir()
+        (root / 'tools').mkdir()
+        (root / 'tools/check_package.py').write_text('')
+        self.assertTrue(export_skill.is_checkout(root / 'skill'))
+        return root
+
     def test_the_development_checkout_says_what_is_true_about_its_manifest(self):
         # A pull request regenerates the manifest, so "regenerated only for a release" would be wrong.
-        code, rows = self.runner.run()
+        root = self.checkout_copy()
+        code, rows = self.runner.run(root / 'skill/scripts/pi_lab.py')
         detail = rows['package-integrity']['detail']
         self.assertNotIn('only for a release', detail)
         self.assertIn('being edited', detail)
 
     def test_the_checkout_is_a_development_checkout_and_is_not_written(self):
-        before = tree(SKILL)
-        code, rows = self.runner.run()
+        root = self.checkout_copy()
+        before = tree(root)
+        code, rows = self.runner.run(root / 'skill/scripts/pi_lab.py')
         self.assertEqual(rows['package-integrity']['status'], 'ok')
         self.assertIn('development checkout', rows['package-integrity']['detail'])
-        self.assertEqual(tree(SKILL), before)
+        self.assertEqual(tree(root), before)
+
+    def test_without_the_marks_of_a_checkout_the_same_files_are_compared_like_a_package(self):
+        # The control: the same copy without .git is an export; its manifest is compared (and one changed byte is named).
+        root = self.checkout_copy()
+        shutil.rmtree(root / '.git')
+        (root / 'skill/scripts/pi_lab.py').write_bytes((root / 'skill/scripts/pi_lab.py').read_bytes() + b'\n')
+        code, rows = self.runner.run(root / 'skill/scripts/pi_lab.py')
+        self.assertNotIn('development checkout', rows['package-integrity']['detail'])
+        self.assertIn('1 changed: scripts/pi_lab.py', rows['package-integrity']['detail'])
 
 
 if __name__ == '__main__':
