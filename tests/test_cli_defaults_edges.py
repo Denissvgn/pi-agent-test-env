@@ -488,9 +488,61 @@ class ReusedImage(Isolated):
                 tag.assert_called_once_with(['docker', 'image', 'tag', 'sha256:unit', wanted])
 
 
+class Truth(Isolated):
+    """A record and a document say only what is true."""
+
+    def test_only_a_policy_that_a_layer_named_has_a_digest(self):
+        typed = self.write(self.top / 'typed.json', LOW)
+        row = self.key(self.parsed('ensure-image', '--resources', str(typed)), 'resources')
+        self.assertEqual((row['source'], 'sha256' in row), ('command-line', False))
+        os.environ['PI_LAB_RESOURCES'] = str(typed)
+        self.assertEqual(self.key(self.parsed('ensure-image'), 'resources')['sha256'], hashlib.sha256(typed.read_bytes()).hexdigest())
+        text = (ROOT / 'references' / 'SECURITY.md').read_text()
+        self.assertIn('a typed\n`--resources` is read where it is used, as before, and has no digest', text)
+        self.assertIn('for a resource policy that a layer named', (HERE.parent / 'changes' / 'defaults-from-files-and-environment.md').read_text())
+
+    def test_the_record_under_the_switch_says_that_a_session_is_in_use(self):
+        os.environ['PI_LAB_NO_DEFAULTS'] = '1'
+        row = self.key(self.parsed('run'), 'session')
+        self.assertEqual((row['set'], row['source']), (False, 'built-in'))
+        os.environ['PI_LAB_SESSION'] = 'conversation-secret-id'
+        args = self.parsed('run')
+        row = self.key(args, 'session')
+        self.assertEqual((row['set'], row['source'], row['origin']), (True, 'environment', 'PI_LAB_SESSION'))
+        self.assertNotIn('conversation-secret-id', json.dumps(args._cli_defaults))
+        self.assertIsNone(args.session)  # the variable is still read where the session is used, not applied as a layer
+        typed = self.key(self.parsed('run', '--session', 'typed'), 'session')
+        self.assertEqual((typed['set'], typed['source']), (True, 'command-line'))
+
+    def test_a_named_config_file_that_is_missing_is_an_error_also_when_every_key_is_typed(self):
+        elsewhere = str(self.top / 'results')
+        missing = str(self.top / 'nowhere.json')
+        self.assertIn('does not exist', self.refused('status', '--results-dir', elsewhere, '--config', missing))
+        os.environ['PI_LAB_CONFIG'] = missing
+        for argv in (('status',), ('steer', '--message', 'm'), ('cleanup', '--run', 'r')):
+            with self.subTest(argv=argv):
+                self.assertIn('does not exist', self.refused(*argv, '--results-dir', elsewhere))
+        self.assertIn('needs a file name', self.refused('status', '--results-dir', elsewhere, '--config', ''))
+        # an existing file is not read when every key is typed, and a broken user file does not matter either
+        self.write(self.user_path, {'schema': 1, 'image': 5})
+        self.write(self.top / 'config.json', '{ not json')
+        for config in (['--config', str(self.top / 'config.json')], []):
+            if not config:
+                os.environ['PI_LAB_CONFIG'] = str(self.top / 'config.json')
+            for argv in (('status',), ('steer', '--message', 'm'), ('cleanup', '--run', 'r')):
+                with self.subTest(argv=argv, config=bool(config)):
+                    args = self.parsed(*argv, '--results-dir', elsewhere, *config)
+                    self.assertEqual((args.results_dir, args._cli_defaults['files']), (elsewhere, []))
+        # switched off, a named file is not looked at
+        os.environ['PI_LAB_NO_DEFAULTS'] = '1'
+        os.environ['PI_LAB_CONFIG'] = missing
+        self.parsed('status', '--results-dir', elsewhere)
+
+
 class Documents(unittest.TestCase):
     def test_the_upgrade_note_names_the_abbreviations_that_became_ambiguous(self):
-        text = (HERE.parent / 'changes' / 'defaults-from-files-and-environment.md').read_text()
+        text = (HERE.parent / 'changes' / 'default-image-name-upgrade.md').read_text()
+        self.assertTrue(text.startswith('kind: upgrade-note'))
         for abbreviation in ('ensure-image --c', 'browser-check --c', 'run --co', 'apply --c'):
             self.assertIn(abbreviation, text)
 

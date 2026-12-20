@@ -55,7 +55,7 @@ def read(path):
     return json.loads(Path(path).read_text())
 
 
-# A maintainer's defaults files and variables never reach a campaign: every process it starts reads none (see
+# A maintainer's defaults files and variables never reach a campaign: every process that runs pi_lab.py reads none (see
 # references/SECURITY.md, "Defaults from files and the environment").
 NO_DEFAULTS = {'PI_LAB_NO_DEFAULTS': '1'}
 

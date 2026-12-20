@@ -411,6 +411,17 @@ def read_policy(path, label):
     return parse_policy(data, label), hashlib.sha256(data).hexdigest()
 
 
+def require_named_file(args, environ):
+    """The file that --config or PI_LAB_CONFIG names must exist, also when every key is typed and it is not read."""
+    typed = getattr(args, 'config', None)
+    named = typed if typed is not None else environ.get('PI_LAB_CONFIG')
+    if typed is not None and not typed:
+        raise refusal('--config needs a file name')
+    if named and not os.path.lexists(os.path.abspath(os.path.expanduser(named))):
+        raise refusal(f'The config file {os.path.abspath(os.path.expanduser(named))} does not exist',
+                      'Name an existing file with --config or PI_LAB_CONFIG, or leave both unset.')
+
+
 def check_project_resources(path):
     """The resources file of a project file, read once: (path, policy, SHA-256). It lies inside the project, is opened
     without a link, and asks for no more of the host (CPUs, memory, PIDs, jobs, parallel build steps, host budget) than
@@ -464,6 +475,7 @@ class Outcome:
         self.values, self.sources, self.origins, self.files, self.notes, self.patterns = {}, {}, {}, [], [], []
         self.policy = None        # (policy, SHA-256) of the resources file of a layer, read once
         self.no_defaults = False  # PI_LAB_NO_DEFAULTS=1
+        self.session_in_use = None  # under PI_LAB_NO_DEFAULTS=1: the PI_LAB_SESSION that is read where the session is used
 
 
 def resolve(lab, keys, builtin, typed, *, args=None, environ=None, ignore=()):
@@ -481,6 +493,10 @@ def resolve(lab, keys, builtin, typed, *, args=None, environ=None, ignore=()):
                       'Unset PI_LAB_NO_DEFAULTS, or leave out --config.')
     settled = {key for key in typed if key != 'exclude'}
     wanted = [] if outcome.no_defaults else [key for key in keys if key not in ignore and key not in settled]
+    if not wanted and not outcome.no_defaults:
+        require_named_file(args, environ)  # a file that was named and is missing is an error, also when nothing is read
+    if outcome.no_defaults and 'session' in keys and 'session' not in settled and environ.get('PI_LAB_SESSION'):
+        outcome.session_in_use = environ['PI_LAB_SESSION']
     layers = [(BUILT_IN, {key: value for key, value in builtin.items() if key in keys})]
     origins = {BUILT_IN: {}, COMMAND: {key: OPTIONS[key][0] for key in typed}}
     sources = []
@@ -541,6 +557,9 @@ def describe(outcome, keys, *, record=False):
         if key == 'resources' and outcome.policy is not None:
             row['sha256'] = outcome.policy[1]
         if key == 'session':
+            if outcome.session_in_use:
+                # Switched off, but PI_LAB_SESSION is read where the session is used: the record says so.
+                row.update(value=outcome.session_in_use, source=ENVIRONMENT, origin='PI_LAB_SESSION')
             row['set'] = bool(row['value'])
             if record:
                 del row['value']

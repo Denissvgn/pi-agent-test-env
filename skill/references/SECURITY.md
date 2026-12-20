@@ -97,10 +97,11 @@ directory; the user file `defaults.json` in the directory of the saved environme
 and the built-in value. `pi_lab.py defaults show [--format json]` prints each key with its value and where it
 comes from, `run --dry-run` prints the same under `run.defaults`, and `summary.json` and `result.json` of a run
 (also the report of `preflight` and `browser-check`) record it under `cli_defaults`, with the path and the
-SHA-256 of every file that was read and of the resource policy that was used. A session id is not written
+SHA-256 of every file that was read and, for a resource policy that a layer named, of the bytes that were used (a typed
+`--resources` is read where it is used, as before, and has no digest). A session id is not written
 into a record: it says only that a session was set and from which layer (`defaults show` prints it). `exclude` is not last-wins: the patterns of all layers are added, and
 the record says which layer each pattern came from. A missing user or project file is not an error; a file
-named by `--config` or `PI_LAB_CONFIG` that does not exist is.
+named by `--config` or `PI_LAB_CONFIG` that does not exist is, also when every key is typed and the file is not read.
 
 A defaults file is a JSON object with `"schema": 1` and the keys `image`, `platform`, `profile`, `resources`,
 `host_gateway` (true or false), `results_dir`, `network`, `exclude` (a list of patterns) and `session`. A
@@ -166,8 +167,11 @@ every command, and the document that it prints carries both: `results_dir` and `
 (user, project or `--config`) and none of the nine variables is read, so only the command line and the built-in values
 are left, and `--config` is refused. `PI_LAB_SESSION` keeps the meaning that it had before: it is read where a session is
 used. An empty value counts as unset and any value but `1` is refused by a command that takes a default. The record
-(`cli_defaults.no_defaults`) and `defaults show` say it. The campaign tools in `tools/qualification` set it for every
-process they start, so that a maintainer's `defaults.json` cannot change what a campaign launches.
+(`cli_defaults.no_defaults`) and `defaults show` say it, and a `PI_LAB_SESSION` that is in use is recorded as set. The campaign
+tools in `tools/qualification` set it for every process that runs `pi_lab.py` (`pi_release.invoke` and `command`, `parallel.invoke`,
+the environments of `checker_env`, which the indexed campaign uses), so that a maintainer's `defaults.json` cannot change what a
+campaign launches. The processes that run only `docker`, or call the library in-process, read no defaults: only the command line of
+`pi_lab.py` applies them.
 
 | Key | Commands that take it |
 |---|---|
