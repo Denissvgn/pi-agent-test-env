@@ -6,7 +6,8 @@ metadata and source bytes, hashes every upstream file that the reviewed
 registry entry pins, and compares them with the newest reviewed release or
 --base. It writes intake.json, review-packet.md and draft-contract.json to a
 fresh directory; the draft is a registry entry for release_contracts.py whose
-behavior fields are carried over from the base entry, unreviewed.
+behavior fields are carried over from the base entry, unreviewed. A maintainer
+reviews the packet and confirms the draft; tools/pi_release_adopt.py then adds it.
 
 It never installs or executes upstream code and never edits the repository.
 Source drift narrows the review; it does not admit or qualify a release. npm
@@ -320,6 +321,19 @@ def entry_source(release, value):
         else:
             lines.append(f'        {field!r}: {item!r},')
     return '\n'.join(lines + ['    },'])
+
+
+def tool_source_changes(base_entry, value):
+    """What changed among the pinned sources of the built-in tool declarations; empty when nothing did.
+
+    These are the pinned files below TOOLS_DIR and the TypeBox package that builds the
+    schemas. The other pinned files do not declare a tool, and package.json and the
+    lockfile change with every version number.
+    """
+    old, new = ({path: digest for path, digest in item['native_tool_sources'].items()
+                 if path.startswith(TOOLS_DIR + '/')} for item in (base_entry, value))
+    changed = sorted(path for path in old.keys() | new.keys() if old.get(path) != new.get(path))
+    return changed + ['typebox'] * (base_entry['typebox'] != value['typebox'])
 
 
 def newest_reviewed():
@@ -664,6 +678,7 @@ def intake(upstream, target, baseline, *, check_tarball=True, repository=None):
     entry = draft_entry(target, base_entry, after, typebox['status'] == 'unchanged', schema['target_pin'])
     check = registry_check(target, entry)
     report['draft_entry'] = {'unreviewed_fields': [field for field in entry if field not in DERIVED_FIELDS],
+                             'tool_source_changes': tool_source_changes(base_entry, entry),
                              'check': check, 'source': entry_source(target, entry)}
     draft = {
         'schema': 2, 'document_type': 'pi_release_intake_draft', 'status': 'unreviewed-draft',
@@ -673,6 +688,7 @@ def intake(upstream, target, baseline, *, check_tarball=True, repository=None):
                | {'provenance_commits': (npm['provenance'] or {}).get('commits')},
         'registry_entry': entry,
         'unreviewed_fields': report['draft_entry']['unreviewed_fields'],
+        'dropped_pins': {field: [] for field in PIN_FIELDS},
         'registry_check': check,
         'registry_entry_source': report['draft_entry']['source'],
         'open_items': [item['text'] for item in report['findings'] if item['severity'] != 'review'],
@@ -747,8 +763,9 @@ def render_packet(report):
     check = ('As written it loads: `check_registry()` accepts it after the reviewed entries.' if draft['check']['loads']
              else f'As written it does not load: {draft["check"]["reason"]}.')
     lines += ['## Draft registry entry', '',
-              f'Append this to `_REVIEWED` in `skill/runtime/release_contracts.py` once reviewed. The commit, source and '
-              f'package pins and fixture profile come from v{target["release"]}. These fields are carried over from Pi {base["release"]} '
+              'This is `registry_entry` in `draft-contract.json`, as `tools/pi_release_adopt.py` adds it to '
+              f'`skill/runtime/release_contracts.py` once you confirm it. The commit, source and package '
+              f'pins and fixture profile come from v{target["release"]}. These fields are carried over from Pi {base["release"]} '
               f'unreviewed: {", ".join(f"`{field}`" for field in draft["unreviewed_fields"])}. {check}', '',
               '```python', draft['source'], '```', '']
     mentions = report['repository_mentions']
@@ -761,17 +778,20 @@ def render_packet(report):
                                                      for entry in mentions[group]) or 'none'))
         lines.append('')
     release = target['release']
+    changed_tools = draft['tool_source_changes']
+    dump = (f'- [ ] Dump the tool declarations of an image built for {release} (**needs Docker**), because their '
+            f'sources changed ({", ".join(f"`{name}`" for name in changed_tools)}): '
+            f'`python3 tools/pi_tools_dump.py --image IMAGE > /tmp/pi-tools-{release}.json`.' if changed_tools else
+            f'- [x] No tools dump is needed: the sources of the tool declarations are those of Pi {base["release"]}.')
     lines += ['## Review checklist', '',
               f'- [ ] Read every changed pinned file and record behavior changes in a `PI-{release}.md` reference.',
-              '- [ ] Confirm or correct each carried-over field of the draft registry entry.',
-              '- [ ] Resolve every blocking and contract finding above.',
-              '- [ ] Append the reviewed entry to `_REVIEWED` in `skill/runtime/release_contracts.py`.',
-              f'- [ ] Add {release}\'s tool declarations to `_RELEASE_TOOLS` in `skill/runtime/native_tool_contracts.py`, '
-              'checked against a live `getAllTools()` dump of an image built for the release.',
-              f'- [ ] Add `skill/assets/profiles/fixture-lookup/profile.pi-{release}.json` and add {release} to the '
-              '`pi_release` check in `skill/runtime/tool-budget.mjs`.',
-              f'- [ ] Append the output of `python3 tests/test_release_registry.py --freeze {release}` to '
-              '`REVIEWED_IDENTITIES`.',
+              '- [ ] Resolve every blocking and contract finding above, and take each resolved one out of `open_items` in '
+              '`draft-contract.json`. A blocking finding needs a new intake.',
+              '- [ ] Confirm or correct each carried-over field in `registry_entry` there, and take its name out of '
+              '`unreviewed_fields`. Name a pin that you take out on purpose in `dropped_pins`.',
+              dump,
+              '- [ ] Run `python3 tools/pi_release_adopt.py apply --intake DIR' + (' --tools-dump FILE' if changed_tools else '')
+              + '` with the directory of this packet.',
               '- [ ] Update the documentation and `skill/MANIFEST.sha256`, then build exact images and run a native '
               f'campaign with `--release {release}` before any stable claim.', '']
     return '\n'.join(lines)

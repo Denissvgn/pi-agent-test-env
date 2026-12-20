@@ -11,6 +11,9 @@ const TOKEN = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 256 * 1024;
+// BEGIN REVIEWED PI RELEASES (written by the adoption tool from the release registry)
+const PI_RELEASES = ['0.87.1', '1.2.0', '1.5.2'];
+// END REVIEWED PI RELEASES
 let activeGuard;
 const validToken = value => typeof value === 'string' && TOKEN.test(value);
 const validUuid = value => typeof value === 'string' && UUID.test(value);
@@ -53,7 +56,7 @@ function fingerprint(value) {
 function contextValue(value) {
   exact(value, ['schema', 'pi_release', 'scope', 'allowed_tools', 'prepare_arguments',
                 'extension_order_sha256', 'tool_schema_sha256', 'base_url', 'capability']);
-  if (value.schema !== 1 || !['0.87.1', '1.2.0', '1.5.2'].includes(value.pi_release)
+  if (value.schema !== 1 || !PI_RELEASES.includes(value.pi_release)
       || value.base_url !== 'http://pi-application:8081/budget'
       || !validToken(value.capability) || !validToken(value.extension_order_sha256)
       || !validToken(value.tool_schema_sha256)
