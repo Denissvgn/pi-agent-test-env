@@ -372,6 +372,13 @@ score copies were removed and before `result.json` is written, so it counts neit
 nor the later rewrite of `summary.json`, and it does not change when files are added to the run later.
 It is null when the tree could not be measured.
 
+A run that took defaults from files or the environment records them under `cli_defaults` in `summary.json` and
+`result.json` (and in the report of `preflight` and `browser-check`): `keys` has, for each option that the command takes,
+its `value` and its `source` (`built-in`, `user-file`, `project-file`, `config-file`, `environment` or
+`command-line`) and, as `origin`, the file, the variable or the option; `exclude` lists its patterns, each with the
+layer it came from. `files` lists every file that was read with its path and SHA-256, and `fixed_by_compiled_plan`
+the keys that a compiled plan kept. See [Defaults from files and the environment](SECURITY.md#defaults-from-files-and-the-environment).
+
 ## Change record
 
 After the agent stages, and only when every removal was confirmed, the runner

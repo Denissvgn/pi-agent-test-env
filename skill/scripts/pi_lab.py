@@ -61,6 +61,7 @@ import experiments
 import agent_profiles
 import provenance
 import egress
+import cli_defaults
 from usage_contract import combine as combine_usage, summarize as summarize_usage
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'runtime'))
 import key_rules
@@ -71,7 +72,8 @@ from diagnostics import ENVIRONMENT_STATE_CODES, LabError, classify_docker_error
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'runtime'
-DEFAULT_IMAGE = 'pi-agent-tests:core'
+# The name says which Pi release the image is for: the newest reviewed one (an earlier name was pi-agent-tests:core).
+DEFAULT_IMAGE = 'pi-agent-tests:core-%s' % release_contracts.RELEASES[-1]
 DEFAULT_VERSION = ''  # Builds require an explicitly selected, verified Pi version.
 TOOLS = {'read', 'write', 'edit', 'bash', 'grep', 'find', 'ls'}
 EXCLUDES = {'.git', '.pi', '.agents', '.pi-runtime', '.pi-lab', 'node_modules',
@@ -618,7 +620,8 @@ def inspect_image(image: str):
     if getattr(result, 'returncode', 0):
         text = (getattr(result, 'stderr', '') or '') + '\n' + (getattr(result, 'stdout', '') or '')
         if 'no such image' in text.lower():
-            raise LabError(f'Image not present locally: {image}', 'image-missing', remedy('image-missing', image=image))
+            raise LabError(f'Image not present locally: {image}', 'image-missing',
+                           remedy('image-missing', image=image) + cli_defaults.image_hint(sys.modules[__name__], image))
         raise docker_failure('Image inspection failed', getattr(result, 'stderr', '') or text, classify_docker_error(text))
     return result
 
@@ -2038,6 +2041,7 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
     args._attempt_identity={k:attempt.record[k] for k in ('run_id','attempt_id')}
     import resources;resources.describe_holder(run_id=attempt.record['run_id'])
     attempt.record['probe_receipt_contract']=1
+    if getattr(args,'_cli_defaults',None):attempt.record['cli_defaults']=copy.deepcopy(args._cli_defaults)
     attempt.persist()
     try:
         attempt.record['infrastructure']['phase']='admission'
@@ -2549,7 +2553,8 @@ def preflight_only(args):
         egress.finish(sys.modules[__name__], args, network)
     report = {'schema': 1, 'document_type': 'preflight_report', 'run_dir': str(runroot), 'host': host, 'image': image,
               'endpoint': c, 'network': network,
-              'key_source': getattr(args, 'secret_source', ''), 'process': result}
+              'key_source': getattr(args, 'secret_source', ''), 'process': result,
+              **({'cli_defaults': args._cli_defaults} if getattr(args, '_cli_defaults', None) else {})}
     if 'redaction' in result:
         report['redaction'] = result['redaction']
     if result['exit_code']:
@@ -3075,6 +3080,7 @@ def cmd_doctor(args) -> int:
         result = command(['docker', 'image', 'inspect', '--format', '{{.Architecture}}', args.image], required=False)
         if result.returncode:
             add('image', 'fail', f'{args.image} not present locally', 'image-missing', image=args.image)
+            checks[-1]['remedy'] += cli_defaults.image_hint(sys.modules[__name__], args.image)
         else:
             add('image', 'ok', f'{args.image} ({result.stdout.strip()}); run `doctor --probe-image` for a full capability probe')
     else:
@@ -3317,7 +3323,8 @@ def command_line(tokens: list[str]) -> tuple[str, str | None]:
 
 
 def parser():
-    p = ArgumentParser(description=__doc__, epilog=EXIT_CODES_HELP,
+    p = ArgumentParser(description=__doc__, epilog=EXIT_CODES_HELP + ' The image, platform, profile, resources, host gateway, results '
+                       'directory, network, exclusions and session can be set once in files and the environment: `defaults show`.',
                                 formatter_class=partial(argparse.HelpFormatter, max_help_position=32))
     p.add_argument('--version', action=_VersionAction, help='Show the skill version and exit')
     sub = p.add_subparsers(dest='op', required=True, metavar='COMMAND')
@@ -3602,6 +3609,7 @@ def parser():
     import run_cleanup
     run_cleanup.add_arguments(sub, default_lock_file(), default_runs_dir())
     register_command_modules(sub)
+    cli_defaults.add_config_option(sub)
     return p
 
 
@@ -3657,6 +3665,10 @@ def main(argv=None):
     args = parser().parse_args(argv)
     OUTPUT.update(format=getattr(args, 'format', 'text'), op=args.op, document=False)
     args._explicit_options={value.split('=',1)[0] for value in (sys.argv[1:] if argv is None else argv) if value.startswith('--')}
+    try:cli_defaults.apply(sys.modules[__name__],args,parser,sys.argv[1:] if argv is None else argv)
+    except LabError as exc:
+        if json_output() and (document:=cli_defaults.failure_document(args,classify_failure(exc))) is not None:emit_document(document)
+        raise
     import resources;resources.describe_holder(op=args.op)
     handler = getattr(args, 'handler', None)
     if handler is not None:
@@ -3760,7 +3772,8 @@ def browser_check(args):
     report = {'schema': 1, 'document_type': 'browser_admission', 'status': 'BLOCKED',
               'image_reference': args.image, 'host': host, 'evidence': str(root),
               'credentials_supplied': False, 'pi_participant_invocations': 0,
-              'scope': 'Browser DOM/JavaScript and sandbox admission only; no application or model qualification'}
+              'scope': 'Browser DOM/JavaScript and sandbox admission only; no application or model qualification',
+              **({'cli_defaults': args._cli_defaults} if getattr(args, '_cli_defaults', None) else {})}
     save(root / 'browser-admission.json', report)
     try:
         args.frozen_browser_security = browser_security.freeze(args, root / 'browser-security')

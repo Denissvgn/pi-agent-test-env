@@ -195,6 +195,7 @@ def build(lab, args, admitted) -> dict:
             'profile': args.profile,
             'agent_profile': {'id': profile['id'], 'kind': profile['kind']},
             'event_contract': args.event_contract,
+            'defaults': getattr(args, '_cli_defaults', None),
         },
         'plan': plan,
         'workspace': {

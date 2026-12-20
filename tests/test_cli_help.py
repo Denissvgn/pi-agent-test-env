@@ -95,7 +95,7 @@ DESCRIPTIVE_DEFAULTS = {
         'no receipt file', 'no explicit level', 'no overrides', 'no retry', 'no additional images',
         'no revision check', 'the digest-pinned reference in docker/pins.json', 'Dockerfile directory',
         'bundled Dockerfile', 'PI_LAB_CATALOG_DIR or per-user catalog', 'PI_LAB_SECRETS_DIR or per-user store',
-        'PI_LAB_SESSION', 'PI_LAB_SESSION, if set', 'leave session approvals in place',
+        'PI_LAB_SESSION', 'PI_LAB_SESSION, if set', 'PI_LAB_CONFIG, if set', 'leave session approvals in place',
         'saved endpoint', 'saved environment', 'saved environment, if present',
         'saved, session-confirmed environment', 'explicit endpoint or saved environment',
         'use the endpoint or saved environment', 'use the saved environment', 'baseline only',

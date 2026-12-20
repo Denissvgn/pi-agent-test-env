@@ -248,6 +248,12 @@ TABLE = (
            'The command line asks for something the command does not support.',
            ('Read the message, correct the options (a run needs --project and one of --plan or '
             '--compiled-plan) and re-run.')),
+    Reason('invalid-defaults', CONFIGURATION,
+           'A defaults file, a PI_LAB_ variable or a --config option is not valid, or names something it may not set.',
+           ('Fix the file or the variable that the message names, or pass the option on the command line, which '
+            'wins over both. `defaults show` prints what is in effect and where each value comes from. A project '
+            'file (pi-lab.json) may set only profile, resources and exclude; the image, the platform, the network, '
+            'the results directory, host_gateway and the session come from you.')),
     Reason('dry-run-unsupported', CONFIGURATION,
            'A dry run cannot show this run without contacting the host, so it shows nothing.',
            ('Run without --dry-run, or check the plan with `validate-plan`. A dry run cannot show a '
