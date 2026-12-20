@@ -191,7 +191,7 @@ The reviewed Pi releases are **0.87.1, 1.2.0 and 1.5.2**. This walkthrough selec
 but were deferred from this release's qualification. Select the exact release
 explicitly and qualify it before execution.
 The commands below select Apple Silicon's native `linux/arm64`. On an AMD64
-host/daemon, replace it with native `linux/amd64` in every command; native AMD64
+host/daemon, replace it with native `linux/amd64` in the command below; native AMD64
 remains unqualified; its core image is verified in CI with a scripted model. Live
 qualification scope is recorded separately in [QUALIFICATION.md](skill/QUALIFICATION.md).
 
@@ -216,41 +216,58 @@ advisory job, with no extra swap allowance. Requests are capped against Docker's
 allocation. It also bounds the separate BuildKit container used for a build.
 See [resource policy](skill/references/RESOURCES.md).
 
+State the image, the resource policy and the session once, so that the commands below
+need none of those options. The built-in image name is `pi-agent-tests:core-<newest reviewed Pi release>`, which
+is the `$IMAGE` of this walkthrough; the platform is the one of your Docker daemon. The
+resource policy goes into a defaults file and the session into the environment:
+
+```bash
+printf '{"schema": 1, "resources": "%s"}\n' "$SKILL_DIR/assets/resources/low-impact.json" > "$HOME/pi-lab-defaults.json"
+export PI_LAB_CONFIG="$HOME/pi-lab-defaults.json"
+export PI_LAB_SESSION="$SESSION"
+python3 "$SKILL_DIR/scripts/pi_lab.py" defaults show
+```
+
+To keep these defaults for every session, save the file as `defaults.json` in the directory
+of the saved environment (the directory of the path that `env path` prints) instead of naming
+it with `PI_LAB_CONFIG`.
+
+`defaults show` prints every default with the layer it comes from. The layers, from the
+lowest: the built-in value, `defaults.json`, a `pi-lab.json` in the current directory (it
+may set only `profile`, `resources` and `exclude`, because a project can be somebody else's),
+the file named by `--config` or `PI_LAB_CONFIG`, the variables `PI_LAB_IMAGE`,
+`PI_LAB_PLATFORM`, `PI_LAB_PROFILE`, `PI_LAB_RESOURCES`, `PI_LAB_HOST_GATEWAY`,
+`PI_LAB_RESULTS_DIR`, `PI_LAB_NETWORK` and `PI_LAB_SESSION`, and last what you type,
+which always wins. See
+[Defaults from files and the environment](skill/references/SECURITY.md#defaults-from-files-and-the-environment).
+
 ### 4. Qualify tool use, then run the task
 
 Run each command individually and continue only after it succeeds. Start with
 the prerequisite diagnostic:
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" doctor \
-  --image "$IMAGE" --platform linux/arm64 --session "$SESSION" \
-  --resources "$SKILL_DIR/assets/resources/low-impact.json"
+python3 "$SKILL_DIR/scripts/pi_lab.py" doctor
 ```
 
 Check container-to-model reachability:
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" preflight \
-  --image "$IMAGE" --platform linux/arm64 --session "$SESSION" \
-  --resources "$SKILL_DIR/assets/resources/low-impact.json"
+python3 "$SKILL_DIR/scripts/pi_lab.py" preflight
 ```
 
 Make real model calls and verify paired read/write/bash tool use:
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" smoke \
-  --image "$IMAGE" --platform linux/arm64 --session "$SESSION" \
-  --resources "$SKILL_DIR/assets/resources/low-impact.json"
+python3 "$SKILL_DIR/scripts/pi_lab.py" smoke
 ```
 
 Then run the implementer, read-only reviewer and independent unittest checks:
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" run \
-  --image "$IMAGE" --platform linux/arm64 --profile core \
   --project "$SKILL_DIR/examples/python-project" \
-  --plan "$SKILL_DIR/assets/python-feature.plan.json" --session "$SESSION" \
-  --resources "$SKILL_DIR/assets/resources/low-impact.json"
+  --plan "$SKILL_DIR/assets/python-feature.plan.json"
 ```
 
 The original starter project stays unchanged.
@@ -281,6 +298,11 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" apply --project /absolute/path/project
 `--in-place`. It checks everything before it writes, never overwrites a file that the
 run did not copy, and never runs Git. See
 [Showing and applying a change](skill/references/EVALUATION-CONTRACT.md#showing-and-applying-a-change).
+
+Each run keeps its `workspace/` and its logs, and removes its scoring copies once the checks
+are done (`--keep-score-copies` keeps them). `runs list` shows the runs and their size;
+`runs prune --keep N --older-than DAYS` lists the old ones and, with `--yes`, deletes them for
+good. See [Listing, showing and pruning runs](skill/references/EVALUATION-CONTRACT.md#listing-showing-and-pruning-runs).
 
 | Run outcome | Meaning |
 |---|---|

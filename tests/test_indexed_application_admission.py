@@ -183,6 +183,13 @@ class IndexedApplicationTests(authorities.BaseFixture):
                 self.assertEqual(list(self.pool.records),['indexed-worker'])
                 self.assertEqual(self.pool.records['indexed-worker'].resources,self.worker)
 
+    def test_the_record_says_that_indexed_inference_gives_itself_the_host_mapping(self):
+        self.args._cli_defaults={'keys':{'host_gateway':{'value':False,'source':'user-file','origin':'/defaults.json'}}}
+        self.args.host_gateway=False
+        with self.admitted():
+            self.assertIs(self.args.host_gateway,True)
+        self.assertEqual(self.args._cli_defaults['keys']['host_gateway'],{'value':True,'source':'indexed-inference','origin':None})
+
     def test_frozen_api_helper_cannot_silently_resize_to_browser_class(self):
         self.browser_args();self.args._indexed_contract=copy.deepcopy(self.helper);before=copy.deepcopy(self.helper)
         with mock.patch.object(indexed.inference_broker,'owner',side_effect=AssertionError('No broker')):

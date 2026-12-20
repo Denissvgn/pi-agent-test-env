@@ -218,6 +218,7 @@ def pi_lab(work, argv, timeout, key=None):
     """Run the real command line with state of its own; returns its exit code and the document it printed."""
     environment = {name: value for name, value in os.environ.items() if not name.startswith(('PI_LAB_', 'PI_APP_'))}
     environment['PYTHONDONTWRITEBYTECODE'] = '1'
+    environment['PI_LAB_NO_DEFAULTS'] = '1'  # defaults files of whoever runs this say nothing about the platform
     if key:
         environment[KEY_NAME] = key
     argv = [str(item) for item in [*argv, '--resources', RESOURCES, '--lock-file', work / 'state/operation.lock']]

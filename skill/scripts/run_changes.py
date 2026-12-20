@@ -737,8 +737,40 @@ def write_patch(lab, name: str, body: bytes) -> Path:
 
 # apply -------------------------------------------------------------------------------------------
 
+@contextmanager
+def hold_run(lab, args):
+    """A shared lock on the run directory, from before apply reads any record until it has written its own.
+
+    `runs prune` takes an exclusive lock on the same directory before it removes the run, so a run is never
+    applied and removed at once. A run that cannot be found or opened is left to load_run to refuse; a file
+    system without locks gives no lock, and prune looks at apply.json again after its rename."""
+    fd = None
+    try:
+        fd = os.open(lab.find_run_dir(args), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (OSError, LabError):
+        pass
+    try:
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise LabError('Another command is working on this run directory: `runs prune` may be removing it',
+                               'run-busy') from None
+            except OSError:
+                pass
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def apply_run(lab, args, report):
     workspace_patch.check_capabilities()
+    with hold_run(lab, args):
+        _apply_run(lab, args, report)
+
+
+def _apply_run(lab, args, report):
     run = load_run(lab, args)
     project = project_path(lab, args, run)
     report.update(run_id=run.result.get('run_id'), run_dir=str(run.root), run_status=run.result.get('status'),

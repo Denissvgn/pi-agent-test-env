@@ -248,6 +248,12 @@ TABLE = (
            'The command line asks for something the command does not support.',
            ('Read the message, correct the options (a run needs --project and one of --plan or '
             '--compiled-plan) and re-run.')),
+    Reason('invalid-defaults', CONFIGURATION,
+           'A defaults file, a PI_LAB_ variable or a --config option is not valid, or names something it may not set.',
+           ('Fix the file or the variable that the message names, or pass the option on the command line, which '
+            'wins over both. `defaults show` prints what is in effect and where each value comes from. A project '
+            'file (pi-lab.json) may set only profile, resources and exclude; the image, the platform, the network, '
+            'the results directory, host_gateway and the session come from you.')),
     Reason('dry-run-unsupported', CONFIGURATION,
            'A dry run cannot show this run without contacting the host, so it shows nothing.',
            ('Run without --dry-run, or check the plan with `validate-plan`. A dry run cannot show a '
@@ -653,6 +659,16 @@ TABLE = (
            'The change could not be written completely.',
            ('Read apply.json in the run directory: it lists what was applied and what was not. Fix the '
             'cause in the message and restore the project with your version control before you try again.')),
+    Reason('run-busy', INFRASTRUCTURE,
+           'Another `runs prune` works in this results directory, or `runs prune` is removing the run that apply was given.',
+           ('Wait until the other command has ended, then repeat this one. If `runs prune` removed the run, '
+            'it is gone: run the plan again.')),
+    Reason('prune-incomplete', INFRASTRUCTURE,
+           'A run that `runs prune` selected could not be removed completely, or a removal that was cut short could not be finished.',
+           ('Repeat `runs prune --yes`: a run that is only partly removed is hidden and has lost its seal, and the next '
+            'prune finishes it. If the same row fails again, fix the cause that it names, or remove the directory that '
+            '`left` names yourself. A run that changed meanwhile is not an '
+            'error: it is listed under skipped.')),
 )
 
 

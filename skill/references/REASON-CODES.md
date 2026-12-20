@@ -38,7 +38,8 @@ and paste the output between the markers.
   `result.json`. On the terminal an unmapped `ValueError` or `OSError` prints
   `BLOCKED [internal-error] (ValueError): message` with exit code 2, any other
   unexpected class prints `INTERNAL [ClassName]: message` with exit code 70, and
-  an error that names its own code prints `BLOCKED [code]: message`.
+  an error that names its own code prints `BLOCKED [code]: message`; `runs prune` prints
+  `INCOMPLETE [prune-incomplete]: message` when it had begun.
 
 With `--format json` (`run`, `smoke`, `preflight`, `doctor`, `ensure-image`, `env`
 and `status`), a failure is exactly one JSON object on stderr with the fields
@@ -52,7 +53,8 @@ exit code 2 and the code of its cause, without a run directory; the stdout docum
 then the failure document of a `run_result`. `status --watch` ends with the exit code of the sealed run.
 `diff` and `apply` take `--format json` too: stdout is then one document (`run_diff`,
 `run_apply`), also when the command fails after its options were accepted. In text
-format they print text only.
+format they print text only. `runs list`, `runs show` and `runs prune` do the same
+(`run_list`, `run_show`, `run_prune`).
 A command line that argparse rejects under `--format json` is the same failure
 object, with reason `invalid-arguments` and exit code 2, and no usage text.
 On native Windows, where the runner cannot load, every command prints only its failure
@@ -150,6 +152,7 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `invalid-arguments` | configuration | The command line asks for something the command does not support. | Read the message, correct the options (a run needs --project and one of --plan or --compiled-plan) and re-run. |
 | `invalid-base-url` | configuration | The base URL is not an http(s) URL that ends in /v1 without credentials, query or fragment. | Pass a base URL of the form scheme, host, optional port and /v1, without credentials, query or fragment. |
 | `invalid-build-input` | configuration | An image build request has no verified Pi version, an invalid package spec or an unsafe Dockerfile or context. | Pass --pi-version with an exact version, valid --apt-package specs, and a reviewed Dockerfile with a dedicated build context that is not / or your home directory. |
+| `invalid-defaults` | configuration | A defaults file, a PI_LAB_ variable or a --config option is not valid, or names something it may not set. | Fix the file or the variable that the message names, or pass the option on the command line, which wins over both. `defaults show` prints what is in effect and where each value comes from. A project file (pi-lab.json) may set only profile, resources and exclude; the image, the platform, the network, the results directory, host_gateway and the session come from you. |
 | `invalid-endpoint` | configuration | The endpoint definition is not valid. | Fix the field named in the message in the endpoint file; see PROJECTS.md for the accepted fields. The variable of the key (api_key_env, or the credential name of a catalog entry) is PI_API_KEY or a name that ends with _API_KEY or _TOKEN. |
 | `invalid-environment-file` | configuration | The --environment file for the image probe is not valid. | Fix the file to match schema 1 (required_commands and at most 12 probes with the documented fields); see references/PROJECTS.md. |
 | `invalid-experiment` | configuration | An experiment definition is not valid, or the command does not fit the prepared experiment. | Read the message. Correct the definition (see EXPERIMENTS.md) and check it with `validate-experiment`, or take the step the message names: a new --experiment-dir, `experiment-resume`, or a new `experiment-prepare`. |
@@ -178,9 +181,11 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `project-unreadable` | configuration | A file or directory of the project cannot be read, so the project cannot be copied or hashed. | Fix the permissions of the path named in the message, then re-run. An --exclude pattern helps only for a directory: the hashes of the project cover excluded files too. |
 | `protect-invalid` | configuration | A --protect path does not exist in the project or leaves it. | Pass paths relative to the project that exist and stay inside it. |
 | `protected-path` | configuration | The change touches a path that the plan protects. | Review the change and make it in the project yourself if you want it. No option applies a change to a protected path. |
+| `prune-incomplete` | infrastructure | A run that `runs prune` selected could not be removed completely, or a removal that was cut short could not be finished. | Repeat `runs prune --yes`: a run that is only partly removed is hidden and has lost its seal, and the next prune finishes it. If the same row fails again, fix the cause that it names, or remove the directory that `left` names yourself. A run that changed meanwhile is not an error: it is listed under skipped. |
 | `python-version` | configuration | The Python interpreter is older than the supported floor. | Install Python 3.12 or later, then re-run `doctor`. |
 | `resource-policy-invalid` | configuration | The resource policy or admission wait is invalid | Review the resource policy and CLI overrides against RESOURCES.md. Use finite supported limits and a lock wait in 0..3600 seconds; correct the input before dispatch. |
 | `root-user-refused` | configuration | The runner was started as root without an explicit non-zero --uid. | Run as a non-root host user, or pass a non-zero --uid and prepare the ownership of the evidence and project directories. |
+| `run-busy` | infrastructure | Another `runs prune` works in this results directory, or `runs prune` is removing the run that apply was given. | Wait until the other command has ended, then repeat this one. If `runs prune` removed the run, it is gone: run the plan again. |
 | `run-not-applicable` | configuration | The run left no separate change to show or apply, for example because it ran in place. | Name a run that worked on a copy of a project and reached its change record. The files of an in-place run are already in the project. |
 | `run-not-found` | configuration | No run exists in the results directory. | Pass --run with an existing run directory or --results-dir with the directory that holds runs. |
 | `run-not-passed` | configuration | The run did not end as PASS, so its change is not applied by default. | Read the result and the diff of the run. Pass --allow-failed only if you want this change although the run did not pass. |

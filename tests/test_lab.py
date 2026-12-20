@@ -317,7 +317,7 @@ class ImagePolicyTests(unittest.TestCase):
              mock.patch.object(lab, 'command') as cmd:
             r = lab.ensure_image(self.args())
             self.assertEqual(r['action'], 'reused')
-            cmd.assert_called_once_with(['docker', 'image', 'tag', 'sha256:unit', 'pi-agent-tests:core'])
+            cmd.assert_called_once_with(['docker', 'image', 'tag', 'sha256:unit', lab.DEFAULT_IMAGE])
 
     def test_reuse_policy_never_builds(self):
         with mock.patch.object(lab, 'require_host', return_value={}), \

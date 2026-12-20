@@ -286,6 +286,13 @@ class CommandTests(unittest.TestCase):
         for row in launches:
             self.assertEqual(row['argv'][row['argv'].index('--add-host') + 1], 'host.docker.internal:host-gateway')
 
+    def test_defaults_of_the_person_who_runs_it_are_not_read(self):
+        own = Path(os.environ['HOME']) / '.config/pi-agent-test-env/environment'
+        own.mkdir(parents=True)
+        (own / 'defaults.json').write_text('{"schema": 1, "no such key": 1}')  # refused by whoever reads it
+        code, output = self.command('image')
+        self.assertEqual(code, 0, output)
+
     def test_every_other_outcome_fails_the_step_of_the_wrong_sequence(self):
         self.assertEqual(self.command('image')[0], 0)
         for mode, reason in (('smoke', "exit is 0, expected 1"), ('error', "result.agents.0.process.exit_code is 1, expected 0"),

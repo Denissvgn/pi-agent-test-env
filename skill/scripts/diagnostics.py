@@ -17,7 +17,10 @@ class LabError(RuntimeError):
     """A blocker. `reason` is a code from reasons.TABLE; `remedy` is the next action.
 
     Without `remedy` the table's default is used when the failure is recorded. A raise site in the
-    runner always names a code; one that does not is recorded as `internal-error`."""
+    runner always names a code; one that does not is recorded as `internal-error`. `status` is the word
+    of the failure line: a command that had begun to change something says INCOMPLETE instead."""
+    status = 'BLOCKED'
+
     def __init__(self, message: str, reason: str = '', remedy: str = ''):
         super().__init__(message)
         self.reason = reason

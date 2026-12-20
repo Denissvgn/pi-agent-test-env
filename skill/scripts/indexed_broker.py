@@ -30,6 +30,7 @@ def health(args,catalog):
     cli=lab.parser().parse_args(['preflight','--image',args.image,'--resources',args.resources,
         '--platform',args.platform or 'linux/arm64','--inference-env',args.id,'--session',args.session,
         '--catalog-dir',str(catalog.root),'--secrets-dir',str(catalog.store)])
+    if getattr(args,'_defaults_policy',None) is not None:cli._defaults_policy=args._defaults_policy  # read once, used once
     import contextlib,io,json
     output=io.StringIO()
     with contextlib.redirect_stdout(output):code=preflight(cli,lab)
