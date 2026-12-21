@@ -183,16 +183,7 @@ class Catalog:
         source=config['credential']
         if source['source']=='none':return ''
         try:
-            if source['source']=='store':
-                st=self.store.lstat()
-                if not stat.S_ISDIR(st.st_mode) or self.store.is_symlink() or st.st_uid!=os.getuid() or stat.S_IMODE(st.st_mode)&0o077:
-                    raise IndexedError('credential-unavailable')
-                fd=os.open(secret_store.secret_path(source['name'],self.store),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
-                with os.fdopen(fd,'rb') as f:
-                    st=os.fstat(f.fileno())
-                    if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_nlink!=1 or stat.S_IMODE(st.st_mode)&0o077 or st.st_size>secret_store.MAX_LEN*4:
-                        raise IndexedError('credential-unavailable')
-                    value=f.read(secret_store.MAX_LEN*4+1).decode('utf-8')
+            if source['source']=='store':value=secret_store.read_value(source['name'],self.store)
             else:value=os.environ.get(source['name'],'')
             if not value:raise IndexedError('credential-unavailable')
             return secret_store.clean_value(value)
