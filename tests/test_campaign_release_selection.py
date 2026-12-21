@@ -181,8 +181,8 @@ class CountTests(unittest.TestCase):
         self.assertEqual((sum(r['cells'] for r in parallel.matrix()),sum(r['segments_ceiling'] for r in parallel.matrix())),(62,96))
         self.assertEqual((sum(r['cells'] for r in parallel.matrix(['all'])),sum(r['segments_ceiling'] for r in parallel.matrix(['all']))),(186,288))
         counts=indexed.campaign_counts(indexed.matrix())
-        self.assertEqual((counts['planned_cells'],counts['segments_ceiling']),(110,156))
-        self.assertEqual(indexed.launch_derivation(indexed.matrix())['whole']['containers'],724)
+        self.assertEqual((counts['planned_cells'],counts['segments_ceiling']),(115,160))
+        self.assertEqual(indexed.launch_derivation(indexed.matrix())['whole']['containers'],745)
 
 
 class CommandLineTests(unittest.TestCase):

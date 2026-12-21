@@ -210,16 +210,16 @@ frozen campaign manifest (the approval file described below) before `run`.
 |---|---|---|
 | `tools/qualification/pi_release.py` | `freeze --evidence NEW --session S [--release R]...`, then `images`, `collect`, `status` | Serial matrix for the selected Pi release, by default the newest reviewed one: smoke, coding/review, fixture lookup, scoped credentials, sandboxed browser and fault lanes |
 | `tools/qualification/parallel.py` | `freeze --root NEW --images I --endpoint E --session S [--release R]...`, then `infrastructure`, `collect` | Opt-in two-trial parallel execution on the selected Pi release, by default the newest reviewed one |
-| `tools/qualification/indexed.py` | `freeze --root NEW --profiles P --images I --session S [--release R]... [--lock-file L]`, `inspect`, `run --approval A`, `finish --inspection J` | Indexed, serial, parallel and legacy-endpoint runs, experiments, fixture lookup, credentials, browser and all fault lanes on each selected Pi release |
+| `tools/qualification/indexed.py` | `freeze --root NEW --profiles P --images I --session S [--release R]... [--lock-file L]`, `inspect`, `run --approval A`, `finish --inspection J` | Indexed, serial, parallel and legacy-endpoint runs, experiments, fixture lookup, credentials, browser and all fault lanes, the repeated-tool-call guard and direct-endpoint transient retries on each selected Pi release |
 
 The campaigns qualify the newest reviewed Pi release unless `--release` selects
 others. `--release` may be repeated, and `--release all` selects every reviewed
 release and cannot be combined with a name. With the three reviewed releases,
-`--release all` selects 330 cells and exceeds the planning hard launch ceiling
+`--release all` selects 343 cells and exceeds the planning hard launch ceiling
 (1,600 container launches or 256 networks), so the indexed `freeze` refuses it;
 name one or two releases instead.
-One release is 110 cells, 724 planned container launches and up to 822 registry
-records; two are 220 cells, 1,437 launches and up to 1,633 records. The frozen manifest records the selection, and
+One release is 115 cells, 745 planned container launches and up to 843 registry
+records; two are 230 cells, 1,478 launches and up to 1,674 records. The frozen manifest records the selection, and
 its cell, segment and inspection totals are derived from that matrix. A release
 left out is not qualified by the campaign. The images file maps
 `core-<release>` and `browser-<release>` for each selected release to
@@ -233,7 +233,7 @@ changed code before any collection.
 
 Campaigns use the shared host lease and registry by default. When that registry
 is blocked by retained ownership or lacks headroom (the indexed campaign reserves
-up to 822 records of the 8,192 limit for one release and 1,633 for two), pass
+up to 843 records of the 8,192 limit for one release and 1,674 for two), pass
 `--lock-file` to the indexed `freeze` with a fresh absolute path outside the
 qualification root. The frozen
 manifest records it, and every later phase and child command uses it through
