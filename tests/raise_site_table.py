@@ -207,6 +207,7 @@ SITES = {
     ('pi_lab.py', 'check_project_contract', "f'Required/protected project path is missing: {name}; adapt the plan b"): (('project-missing',), ('configuration',)),
     ('pi_lab.py', 'checked_path', "'Docker bind source paths containing commas or newlines are not suppor"): (('path-unsupported',), ('configuration',)),
     ('pi_lab.py', 'cmd_secrets', 'str(exc) <- secret_store.write_secret'): (('missing-secret',), ('configuration',)),
+    ('pi_lab.py', 'cmd_secrets', "str(exc) <- secret_store.write_secret if exc.reason == 'secret-store-insecure'"): (('secret-store-insecure',), ('configuration',)),
     ('pi_lab.py', 'cmd_secrets', 'str(exc) <- secret_store.require_length'): (('invalid-secret',), ('configuration',)),
     ('pi_lab.py', 'status_view', "'Unknown/ambiguous stage'"): (('invalid-stage-control',), ('configuration',)),
     ('pi_lab.py', 'command', "f'{argv[0]}: {exc}'"): (('command-failed',), ('infrastructure',)),

@@ -137,7 +137,8 @@ credential overlap. Stage redaction, raw-session purge and contaminated-snapshot
 discard remain mandatory. Arbitrarily transformed secret strings are not covered
 by the existing exact-value/JSON-escape redaction guarantee.
 
-The gateway keeps the upstream key in a separate owner-only control store, mounted
+The gateway keeps the upstream key in a separate owner-only control store in
+`gateway/` of the state directory (never the temporary directory), mounted
 only into its bounded helper container. Workers receive opaque per-trial inference
 tokens. The gateway validates the exact model, supported settings and reply cap,
 forwards streams without retry/fallback, bounds queued callers, and captures no
