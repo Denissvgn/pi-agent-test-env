@@ -104,7 +104,7 @@ done when it is also confirmed for this session (`PI_LAB_SESSION`), and one that
 saved is confirmed again, never saved again. The image is done when `ensure-image` admits
 it for the newest reviewed release on the native platform; an image of another release or
 platform is built. Preflight, smoke and the run always run. On success quickstart merges
-`image`, `resources` and `host_gateway` into the user `defaults.json` (every other key
+`image`, `resources` and `host_gateway` into the user `defaults.json`, replacing a value that the user set there for one of these three keys (every other key
 stays; a damaged file is refused with its path and left as it is) and prints the line that
 exports `PI_LAB_SESSION`, the run directory and the next commands.
 
@@ -322,6 +322,7 @@ containers reach, not only on 127.0.0.1. The flag is saved with the environment,
 in the endpoint, and applies to every command that takes its endpoint from the saved
 environment; a command with `--endpoint FILE` needs the flag itself. With
 `--network container:ID` no mapping is added, because Docker refuses the combination.
+The context window that the server reports for the model is asked over the host route, `host_base_url`, not over `base_url`. A container address in `base_url` can lead to another server than the host route does, and that server may report another context; matching model IDs do not show that both routes report the same context.
 `env save` refuses a loopback address as `--base-url`, in every spelling, with the
 reason `base-url-loopback`. With `--network host` it would be right: describe such an
 endpoint in a file and pass it with `--endpoint`.
