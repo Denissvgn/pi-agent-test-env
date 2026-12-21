@@ -1,0 +1,2 @@
+kind: added
+Two new reference pages state the support position in one place. `references/EXPERIMENTAL.md` lists the experimental features with their status, platform limit and what is and is not established, and says that they are frozen in this release: they receive fixes for defects that affect the stable path, and no new capability. `references/SUPPORT.md` states the three platform tiers, the Pi release policy, the host Python (3.12 or later; CI runs 3.14) and the Docker minimum (Docker Engine 25.0 or later).
