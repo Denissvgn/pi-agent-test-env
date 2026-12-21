@@ -9,7 +9,7 @@ import time
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'skill/runtime'))
 import inference_gateway as gateway
-from numeric_server import NumericThreadingHTTPServer
+from numeric_server import NumericThreadingHTTPServer, numeric
 
 
 class RoutedTests(unittest.TestCase):
@@ -35,7 +35,7 @@ class RoutedTests(unittest.TestCase):
             server=upstream(name);routes[name]={'endpoint':{'base_url':f'http://127.0.0.1:{server.server_port}/v1','model':'same-fixture-model','max_tokens':64},'upstream_key':self.keys[name]}
         limits={'max_inflight':1,'max_pending':4,'queue_wait_seconds':.5,'request_timeout_seconds':2}
         self.config={'routes':routes,'tokens':{'synthetic-token-a':{'route':'alpha'},'synthetic-token-b':{'route':'beta'}},'limits':limits}
-        self.gate=gateway.Gate(limits);self.proxy=gateway.Server(('127.0.0.1',0),gateway.handler(self.config,self.gate),6)
+        self.gate=gateway.Gate(limits);self.proxy=numeric(gateway.Server)(('127.0.0.1',0),gateway.handler(self.config,self.gate),6)
         threading.Thread(target=self.proxy.serve_forever,daemon=True).start();self.servers.append(self.proxy);self.addCleanup(self.close)
     def close(self):
         for server in self.servers:server.shutdown();server.server_close()

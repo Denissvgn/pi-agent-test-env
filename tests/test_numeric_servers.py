@@ -14,9 +14,8 @@ sys.path.insert(0, str(ROOT / 'tests'))
 import numeric_server
 
 PLAIN = {'HTTPServer', 'ThreadingHTTPServer'}
-# The helper itself; the diagnostic that measures the plain server's startup cost on purpose; and a test that
-# replaces the plain class's server_bind with a mock, so no name lookup happens there.
-ALLOWED = {'tests/numeric_server.py', 'tools/ci/macos_diagnostics.py', 'tests/test_authenticated_application_example.py'}
+# The helper itself, and the diagnostic that measures the plain server's startup cost on purpose.
+ALLOWED = {'tests/numeric_server.py', 'tools/ci/macos_diagnostics.py'}
 
 
 def violations(source, path):
@@ -29,10 +28,13 @@ def violations(source, path):
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef) and any(isinstance(item, ast.FunctionDef) and item.name == 'server_bind' for item in node.body):
             allowed.update(id(base) for base in node.bases)
+    # Names the plain classes under another name: `from http.server import HTTPServer as H`.
+    aliases = {alias.asname for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == 'http.server'
+               for alias in node.names if alias.name in PLAIN and alias.asname}
     found = []
     for node in ast.walk(tree):
         name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else None
-        if name in PLAIN and id(node) not in allowed:
+        if (name in PLAIN or name in aliases) and id(node) not in allowed:
             found.append(f'{path}:{node.lineno} {name}')
     return found
 
@@ -53,6 +55,10 @@ class NumericServerTests(unittest.TestCase):
         self.assertEqual(violations(plain, 'tests/test_example.py'), ['tests/test_example.py:2 ThreadingHTTPServer'])
         attribute = 'import http.server\nserver = http.server.HTTPServer((\"127.0.0.1\", 0), None)\n'
         self.assertEqual(len(violations(attribute, 'tools/x.py')), 1)
+        aliased = 'from http.server import HTTPServer as H\nserver = H((\"127.0.0.1\", 0), None)\n'
+        self.assertEqual(violations(aliased, 'tests/test_example.py'), ['tests/test_example.py:2 H'])
+        module_alias = 'import http.server as hs\nserver = hs.HTTPServer((\"127.0.0.1\", 0), None)\n'
+        self.assertEqual(len(violations(module_alias, 'tests/test_example.py')), 1)
         override = ('from http.server import ThreadingHTTPServer\nclass Server(ThreadingHTTPServer):\n'
                     '    def server_bind(self):\n        pass\n')
         self.assertEqual(violations(override, 'tools/qualification/service.py'), [])

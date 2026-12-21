@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'skill/runtime'))
 import inference_gateway as gateway
-from numeric_server import NumericThreadingHTTPServer
+from numeric_server import NumericThreadingHTTPServer, numeric
 
 
 class GatewayTests(unittest.TestCase):
@@ -72,7 +72,7 @@ class GatewayTests(unittest.TestCase):
         self.config={'endpoint':{'base_url':f'http://127.0.0.1:{self.upstream.server_port}/v1','model':'fixture-model','max_tokens':1024},
                      'upstream_key':self.upstream_key,'tokens':{self.token:'trial-a','synthetic-trial-b-0123456789':'trial-b'},
                      'limits':{'max_inflight':1,'max_pending':2,'queue_wait_seconds':.2,'request_timeout_seconds':2}}
-        self.gate=gateway.Gate(self.config['limits']);self.server=gateway.Server(('127.0.0.1',0),gateway.handler(self.config,self.gate),4)
+        self.gate=gateway.Gate(self.config['limits']);self.server=numeric(gateway.Server)(('127.0.0.1',0),gateway.handler(self.config,self.gate),4)
         self.gateway_thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.gateway_thread.start()
         self.addCleanup(self.close)
     def close(self):

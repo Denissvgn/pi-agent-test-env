@@ -7,10 +7,18 @@ from http.server import HTTPServer, ThreadingHTTPServer
 from socketserver import TCPServer
 
 
+def _numeric_bind(self):
+    TCPServer.server_bind(self)
+    self.server_name, self.server_port = self.server_address[:2]
+
+
+def numeric(base):
+    """A subclass of a server class whose bind skips the host name lookup. The base class itself is not changed."""
+    return type(base.__name__ + 'Numeric', (base,), {'server_bind': _numeric_bind})
+
+
 class _Numeric:
-    def server_bind(self):
-        TCPServer.server_bind(self)
-        self.server_name, self.server_port = self.server_address[:2]
+    server_bind = _numeric_bind
 
 
 class NumericHTTPServer(_Numeric, HTTPServer):
