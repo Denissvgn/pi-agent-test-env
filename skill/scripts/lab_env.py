@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import time
 from urllib.error import HTTPError, URLError
@@ -159,14 +160,50 @@ def fingerprint_of(endpoint: dict) -> str:
     return 'env:' + hashlib.sha256(canonical.encode()).hexdigest()[:12]
 
 
+def _folder_cause(path: Path) -> Path:
+    """The folder above `path` that its user cannot search, else the one that holds it: the one to fix."""
+    for folder in reversed(Path(path).parents):
+        if not os.access(folder, os.X_OK):
+            return folder
+    return Path(path).parent
+
+
+def _cannot_reach(path: Path, exc: OSError, action: str) -> EnvError:
+    """The saved environment cannot be looked at, read or removed. Never "there is none" and never a stack trace."""
+    message = f'The saved environment cannot be {action}: {path}: {exc.strerror or type(exc).__name__}'
+    folder = path.parent if action == 'removed' else _folder_cause(path)
+    advice = ''
+    if isinstance(exc, PermissionError):
+        if action == 'read' and os.access(folder, os.R_OK | os.X_OK):  # the folder is open: the file is the cause
+            advice = f'Give yourself access to the file: chmod u+rw {shlex.quote(str(path))}.'
+        else:
+            advice = (f'Give yourself access to the folder: chmod u+rwx {shlex.quote(str(folder))}. `env clear` cannot remove '
+                      'what cannot be reached.')
+    return EnvError(message, 'broken', 'environment-corrupt', advice)
+
+
+def present(path: Path) -> bool:
+    """Is the file there? False only when it certainly is not (not found, or a path that is no folder). A folder that
+    cannot be looked at is an error: Path.exists() says False for it from Python 3.14 on and raises before."""
+    try:
+        os.stat(path)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise _cannot_reach(Path(path), exc, 'looked at') from None
+
+
 def load_saved() -> tuple[dict, dict] | None:
     """Return (endpoint, meta) or None. A corrupt file is reported as broken, not hidden."""
-    if not endpoint_path().exists():
+    if not present(endpoint_path()):
         return None
     try:
         endpoint = json.loads(endpoint_path().read_text(encoding='utf-8'))
-        meta = json.loads(meta_path().read_text(encoding='utf-8')) if meta_path().exists() else {}
-    except (OSError, ValueError) as exc:
+        meta = json.loads(meta_path().read_text(encoding='utf-8')) if present(meta_path()) else {}
+    except OSError as exc:
+        raise _cannot_reach(Path(exc.filename or endpoint_path()), exc, 'read') from None
+    except ValueError as exc:
         raise EnvError(f'Saved environment is unreadable: {exc}', 'broken', 'environment-corrupt') from None
     if not isinstance(endpoint, dict) or not isinstance(meta, dict):
         raise EnvError('Saved environment has an unexpected structure', 'broken', 'environment-corrupt')
@@ -206,12 +243,17 @@ def save_environment(endpoint: dict, name: str = 'default', host_gateway: bool =
 
 
 def clear_environment() -> bool:
-    removed = False
-    for path in (endpoint_path(), meta_path()):
-        if path.exists():
+    """Remove the saved environment; True when something was there. What cannot be looked at or removed is an error:
+    nothing is reported as removed that is still there."""
+    found = [path for path in (endpoint_path(), meta_path()) if present(path)]
+    for path in found:
+        try:
             path.unlink()
-            removed = True
-    return removed
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise _cannot_reach(path, exc, 'removed') from None
+    return bool(found)
 
 
 def purge_old_sessions(now: float | None = None) -> None:
@@ -431,7 +473,7 @@ def health_check(endpoint: dict, store=None, timeout: float = 15.0, chat: bool =
         require_key_name(name, 'broken')
         key, source = secret_store.resolve_secret(name, store)
     except secret_store.SecretError as exc:
-        raise EnvError(str(exc), 'broken', 'secret-store-insecure') from None
+        raise EnvError(str(exc), 'broken', 'secret-store-insecure', exc.remedy) from None
     if not key:
         raise EnvError(f'Key variable {name} is not set in the environment or the secret store', 'broken',
                        'missing-secret')
@@ -477,7 +519,8 @@ def evaluate(session: str | None, check: bool = True, store=None, chat: bool = F
         saved = load_saved()
     except EnvError as exc:
         return {'state': 'broken', 'reason': exc.reason, 'detail': redacted(str(exc)), 'session': session,
-                'next': 'Ask the user to set up a new environment (discover, then save) or clear the corrupt one.'}
+                'next': exc.advice or 'Ask the user to set up a new environment (discover, then save) or clear the corrupt one.',
+                **({'advice': exc.advice} if exc.advice else {})}
     if not saved:
         return {'state': 'no-environment', 'session': session,
                 'next': 'Ask the user for the server base URL only; use PI_API_KEY from the environment/store, then run `env discover`. '
@@ -503,12 +546,21 @@ def evaluate(session: str | None, check: bool = True, store=None, chat: bool = F
     return report
 
 
+def _must_be_ready(report: dict) -> None:
+    if report['state'] != 'ready':
+        raise EnvError(report.get('detail') or report['next'], report['state'], report.get('reason', ''), report.get('advice', ''))
+
+
 def require_ready(session: str | None, store=None) -> Path:
     """Gate for commands that run children without an explicit --endpoint."""
-    report = evaluate(session, check=True, store=store)
-    if report['state'] != 'ready':
-        raise EnvError(report.get('detail') or report['next'], report['state'], report.get('reason', ''))
+    _must_be_ready(evaluate(session, check=True, store=store))
     return endpoint_path()
+
+
+def require_confirmed(session: str | None, store=None):
+    """The saved (endpoint, meta), after it was found saved and confirmed for the session: no server is contacted."""
+    _must_be_ready(evaluate(session, check=False, store=store))
+    return load_saved()
 
 
 EXIT_CODES = {'ready': 0, 'no-environment': EXIT_NO_ENV, 'needs-confirmation': EXIT_NEEDS_CONFIRM,
@@ -685,7 +737,7 @@ def run(args, validate_endpoint, note, store=None) -> int:
         out({'state': exc.state, 'reason': exc.reason, 'detail': redacted(str(exc)), **({'next': exc.advice} if exc.advice else {})})
         return EXIT_CODES.get(exc.state, 2)
     except secret_store.SecretError as exc:
-        out({'state': 'broken', 'reason': 'secret-store-insecure', 'detail': redacted(str(exc))})
+        out({'state': 'broken', 'reason': 'secret-store-insecure', 'detail': redacted(str(exc)), **({'next': exc.remedy} if exc.remedy else {})})
         return EXIT_BROKEN
 
 

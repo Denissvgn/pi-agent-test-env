@@ -21,7 +21,11 @@ import stage_control as controls
 import release_contracts
 import parallel_contract
 
-class ExperimentError(ValueError):pass
+class ExperimentError(ValueError):
+    """`remedy` is the next action for this cause; without it the table's text for the code is used."""
+    def __init__(self,message='',remedy=''):
+        super().__init__(message)
+        self.remedy=remedy
 class ExperimentBusy(ExperimentError):
     """Another controller holds the lease of the experiment."""
 class ExperimentStateError(ExperimentError):
@@ -39,6 +43,20 @@ def read_json(path):
         info=os.fstat(handle.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size>4*1024*1024:raise ExperimentError('Expected bounded non-linked JSON file')
         return json.load(handle)
+
+
+def read_source(path,what,remedy):
+    """JSON of a file that the caller names (the definition, its resources, a case plan). A file that is not there, cannot be
+    opened or is not JSON is the caller's input to correct, with its own remedy; the records of a prepared experiment are read by read_json."""
+    try:return read_json(path)
+    except ExperimentError:raise
+    except OSError as exc:raise ExperimentError(f'The {what} cannot be read: {path}: {exc.strerror or type(exc).__name__}',remedy) from None
+    except ValueError as exc:raise ExperimentError(f'The {what} is not valid JSON: {path}: {exc}',remedy) from None
+
+
+DEFINITION_REMEDY='Pass the path of an existing experiment definition file with --definition; `validate-experiment` checks one without preparing anything (see EXPERIMENTS.md).'
+PLAN_REMEDY='Put the plan file of the case at the path that the case names in the definition (relative to the definition file), or correct that path; `validate-plan` checks a plan.'
+RESOURCES_REMEDY='Put the resource policy file at the path that execution.resources names in the definition (relative to the definition file), or correct that path.'
 
 
 def label(value):
@@ -84,7 +102,7 @@ def scorer_identity(plan):
 
 
 def validate(path,lab,endpoint_path=None,catalog=None,*,secrets_dir=None,recorded_endpoints=False):
-    path=Path(path).absolute();value=read_json(path);base=path.parent
+    path=Path(path).absolute();value=read_source(path,'experiment definition',DEFINITION_REMEDY);base=path.parent
     if value.get('document_type')=='application_experiment_source':
         import application_experiments
         return application_experiments.validate(path,lab,endpoint_path,catalog,secrets_dir=secrets_dir)
@@ -108,7 +126,7 @@ def validate(path,lab,endpoint_path=None,catalog=None,*,secrets_dir=None,recorde
         execution['browser_security'] = browser_security.selection(execution.get('profile','core'), execution['browser_sandbox_policy'], execution['platform'])
     if not isinstance(execution['image'],str) or not re.fullmatch(r'sha256:[a-f0-9]{64}',execution['image']):raise ExperimentError('Explicit immutable image ID required; qualify a trusted image first')
     if execution['platform'] not in ('linux/arm64','linux/amd64'):raise ExperimentError('Explicit supported native platform required')
-    execution['resources']=resources.validate_policy(read_json(input_path(base,execution['resources'])))
+    resource_path=input_path(base,execution['resources']);execution['resources']=resources.validate_policy(read_source(resource_path,'resource policy of the experiment',RESOURCES_REMEDY))
     if execution.get('environment'):execution['environment']=lab.load_environment(input_path(base,execution['environment']))
     execution.setdefault('network','bridge')
     if not isinstance(execution['network'],str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',execution['network']):raise ExperimentError('Invalid Docker network name')
@@ -129,7 +147,7 @@ def validate(path,lab,endpoint_path=None,catalog=None,*,secrets_dir=None,recorde
         if name in seen:raise ExperimentError('Duplicate case label')
         seen.add(name);project=input_path(base,case['project']).resolve()
         if not project.is_dir() or project in (Path('/'),Path.home()):raise ExperimentError('Missing/unsafe project')
-        planpath=input_path(base,case['plan']);plan=lab.validate_plan(read_json(planpath),planpath.parent)
+        planpath=input_path(base,case['plan']);plan=lab.validate_plan(read_source(planpath,f"plan of case {name}",PLAN_REMEDY),planpath.parent)
         limits=budget(case.get('budgets',default_budget))
         for agent in plan['agents']:agent.update(limits)
         if 'max_tool_calls' in limits:
@@ -180,10 +198,10 @@ def plan_path_map(experiment_id,pairs):
 
 
 def prepare(path,destination,lab,endpoint_path=None,session=None,catalog=None,*,secrets_dir=None,recorded_endpoints=False):
-    if read_json(path).get('document_type')=='application_experiment_source':
+    if read_source(path,'experiment definition',DEFINITION_REMEDY).get('document_type')=='application_experiment_source':
         import application_experiments
         return application_experiments.prepare(path,destination,lab,endpoint_path,session,catalog,secrets_dir=secrets_dir)
-    if read_json(path).get('schema')==3:
+    if read_source(path,'experiment definition',DEFINITION_REMEDY).get('schema')==3:
         if endpoint_path is not None:raise ExperimentError('Indexed experiment cannot accept an endpoint override')
         import indexed_experiments
         return indexed_experiments.prepare(path,destination,lab,session,catalog)
@@ -408,7 +426,7 @@ def command(args,lab):
         print(json.dumps(export_ledger(args.experiment,lab,public=getattr(args,'public',False)),indent=2));return 0
     if args.op=='validate-experiment':
         catalog=None
-        if read_json(args.definition).get('schema')==3:
+        if read_source(args.definition,'experiment definition',DEFINITION_REMEDY).get('schema')==3:
             from inference_catalog import Catalog
             catalog=Catalog(lab.normalize_endpoint,args.catalog_dir,args.secrets_dir)
         definition=validate(args.definition,lab,args.endpoint,catalog,secrets_dir=getattr(args,'secrets_dir',None))
@@ -416,7 +434,7 @@ def command(args,lab):
         print(json.dumps({'valid':True,'planned':len(definition['cases'])*len(definition['variants'])*definition['repetitions'],'profile':profile}))
     else:
         catalog=None
-        if read_json(args.definition).get('schema')==3:
+        if read_source(args.definition,'experiment definition',DEFINITION_REMEDY).get('schema')==3:
             from inference_catalog import Catalog
             catalog=Catalog(lab.normalize_endpoint,args.catalog_dir,args.secrets_dir)
         print(json.dumps(prepare(args.definition,args.experiment_dir,lab,args.endpoint,getattr(args,'session',None),catalog,secrets_dir=getattr(args,'secrets_dir',None)),indent=2))

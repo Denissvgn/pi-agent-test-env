@@ -263,7 +263,9 @@ TABLE = (
     Reason('invalid-defaults', CONFIGURATION,
            'A defaults file, a PI_LAB_ variable or a --config option is not valid, or names something it may not set.',
            ('Fix the file or the variable that the message names, or pass the option on the command line, which '
-            'wins over both. `defaults show` prints what is in effect and where each value comes from. A project '
+            'wins over both. `doctor` reports the refusal and goes on with the built-in and typed values, and '
+            'PI_LAB_NO_DEFAULTS=1 makes one command read no file and no variable; `defaults show` stops at the same '
+            'refusal until the file is valid, then prints what is in effect and where each value comes from. A project '
             'file (pi-lab.json) may set only profile, resources and exclude; the image, the platform, the network, '
             'the results directory, host_gateway and the session come from you.')),
     Reason('dry-run-unsupported', CONFIGURATION,
@@ -359,7 +361,7 @@ TABLE = (
            'The steering message is empty or too large.',
            'Send a non-empty message of at most 128 KiB.'),
     Reason('run-not-found', CONFIGURATION,
-           'No run exists in the results directory.',
+           'No run exists in the results directory, or the results directory cannot be read.',
            ('Pass --run with an existing run directory or --results-dir with the directory that '
             'holds runs.')),
     Reason('cleanup-lease-mismatch', CONFIGURATION,
@@ -454,9 +456,10 @@ TABLE = (
            ('Use a name like UNSLOTH_API_KEY, a single-line key without whitespace, and either a '
             'terminal for hidden input or --stdin with piped input.')),
     Reason('secret-store-insecure', CONFIGURATION,
-           'The secret store is not owner-only, is a symbolic link or lies inside the project.',
+           'The secret store is not owner-only, is a symbolic link, lies inside the project or cannot be read or written to by you.',
            ('Run the command the message names: `chmod 700 <store>` for the directory, `chmod 600 <file>` for a '
-            'key. Store and keys must belong to you and not be symbolic links; store a linked key again with `secrets set`.')),
+            'key, `chmod u+w <store>` for a store that you cannot store a key in. Store and keys must belong to you and '
+            'not be symbolic links; store a linked key again with `secrets set`.')),
     Reason('environment-missing', CONFIGURATION,
            'No saved model environment exists.',
            ('No saved model environment. Ask the user for the server base URL, run `env discover`, '
@@ -479,7 +482,8 @@ TABLE = (
     Reason('environment-corrupt', CONFIGURATION,
            'The saved model environment file is unreadable or malformed.',
            ('Remove the saved environment with `env clear` and set it up again with `env discover` '
-            'and `env save`.')),
+            'and `env save`. When the message says that a folder or file cannot be reached, `env clear` cannot remove it: '
+            'run the chmod that the failure names first.')),
     Reason('environment-invalid-input', CONFIGURATION,
            'An input for the saved model environment is not valid.',
            'Correct the value named in the message and run the environment command again.'),

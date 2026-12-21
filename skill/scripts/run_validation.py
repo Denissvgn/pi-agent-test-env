@@ -58,10 +58,9 @@ def check(lab, args) -> Admitted:
 
 def _compiled(lab, args, project) -> Admitted:
     import application_dispatch
-    import application_preparation
     application_dispatch.check_options(args, lab)
     overrides = lab.budget_overrides(args)
-    selected = application_preparation.load_compiled(args.compiled_plan, verify_runner=True)
+    selected = application_dispatch.load_selected(args.compiled_plan, lab)
     args._checked_compiled = selected
     if not project.is_dir():
         raise LabError('Choose a project directory', 'invalid-project')

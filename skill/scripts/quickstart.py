@@ -362,10 +362,11 @@ class Quickstart:
         why = 'the person did not confirm it' if declined else 'there is no terminal to ask a person on'
         if endpoint is not None:
             confirm = f'{self.python} env confirm --session {self.session}'
-            message = (f'The saved environment ({endpoint["base_url"]}, model {endpoint["model"]}) is not confirmed for '
-                       f'this session, and {why}')
-            advice = (f'Show the endpoint and the model to the person. On their yes run the confirm command, then '
-                      f'`export PI_LAB_SESSION={self.session}` and run quickstart again.')
+            # The endpoint is not in the message: a message hides every URL. `env status` prints it, and contacts nothing.
+            message = f'The saved environment (model {endpoint["model"]}) is not confirmed for this session, and {why}'
+            advice = (f'Show the endpoint and the model to the person: `{self.python} env status --session {self.session} --no-check` '
+                      f'prints both. On their yes run the confirm command, then `export PI_LAB_SESSION={self.session}` and run '
+                      'quickstart again.')
         else:
             words = ['quickstart']
             for option in ('base_url', 'host_base_url', 'model', 'project', 'plan'):
@@ -374,8 +375,9 @@ class Quickstart:
             words += (['--no-auth'] if self.args.no_auth else []) + (['--format', 'json'] if self.args.format == 'json' else [])
             confirm = f'{self.python} {shlex.join([*words, "--yes"])}'
             model = f', model {self.args.model}' if self.args.model else ''
-            message = f'Using the model server {self.args.base_url}{model} needs a person\'s confirmation, and {why}'
-            advice = 'Show the endpoint to the person. On their yes run the confirm command; its --yes stands for that yes.'
+            message = f'Using the model server that --base-url names{model} needs a person\'s confirmation, and {why}'
+            advice = ('Show the endpoint and the model to the person: the confirm command names both, and a message does not '
+                      'print an address. On their yes run the confirm command; its --yes stands for that yes.')
         self.extra['confirm_command'] = confirm
         return stop(lab_env.EXIT_NEEDS_CONFIRM, LabError(message, 'environment-needs-confirmation', advice))
 

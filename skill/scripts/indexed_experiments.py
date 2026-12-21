@@ -62,7 +62,7 @@ def compile_input(path,lab,catalog=None,session=None,freeze=False):
         experiments.label(case['name'])
         for field in ('project','plan'):case[field]=str((base/case[field]).absolute())
         catalog.outside(lab.ROOT,case['project'])
-        planpath=Path(case['plan']);plan=lab.validate_plan(experiments.read_json(planpath),planpath.parent,external_bindings=True)
+        planpath=Path(case['plan']);plan=lab.validate_plan(experiments.read_source(planpath,'plan of case '+case['name'],experiments.PLAN_REMEDY),planpath.parent,external_bindings=True)
         import indexed_execution
         if indexed_execution.native_required(plan) and 'native_budget' not in helper:
             raise IndexedError('selection-conflict')
