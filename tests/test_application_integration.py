@@ -22,7 +22,7 @@ class ApplicationIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp);project=base/'project';shutil.copytree(EXAMPLE/'project',project)
             original=(project/'services/api/slug.py').read_text()
-            definition=configure.definitions('sha256:'+'a'*64)['baseline.experiment.json']
+            definition=configure.definitions('sha256:'+'a'*64,'0.87.1')['baseline.experiment.json']
             for case in definition['cases']:case['project']=str(project)
             path=base/'definition.json';path.write_text(json.dumps(definition))
             endpoint=base/'endpoint.json';endpoint.write_text(json.dumps({'base_url':'http://example.invalid/v1','model':'test-model','api_key_env':'TEST_API_KEY','context_window':32768,'max_tokens':4096}))

@@ -199,7 +199,7 @@ class UsageTests(unittest.TestCase):
         fixture[position:position]=updates
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'trace.jsonl';path.write_text('\n'.join(json.dumps(x) for x in fixture))
-            receipt=analyze(path,'test-model',['read'],0)
+            receipt=analyze(path,'test-model',['read'],0,release='0.87.1')
         self.assertTrue(receipt['agent_invocation_verified'],receipt['errors'])
         self.assertIsNone(receipt['provider_reported_total_tokens'])
         self.assertEqual(receipt['usage']['categories']['total']['known_sum'],107)

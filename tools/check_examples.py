@@ -127,7 +127,7 @@ def collect(source):
         for name in ('application-baseline', 'integration-baseline'):
             spec = importlib.util.spec_from_file_location(name, source / 'examples' / name / 'configure.py')
             module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-            rendered = module.definitions('sha256:' + 'a' * 64) if name == 'application-baseline' else {'integration.json': module.definition('sha256:' + 'a' * 64)}
+            rendered = module.definitions('sha256:' + 'a' * 64, pi['version']) if name == 'application-baseline' else {'integration.json': module.definition('sha256:' + 'a' * 64, pi['version'])}
             for filename, value in rendered.items():
                 path = Path(temporary) / filename; path.write_text(json.dumps(value))
                 experiments.validate(path, pi_lab, endpoint_path=endpoint)

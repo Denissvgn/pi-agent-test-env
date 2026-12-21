@@ -48,7 +48,7 @@ class EvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'events.jsonl'
             p.write_text(''.join(json.dumps(x) + '\n' for x in (events() if ev is None else ev)))
-            return analyze(p, 'test-model', ['read'] if required is None else required, exit_code)
+            return analyze(p, 'test-model', ['read'] if required is None else required, exit_code, release='0.87.1')
 
     def test_complete_protocol_fixture(self):
         r = self.run_events()
@@ -98,7 +98,7 @@ class EvidenceTests(unittest.TestCase):
     def test_invalid_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'bad'; p.write_text('not json\n')
-            self.assertFalse(analyze(p, 'm', [], 0)['agent_invocation_verified'])
+            self.assertFalse(analyze(p, 'm', [], 0, release='0.87.1')['agent_invocation_verified'])
 
     def test_unicode_separator_is_not_record_break(self):
         ev = events(); final_event(ev)['message']['content'][0]['text'] = 'a\u2028b'
