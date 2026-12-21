@@ -1,0 +1,216 @@
+name: Release
+
+# Builds, verifies and attests the release archives of one commit of main and, unless
+# this is a dry run, stages them as a draft release. No job publishes a release or
+# creates a tag: the owner publishes the draft. See "Publish" in CONTRIBUTING.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Full commit SHA of main to release
+        type: string
+        required: true
+      dry_run:
+        description: Stop after the attestation; create no draft release
+        type: boolean
+        default: true
+      compare_tag:
+        description: Published tag (vX.Y.Z) to rebuild and compare with its published checksums
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# One release run at a time; a second one waits instead of cancelling the first.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the release conditions
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          git ls-remote --tags origin > "$RUNNER_TEMP/remote-tags.txt"
+          python3 tools/release_guard.py --ref "$REF" --main origin/main --tags "$RUNNER_TEMP/remote-tags.txt"
+      - name: Read the version
+        id: version
+        run: python3 -c 'import json; print("version=" + json.load(open("skill/skill.json"))["version"])' >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: guard
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ inputs.ref }}
+
+  build:
+    needs: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Build the archives
+        run: |
+          set -o pipefail
+          mkdir "$RUNNER_TEMP/reports"
+          python3 tools/build_release.py --output-dir "$RUNNER_TEMP/assets" | tee "$RUNNER_TEMP/reports/build.json"
+      - name: Verify the archives
+        run: |
+          set -o pipefail
+          python3 tools/verify_release.py --archives "$RUNNER_TEMP/assets" --report "$RUNNER_TEMP/reports/verification.json" \
+            --test-timeout-seconds 1800 | tee "$RUNNER_TEMP/reports/verifier-stdout.json"
+      - name: Verify the checksums
+        working-directory: ${{ runner.temp }}/assets
+        run: |
+          test "$(ls | wc -l)" -eq 7
+          test "$(wc -l < SHA256SUMS)" -eq 6
+          sha256sum --strict -c SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/assets/
+          if-no-files-found: error
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-reports
+          path: ${{ runner.temp }}/reports/
+          if-no-files-found: warn
+
+  attest:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/assets
+      - name: Verify the checksums
+        working-directory: ${{ runner.temp }}/assets
+        run: sha256sum --strict -c SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/assets/*.zip
+            ${{ runner.temp }}/assets/SHA256SUMS
+
+  draft:
+    needs: [guard, attest]
+    if: ${{ inputs.dry_run == false }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      DRY_RUN: ${{ inputs.dry_run }}
+      REF: ${{ inputs.ref }}
+      VERSION: ${{ needs.guard.outputs.version }}
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Refuse a dry run
+        run: test "$DRY_RUN" = false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/assets
+      - name: Take the notes from the changelog
+        run: |
+          awk -v version="$VERSION" '/^## /{inside = ($2 == version); next} inside' skill/CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"
+      - name: Refuse an existing release
+        run: |
+          set -o pipefail
+          gh release list --limit 1000 --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/releases.txt"
+          if grep -qxF "v$VERSION" "$RUNNER_TEMP/releases.txt"; then
+            echo "A release v$VERSION exists already; a release is never replaced." >&2
+            exit 1
+          fi
+      - name: Create the draft release
+        working-directory: ${{ runner.temp }}/assets
+        run: gh release create "v$VERSION" --draft --target "$REF" --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" ./*.zip SHA256SUMS
+      - name: Download the draft's assets and verify them
+        run: |
+          gh release download "v$VERSION" --dir "$RUNNER_TEMP/downloaded"
+          cd "$RUNNER_TEMP/downloaded"
+          test "$(ls | wc -l)" -eq 7
+          cmp SHA256SUMS "$RUNNER_TEMP/assets/SHA256SUMS"
+          sha256sum --strict -c SHA256SUMS
+
+  compare:
+    needs: guard
+    if: ${{ inputs.compare_tag != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      COMPARE_TAG: ${{ inputs.compare_tag }}
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check the tag name
+        run: printf '%s\n' "$COMPARE_TAG" | grep -qxE 'v[0-9]+\.[0-9]+\.[0-9]+'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.compare_tag }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Build the tag with its own build tool
+        run: |
+          set -o pipefail
+          mkdir "$RUNNER_TEMP/reports"
+          python3 tools/build_release.py --output-dir "$RUNNER_TEMP/built" | tee "$RUNNER_TEMP/reports/build.json"
+      - name: Download the published checksums
+        run: gh release download "$COMPARE_TAG" --pattern SHA256SUMS --dir "$RUNNER_TEMP/published"
+      # Reports each asset as equal or different; a difference does not fail the run.
+      - name: Compare each asset with its published checksum
+        run: |
+          {
+            awk 'NR == FNR { built[$2] = $1; next }
+                 { seen[$2] = 1; print $2 ": " (($2 in built) ? (built[$2] == $1 ? "equal" : "different") : "not built") }
+                 END { for (name in built) if (!(name in seen)) print name ": not published" }' \
+              "$RUNNER_TEMP/built/SHA256SUMS" "$RUNNER_TEMP/published/SHA256SUMS"
+            if cmp -s "$RUNNER_TEMP/built/SHA256SUMS" "$RUNNER_TEMP/published/SHA256SUMS"; then
+              echo "SHA256SUMS: equal"
+            else
+              echo "SHA256SUMS: different"
+            fi
+          } | tee "$RUNNER_TEMP/reports/comparison.txt"
+          cat "$RUNNER_TEMP/reports/comparison.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the comparison
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: comparison
+          path: ${{ runner.temp }}/reports/
+          if-no-files-found: warn
