@@ -706,9 +706,6 @@ def mapping_hint(args, endpoint):
 
 def failure_document(args, failure):
     """The document that a command with a document of its own prints when the defaults are refused before it starts."""
-    if args.op == 'delegate':
-        import delegate
-        return delegate.failure_document(failure)
     kind = DOCUMENT_KINDS.get(args.op) or (RUNS_KINDS.get(getattr(args, 'runs_op', None)) if args.op == 'runs' else None)
     if kind is None:
         return None

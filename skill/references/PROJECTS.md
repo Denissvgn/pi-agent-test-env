@@ -124,18 +124,19 @@ no image and confirms no environment. A project with no default check and no `--
 is not ready exits with the code of `env status` (10, 11 or 12); both happen before a run directory exists, as does a
 missing image. The generated plan is never written into the project: the run keeps it as `plan.json` in its own run
 directory, where `validate-plan` accepts it. Beside it the command writes `report.md` (the report of `report`, without the
-agents' text) and `changes.patch` (the diff of `diff --patch`; none when the run never copied the project). It exits with
-the exit code of the run.
+agents' text) and `changes.patch` (the diff of `diff --patch`; none when the run never copied the project, or when the
+project changed during the run: stderr then says `project-changed` and its remedy). It exits with the exit code of the run.
 
 `--apply` applies the change only when the run ended as PASS, by calling `apply --yes` for that run, so every refusal of
-`apply` holds and the project is written only when none applies. A refusal ends the command with exit code 2.
+`apply` holds and the project is written only when none applies. A refusal, also `project-changed`, ends the command with exit
+code 2.
 
 The text output names the outcome, the exit code, the run directory and the paths of the report and the patch. With
 `--format json` stdout is one object with exactly these fields: `schema` (1), `outcome` (the status of the run, such as
 `PASS`, `FAIL` or `BLOCKED`), `exit_code`, `run` (the run directory), `report` and `patch` (their paths), `changed_paths`
 (the project-relative paths that the run changed) and `checks` (a list of `name`, `result` and `exit_code`). A field
-that is not known is `null`, and `changed_paths` and `checks` are then empty lists. A failure prints the same fields and
-its reason, message and remedy as one object on stderr. Read the report and the patch before you accept a change that
+that is not known is `null`, and `changed_paths` and `checks` are then empty lists. A failure prints the same fields,
+also for a usage error, and its reason, message and remedy as one object on stderr. Read the report and the patch before you accept a change that
 passed: a passing check is limited evidence.
 
 ## Project layouts and test commands

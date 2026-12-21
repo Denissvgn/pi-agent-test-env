@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -170,6 +171,27 @@ class RunTests(Base):
         self.assertFalse((self.project / 'new.txt').exists())
         self.assertEqual(list(document), FIELDS)
 
+    def changed_during_the_run(self, workspace):
+        edit(workspace)
+        (self.project / 'code.py').write_text('print("someone else")\n')
+
+    def test_a_project_that_changed_during_the_run_keeps_the_exit_code_of_the_run(self):
+        for check_exit, outcome in ((0, 'PASS'), (1, 'FAIL')):
+            with self.subTest(outcome=outcome), contextlib.ExitStack() as stack:
+                self.environment(stack=stack, change=self.changed_during_the_run, check_exit=check_exit)
+                shutil.rmtree(self.results, ignore_errors=True)
+                (self.project / 'code.py').write_text('print("original")\n')
+                code, document, err = self.document('--check', 'python3 -c pass')
+                self.assertEqual((code, document['outcome'], document['exit_code']), (check_exit, outcome, check_exit))
+                self.assertEqual((document['patch'], document['changed_paths']), (None, []))
+                self.assertTrue(Path(document['report']).is_file())
+                self.assertFalse((Path(document['run']) / 'changes.patch').exists())
+                failure = json.loads(err)
+                self.assertEqual(failure['reason'], 'project-changed')
+                self.assertTrue(failure['remedy'])
+                self.assertEqual((self.project / 'code.py').read_text(), 'print("someone else")\n')
+                self.assertFalse((self.project / 'new.txt').exists())
+
     def test_a_run_that_was_blocked_has_a_report_and_no_patch(self):
         self.environment(blocked=True)
         code, document, _ = self.document('--check', 'python3 -c pass', '--apply')
@@ -214,6 +236,43 @@ class RunTests(Base):
         self.suite.assert_not_called()
 
 
+class UsageTests(Base):
+    """A usage error under --format json prints the delegate document, as every failure of the command does."""
+
+    def real(self, *argv):
+        env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}
+        return subprocess.run([sys.executable, str(ROOT / 'scripts/pi_lab.py'), *argv], capture_output=True, text=True,
+                              env=env, stdin=subprocess.DEVNULL, timeout=60)
+
+    def test_each_usage_error_prints_one_document_and_the_reason_on_stderr(self):
+        project = ['--project', str(self.project)]
+        cases = {'no task': project, 'two tasks': [*project, '--task', 'a', '--task-file', 'b'],
+                 'unknown option': [*project, '--task', 'a', '--bogus'], 'bad choice': [*project, '--task', 'a', '--profile', 'nope']}
+        for name, argv in cases.items():
+            with self.subTest(name):
+                done = self.real('delegate', '--format', 'json', *argv)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                document = json.loads(done.stdout)
+                self.assertEqual((list(document), document['outcome'], document['exit_code']), (FIELDS, 'BLOCKED', 2))
+                self.assertEqual((document['run'], document['report'], document['patch'], document['changed_paths'],
+                                  document['checks']), (None, None, None, [], []))
+                failure = json.loads(done.stderr)
+                self.assertEqual((failure['reason'], failure['exit_code']), ('invalid-arguments', 2))
+
+    def test_the_text_format_keeps_the_usage_text_and_prints_nothing_on_stdout(self):
+        done = self.real('delegate', '--project', str(self.project))
+        self.assertEqual((done.returncode, done.stdout), (2, ''))
+        self.assertIn('usage:', done.stderr)
+
+    def test_other_commands_keep_their_usage_errors(self):
+        done = self.real('run', '--format', 'json', '--bogus')
+        self.assertEqual(done.returncode, 2)
+        self.assertEqual(json.loads(done.stdout)['document_type'], 'run_result')
+        done = self.real('diff', '--format', 'json', '--bogus')
+        self.assertEqual((done.returncode, done.stdout), (2, ''))
+        self.assertEqual(json.loads(done.stderr)['reason'], 'invalid-arguments')
+
+
 class RefusalTests(Base):
     """Each refusal comes before a run directory exists."""
 
@@ -256,6 +315,23 @@ class RefusalTests(Base):
         self.assertEqual((list(document), document['outcome'], document['exit_code']), (FIELDS, 'BLOCKED', 10))
         self.assertEqual(json.loads(done.stderr)['reason'], 'environment-no-environment')
         self.assertFalse(self.results.exists())
+
+    def test_a_confirmed_environment_whose_health_check_fails_exits_12(self):
+        endpoint = {'model': 'm', 'base_url': 'http://example.invalid/v1'}
+        down = lab.lab_env.EnvError('the server does not answer', 'broken', 'endpoint-unreachable')
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(lab.lab_env, 'load_saved', return_value=(endpoint, {})))
+            stack.enter_context(mock.patch.object(lab.lab_env, 'read_session', return_value={
+                'confirmed_fingerprint': lab.lab_env.fingerprint_of(endpoint)}))
+            health = stack.enter_context(mock.patch.object(lab.lab_env, 'health_check', side_effect=down))
+            stack.enter_context(mock.patch.object(lab, 'inspect_image'))
+            suite = stack.enter_context(mock.patch.object(lab, 'run_suite'))
+            code, document, err = self.document('--session', 'delegate-test', '--check', 'python3 -c pass')
+        self.assertEqual((code, document['exit_code'], document['outcome']), (12, 12, 'BLOCKED'))
+        health.assert_called_once()  # the live check is asked for, as `env status` asks for it
+        suite.assert_not_called()
+        self.assertFalse(self.results.exists())
+        self.assertEqual(json.loads(err)['reason'], 'endpoint-unreachable')
 
     def test_without_a_session_the_environment_is_not_ready(self):
         with mock.patch.object(lab, 'run_suite') as suite:
