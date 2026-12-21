@@ -7,8 +7,8 @@ containers do: it appends the complete argument list of every launch to `launche
 variables that carry a value, never the values) and prints what the worker would print:
 
     probe                          the capabilities of an image that carries Pi 0.87.1, or the release of the option `release`
-    boundary, preflight, browser,
-    check                          nothing, exit 0
+    boundary                       a writable noexec /tmp
+    preflight, browser, check      nothing, exit 0
     agent                          a trace that verifies for the tools the task requires
 
 `run_command_line(...)` starts the real `pi_lab.py` with that environment. It wraps `stream_run` only to
@@ -60,11 +60,36 @@ def trace(model, tools):
     end['messages'] = messages
     return json.loads(json.dumps(out).replace('example/model', model))
 
+def contract(operation):
+    """What the worker reports about the image contract: every tool open to all, a read-only root, a writable /tmp.
+    FAKE_DOCKER_CONTRACT is JSON that changes it: {{"uid": only this uid, "tools": {{name: fields}}, "writes": {{place: bool}}}}."""
+    names = ['python3', 'node', 'npm', 'pi', 'git', 'bash', 'rg'] + (['chromium'] if operation[-1:] == ['browser'] else [])
+    tools = [{{'name': name, 'kind': 'baseline', 'path': '/usr/bin/' + name, 'resolved': '/usr/bin/' + name, 'mode': '0755',
+              'owner': 0, 'usable': True}} for name in names]
+    uid = int(args[args.index('--user') + 1].split(':')[0]) if '--user' in args else 1000
+    writes = {{place: {{'written': place == '/tmp', 'error': None if place == '/tmp' else 'EROFS'}}
+              for place in ('/', '/usr/local', '/opt', '/home', '/tmp')}}
+    changes = json.loads(os.environ.get('FAKE_DOCKER_CONTRACT') or '{{}}')
+    if changes.get('uid') in (None, uid):
+        for name, fields in changes.get('tools', {{}}).items():
+            for tool in tools:
+                if tool['name'] == name:
+                    tool.update(fields)
+        for place, written in changes.get('writes', {{}}).items():
+            writes[place] = {{'written': written, 'error': None if written else 'EROFS'}}
+    return {{'identity': {{'uid': uid, 'gid': uid, 'passwd_entry': False}}, 'tools': tools, 'writes': writes}}
+
 def probe(operation):
+    if '--observe-only' in operation:
+        observed = contract(operation)
+        print(json.dumps({{'uid': observed['identity']['uid'], 'image_contract': observed}}))
+        return
     selected = release_contracts._selected(release)
     pins = {{field: ([selected[field]['version']] if selected[field] else []) for field in release_contracts.VALIDATOR_PACKAGES}}
     result = {{'pi': release, 'node': 'v24.0.0', 'release_contract': release_contracts.identity(release),
-              'validators': pins, 'required_flags': []}}
+              'validators': pins, 'required_flags': [], 'image_contract': contract(operation),
+              'tmp': {{'writable': True, 'noexec': True, 'filesystem': 'tmpfs', 'error': None}}}}
+    result['uid'] = result['image_contract']['identity']['uid']
     if operation[-1:] == ['browser']:  # the worker reports the path of Chromium for the browser profile only
         result['chromium_path'] = chromium
     print(json.dumps(result))
@@ -119,7 +144,7 @@ elif args[:2] == ['context', 'show']:
 elif args[:2] == ['context', 'inspect']:
     print(json.dumps([{{'Endpoints': {{'docker': {{'Host': 'unix:///var/run/docker.sock'}}}}}}]))
 elif args[:2] == ['image', 'inspect']:
-    print(json.dumps([{{'Id': 'sha256:' + 'a' * 64, 'Os': 'linux', 'Architecture': image_arch, 'Config': {{'Env': []}},
+    print(json.dumps([{{'Id': 'sha256:' + 'a' * 64, 'Os': 'linux', 'Architecture': image_arch, 'Config': {{'Env': [], 'User': os.environ.get('FAKE_DOCKER_USER', 'node')}},
                        'RepoDigests': [], 'Created': '2026-01-01T00:00:00Z'}}]))
 elif args[:2] == ['container', 'inspect'] or args[:2] == ['network', 'inspect']:
     print('Error response from daemon: No such container: ' + args[-1], file=sys.stderr)
@@ -135,6 +160,8 @@ elif args[:1] == ['run']:
         name for name in os.environ if name.startswith('PI_') and os.environ[name])}})
     if operation[:1] == ['probe']:
         probe(operation)
+    elif operation[:1] == ['boundary']:
+        print(json.dumps({{'tmp': {{'writable': True, 'noexec': True, 'filesystem': 'tmpfs', 'error': None}}}}))
     elif operation[:1] == ['agent']:
         agent(args)
 else:

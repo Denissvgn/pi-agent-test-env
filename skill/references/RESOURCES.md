@@ -122,11 +122,8 @@ the referenced evidence and is not a metadata-only observation. It does not prov
 an unavailable individual process wait, a complete holder census or memory erasure.
 Pending helpers remain quarantined until their owned cleanup is established.
 
-The following worker hints are set from the effective job count:
-`PI_TEST_JOBS`, `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS`,
-`NUMEXPR_NUM_THREADS`, `VECLIB_MAXIMUM_THREADS`, `UV_THREADPOOL_SIZE`,
-`CMAKE_BUILD_PARALLEL_LEVEL`, `MAKEFLAGS`, `CARGO_BUILD_JOBS`, `RAYON_NUM_THREADS`,
-`GOMAXPROCS`, and `npm_config_jobs`. These are **advisory**, not a second security
+The worker hints are set from the effective job count; their names are in
+[IMAGE-CONTRACT.md](IMAGE-CONTRACT.md#environment-variables). These are **advisory**, not a second security
 boundary. A tool can ignore them. The Docker quota still applies. Some test
 runners need an explicit project-specific worker flag; inspect their installed
 help rather than assume a universal `--workers` syntax. Do not use `make -j$(nproc)`

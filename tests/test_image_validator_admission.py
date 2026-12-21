@@ -14,6 +14,8 @@ from unittest import mock
 
 SKILL = Path(__file__).resolve().parents[1] / "skill"
 sys.path[:0] = [str(SKILL / "scripts"), str(SKILL / "runtime")]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import contract_fixture
 import pi_lab as lab
 import release_contracts
 
@@ -25,7 +27,7 @@ def probed(**versions):
     validators = {field: [entry[field]["version"]] if entry[field] else []
                   for field in release_contracts.VALIDATOR_PACKAGES}
     return {"id": "sha256:unit", "repo_digests": [],
-            "capabilities": {"pi": RELEASE, "validators": {**validators, **versions}}}
+            "capabilities": contract_fixture.capabilities(pi=RELEASE, validators={**validators, **versions})}
 
 
 class ValidatorAdmissionTests(unittest.TestCase):
