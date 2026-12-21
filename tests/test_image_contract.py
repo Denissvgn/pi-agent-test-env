@@ -23,6 +23,7 @@ import contract_fixture
 import fake_docker
 import image_contract
 import pi_lab as lab
+import release_contracts
 import segments
 import worker
 from contract_fixture import observation, tool
@@ -416,6 +417,29 @@ class CommandLine(unittest.TestCase):
                 self.assertFalse(receipt.exists())
 
 
+    def test_an_image_that_violates_a_clause_is_refused_under_every_policy_and_never_built_over(self):
+        change = json.dumps({'tools': {'node': {'mode': '0700', 'path': '/usr/local/bin/node', 'resolved': '/usr/local/bin/node'}}})
+        newest = release_contracts.RELEASES[-1]
+        cases = {'no options': [], '--image mine': ['--image', 'mine'],
+                 '--policy auto with a pin': ['--policy', 'auto', '--pi-version', newest],
+                 '--policy auto with a pin and --image': ['--policy', 'auto', '--pi-version', newest, '--image', 'mine'],
+                 '--policy reuse': ['--policy', 'reuse'],
+                 '--reuse X --image Y': ['--reuse', 'other:tag', '--image', 'mine']}
+        for name, extra in cases.items():
+            with self.subTest(case=name):
+                receipt = self.root / f'receipt-{len(list(self.root.glob("receipt-*")))}.json'
+                done, state = self.run_command(['ensure-image', '--platform', 'linux/arm64', '--uid', '1000',
+                                                '--lock-file', self.root / 'lease', '--receipt', receipt, *extra],
+                                               contract=change, release=newest)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn('BLOCKED [image-contract-violated]', done.stderr)
+                for text in ('tools-any-uid', '/usr/local/bin/node', '0700'):
+                    self.assertIn(text, done.stderr)
+                self.assertFalse(receipt.exists())
+                other = [item['argv'][1:3] for item in fake_docker.read_lines(state / 'other.jsonl')]
+                self.assertEqual([item for item in other if item[0] in ('build', 'buildx') or item == ['image', 'tag']], [], other)
+
+
 class EnsureImageUnits(Isolated):
     """ensure-image with a replaced probe: the build path, the reuse path and the name of a reused image."""
 
@@ -441,18 +465,6 @@ class EnsureImageUnits(Isolated):
                 lab.ensure_image(args)
         self.assertEqual(caught.exception.reason, 'image-contract-violated')
 
-    def test_an_auto_policy_skips_a_reused_image_that_violates_a_clause_and_builds(self):
-        args = self.args('--policy', 'auto', '--pi-version', '1.5.2', '--platform', 'linux/arm64')
-        bad = probed(observation(writes={'/home': {'written': True}}), pi='1.5.2')
-        good = probed(pi='1.5.2')
-        with mock.patch.object(lab, 'require_host', return_value={}), mock.patch.object(lab, 'limited_build', return_value={'argv': []}) as build, \
-                mock.patch.object(lab, 'probe_image', side_effect=[bad, good]), mock.patch.object(lab, 'admit_image', return_value={'release': '1.5.2'}):
-            receipt = lab.ensure_image(args)
-        build.assert_called_once()
-        self.assertEqual(receipt['action'], 'built')
-        self.assertIn('Image contract clause read-only-root failed', receipt['prior_candidates'][0]['reason'])
-        self.assertEqual(receipt['image_contract']['violations'], [])
-
     def test_an_image_under_the_built_in_name_keeps_that_name_whatever_release_it_carries(self):
         args = self.args('--policy', 'reuse', '--platform', 'linux/arm64')
         self.assertEqual(args.image, lab.DEFAULT_IMAGE)
@@ -473,6 +485,38 @@ class EnsureImageUnits(Isolated):
             receipt = lab.ensure_image(args)
         docker.assert_called_once_with(['docker', 'image', 'tag', IMAGE, 'pi-agent-tests:core-0.87.1'])
         self.assertEqual(receipt['alias'], 'pi-agent-tests:core-0.87.1')
+
+
+class Names(Isolated):
+    def test_what_ensure_image_tags_for_each_way_of_naming_the_image(self):
+        cases = (('an image reused from another name, with --image', ['--reuse', 'old:tag', '--image', 'mine'], '1.5.2', 'mine'),
+                 ('an image reused from another name, with a pin', ['--reuse', 'old:tag', '--pi-version', '1.5.2'], '1.5.2',
+                  'pi-agent-tests:core-1.5.2'),
+                 ('an image reused from another name, with neither', ['--reuse', 'old:tag'], '0.87.1', 'pi-agent-tests:core-0.87.1'))
+        for name, extra, release, wanted in cases:
+            with self.subTest(case=name):
+                args = self.parsed('ensure-image', '--policy', 'reuse', '--uid', '1000', '--platform', 'linux/arm64', *extra)
+                with mock.patch.object(lab, 'require_host', return_value={}), \
+                        mock.patch.object(lab, 'probe_image', side_effect=[lab.LabError('missing'), probed(pi=release)]), \
+                        mock.patch.object(lab, 'command') as docker:
+                    receipt = lab.ensure_image(args)
+                docker.assert_called_once_with(['docker', 'image', 'tag', IMAGE, wanted])
+                self.assertEqual(receipt['alias'], wanted)
+
+    def test_a_violating_candidate_ends_the_command_whichever_candidate_it_is(self):
+        bad = probed(observation(writes={'/opt': {'written': True}}), pi='1.5.2')
+        for name, answers in (('the image that was named', [bad, probed(pi='1.5.2')]),
+                              ('the image that was reused', [lab.LabError('missing', 'image-missing'), bad])):
+            with self.subTest(violating=name):
+                args = self.parsed('ensure-image', '--policy', 'auto', '--pi-version', '1.5.2', '--uid', '1000',
+                                   '--platform', 'linux/arm64', '--reuse', 'old:tag', '--image', 'mine')
+                with mock.patch.object(lab, 'require_host', return_value={}), mock.patch.object(lab, 'limited_build') as build, \
+                        mock.patch.object(lab, 'probe_image', side_effect=answers), mock.patch.object(lab, 'command') as docker:
+                    with self.assertRaises(lab.LabError) as caught:
+                        lab.ensure_image(args)
+                self.assertEqual(caught.exception.reason, 'image-contract-violated')
+                build.assert_not_called()
+                docker.assert_not_called()
 
 
 class ImageInfo(unittest.TestCase):

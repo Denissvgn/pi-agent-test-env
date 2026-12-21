@@ -746,7 +746,6 @@ def ensure_image(args) -> dict:
         except ValueError as exc: raise LabError(str(exc), 'unsupported-pi-release') from exc
     host = require_host(args)
     attempted = []
-    violation = None
     candidates = list(dict.fromkeys([args.image] + args.reuse))
     if args.policy != 'build':
         for candidate in candidates:
@@ -768,11 +767,10 @@ def ensure_image(args) -> dict:
             except LabError as exc:
                 if exc.reason in ENGINE_REASONS or exc.reason == 'command-failed':
                     raise  # Docker failed or did not answer, whatever the candidate: a build would fail in the same way
-                violation = violation or (exc if exc.reason == 'image-contract-violated' else None)
+                if exc.reason == 'image-contract-violated':
+                    raise  # an image that exists and breaks a clause is refused under every policy, never built over
                 attempted.append({'candidate': candidate, 'reason': str(exc)})
     if args.policy == 'reuse':
-        if violation is not None:
-            raise violation
         raise LabError('No acceptable existing image: ' + json.dumps(attempted), 'image-missing')
     if not re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?', args.pi_version):
         raise LabError('A build needs --pi-version with an explicitly verified version (no default/latest/range). Reuse does not require a build pin.', 'invalid-build-input')

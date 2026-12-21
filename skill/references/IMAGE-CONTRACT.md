@@ -116,16 +116,21 @@ root gets a warning from `doctor`, never a blocker.
 - `ensure-image` probes the image as the caller's uid before it admits it, judges the clauses and records them
   in the receipt (`image_contract`: the uids that were observed, the default user and each clause as `passed`
   or `failed` with its remedy). A violated clause refuses the image with `image-contract-violated`; the message
-  names the clause, the path and its mode. With `--policy auto`, a reused image that violates a clause is
-  skipped like one that is missing, and the build follows.
+  names the clause, the path and its mode. This holds under every policy: an image that exists and violates a clause
+  is never built over, so fix it or ask for a build with `--policy build`.
 - `doctor --probe-image` runs the probe twice, as the caller's uid and as uid and gid 65534, and reports the row
   `image-contract`. A tool that one uid can run and the other cannot fails the check with the tool's path and
   mode. The default user is reported in the row. The second container gets control directories that uid can read
   and write, and nothing else on the host is widened for it.
-- `ensure-image` reports the image it admitted under the name it was asked for and adds no tag. The one exception
-  is an image reused from another name with `--reuse`, which is tagged with the name of the Pi release it carries
-  when no `--image` was given, so that an image of an older release never takes the name of the newest. `run`
-  without `--image` uses the built-in name, `pi-agent-tests:core-` and the newest reviewed release.
+- What `ensure-image` tags:
+  - An image that carries the name it was asked for (`--image`, or the built-in name) gets no tag; the receipt's
+    `alias` is that name.
+  - `--reuse X` with `--image Y`, or with `--pi-version` (which makes the name `pi-agent-tests:core-<version>`):
+    X is tagged with that name.
+  - `--reuse X` with neither: X is tagged `pi-agent-tests:core-<release>` after the Pi release it carries.
+  - A build tags the new image with the name it was asked for and has no alias.
+
+  `run` without `--image` uses the built-in name, `pi-agent-tests:core-` and the newest reviewed release.
 
 An image built by an earlier release of the bundled Dockerfile passes. A project's own image that worked
 before and violates a clause is refused now; the remedy in the message is the fix.
