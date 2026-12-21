@@ -49,7 +49,7 @@
       ],
       "access": "ro",
       "timeout_seconds": 600,
-      "max_turns": 16,
+      "max_turns": 40,
       "max_total_tokens": 400000
     }
   ],

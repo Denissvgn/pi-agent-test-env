@@ -201,6 +201,9 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" env status --session "$SESSION"
 | `no-environment` / 10 | Set up the endpoint as below |
 | `broken` / 12 | Report the concrete reason; ask fix-or-replace; never silently switch server/model |
 
+For a first run, `quickstart` does this gate, the key, image, preflight, smoke and the demo run in one command ([PROJECTS.md](references/PROJECTS.md#one-command-first-run)).
+Pass its `--yes` only when the user named that endpoint; without a terminal it exits 11 and prints the confirm command.
+
 For new/replacement setup, obtain the base URL, then discover with existing
 `PI_API_KEY` from the environment or secure store:
 

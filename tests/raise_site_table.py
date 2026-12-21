@@ -4,7 +4,7 @@ Read site by site: what went wrong, whose fault it is (the caller's input is con
 runner itself is infrastructure) and so which code the site carries. '<computed>' marks a code that the site
 computes; those are checked where they are computed."""
 
-FILES = ('application_dispatch.py', 'builder.py', 'cli_defaults.py', 'egress.py', 'experiments.py', 'input_rules.py', 'pi_lab.py', 'run_changes.py', 'run_preview.py', 'run_report.py', 'run_validation.py', 'runs_command.py', 'segments.py', 'stage_control.py')
+FILES = ('application_dispatch.py', 'builder.py', 'cli_defaults.py', 'egress.py', 'experiments.py', 'input_rules.py', 'pi_lab.py', 'quickstart.py', 'run_changes.py', 'run_preview.py', 'run_report.py', 'run_validation.py', 'runs_command.py', 'segments.py', 'stage_control.py')
 
 SITES = {
     ('application_dispatch.py', '_reserved_outputs', "'Declared output already exists'"): (('invalid-plan',), ('configuration',)),
@@ -243,9 +243,9 @@ SITES = {
     ('pi_lab.py', 'load_plan', "'Plan must be a JSON object'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'load_plan', "'Plan must be a regular file'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'load_plan', "'Plan path is a symlink; pass the regular plan file'"): (('invalid-plan',), ('configuration',)),
-    ('pi_lab.py', 'main', "'Application inputs bind profiles and inference explicitly'"): (('invalid-arguments',), ('configuration',)),
-    ('pi_lab.py', 'main', 'load_endpoint'): (('invalid-endpoint',), ('configuration',)),
-    ('pi_lab.py', 'main', 'load_plan'): (('invalid-plan',), ('configuration',)),
+    ('pi_lab.py', 'execute', "'Application inputs bind profiles and inference explicitly'"): (('invalid-arguments',), ('configuration',)),
+    ('pi_lab.py', 'execute', 'load_endpoint'): (('invalid-endpoint',), ('configuration',)),
+    ('pi_lab.py', 'execute', 'load_plan'): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'mutable_stage', 'str(exc) <- controls.resolve'): (('invalid-stage-control',), ('configuration',)),
     ('pi_lab.py', 'normalize_endpoint', '"reasoning dict only accepts \'enabled\', \'level\', \'budget_tokens\'"'): (('invalid-endpoint',), ('configuration',)),
     ('pi_lab.py', 'normalize_endpoint', '"reasoning must be a boolean or a dict with \'enabled\', \'level\', \'budge'): (('invalid-endpoint',), ('configuration',)),
@@ -337,6 +337,13 @@ SITES = {
     ('pi_lab.py', 'validate_plan', "f'Unknown field in agent {i}'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'validate_plan', "f'Unknown {section} field'"): (('invalid-plan',), ('configuration',)),
     ('pi_lab.py', 'validate_plan', 'str(exc) <- application_credentials.validate'): (('<computed>',), ('',)),
+    ('quickstart.py', '__call__', "'--project and --plan go together: give both, or neither for the bundl"): (('invalid-arguments',), ('configuration',)),
+    ('quickstart.py', 'choose', "f'The server at {host} does not list the model {self.args.model}; it l"): (('model-not-found',), ('configuration',)),
+    ('quickstart.py', 'choose', "f'The server at {host} lists {len(ids)} models: {shown(ids)}'"): (('invalid-arguments',), ('configuration',)),
+    ('quickstart.py', 'step_environment', "'The saved environment is not the one that --model or --host-base-url "): (('invalid-arguments',), ('configuration',)),
+    ('quickstart.py', 'step_environment', "'There is no saved environment and no --base-url to set one up'"): (('environment-no-environment',), ('configuration',)),
+    ('quickstart.py', 'step_key', "f'{name} is neither exported nor stored'"): (('missing-secret',), ('configuration',)),
+    ('quickstart.py', 'unconfirmed', 'message'): (('environment-needs-confirmation',), ('configuration',)),
     ('run_changes.py', '_check_emptied', "f'A file would replace a directory that holds {shown(lab, child)}, whi"): (('uncopied-path-exists',), ('configuration',)),
     ('run_changes.py', '_check_emptied', "f'A file would replace the empty directory {shown(lab, parts)}, which "): (('uncopied-path-exists',), ('configuration',)),
     ('run_changes.py', 'check_digest', "'The project is not in the state that the run copied'"): (('project-changed',), ('configuration',)),
