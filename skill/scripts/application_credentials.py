@@ -28,35 +28,16 @@ def validate(value):
 
 
 def read(reference, store):
-    """Open the owner-only directory and file without following child symlinks."""
-    directory = Path(store).expanduser()
-    parent = fd = None
+    """The store's one reader (secret_store.read_value); a missing key is refused here."""
     try:
-        parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        info = os.fstat(parent)
-        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
-            raise CredentialError('Application secret store must be owner-only (0700)')
-        fd = os.open(reference, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
-                or stat.S_IMODE(info.st_mode) & 0o077):
-            raise CredentialError('Application secret must be an owner-only, singly linked regular file (0600)')
-        with os.fdopen(fd, 'rb') as source:
-            fd = None
-            body = source.read(secret_store.MAX_LEN * 4 + 1)
-        if len(body) > secret_store.MAX_LEN * 4:
-            raise CredentialError('Application secret exceeds the size limit')
-        value = secret_store.clean_value(body.decode('utf-8'))
-        if len(value) < 16:
-            raise CredentialError('Application credentials must contain at least 16 characters')
-        return value
-    except (OSError, UnicodeError, secret_store.SecretError):
-        raise CredentialError('Missing, unreadable or insecure application secret reference: ' + reference) from None
-    finally:
-        if fd is not None:
-            os.close(fd)
-        if parent is not None:
-            os.close(parent)
+        value = secret_store.read_value(reference, Path(store).expanduser())
+    except secret_store.SecretError:
+        value = ''
+    if not value:
+        raise CredentialError('Missing, unreadable or insecure application secret reference: ' + reference)
+    if len(value) < 16:
+        raise CredentialError('Application credentials must contain at least 16 characters')
+    return value
 
 
 def check_declarations(plan, key_variable, in_place=False):

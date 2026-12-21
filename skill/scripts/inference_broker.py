@@ -2,26 +2,73 @@
 import contextlib
 import copy
 import json
+import os
 from pathlib import Path
 import shutil
+import stat
 import tempfile
 import threading
 import time
+from urllib.request import ProxyHandler
 import uuid
 
 import key_rules
-from no_redirects import urlopen
+import no_redirects
 import ownership_registry
 import parallel_contract
 import provenance
 import stage_control as controls
 
+# The longest path below the private directory that the host creates or reads (state/.pi-lab/<uuid>/sessions and
+# control/outbox/gateway-state.json are shorter), and the smallest PATH_MAX of a supported host (macOS). No socket
+# is created there; a mount source is a path like any other.
+DEEPEST=128
+PATH_MAX=1024
+
+
+class GatewayStateError(parallel_contract.ParallelError):
+    reason='gateway-state-unusable'
+
+
+def urlopen(url,timeout):
+    """The readiness probe: no redirect, and no proxy between the host and the loopback port of the gateway."""
+    return no_redirects.opener(ProxyHandler({})).open(url,timeout=timeout)
+
+
+def gateway_parent():
+    """gateway/ in the state directory, created owner-only when missing; one found there must already be owner-only."""
+    parent=ownership_registry.gateway_parent()
+    try:
+        parent.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        try:os.mkdir(parent,0o700)
+        except FileExistsError:pass
+        fd=os.open(parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:info=os.fstat(fd)
+        finally:os.close(fd)
+    except OSError as exc:
+        raise GatewayStateError(f'The private directory of the inference gateway cannot be created in {parent}: '
+                                f'{exc.strerror or type(exc).__name__}; no key was written') from None
+    if info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)&0o077:
+        raise GatewayStateError(f'{parent} must belong to you and be open to nobody else (mode '
+                                f'{stat.S_IMODE(info.st_mode):04o}); no key was written')
+    parent=parent.resolve()
+    if len(os.fsencode(str(parent)))+1+len(ownership_registry.GATEWAY_PREFIX)+8+DEEPEST>PATH_MAX:
+        raise GatewayStateError(f'The state directory path is too long for the private directory of the inference '
+                                f'gateway ({parent}); set PI_LAB_STATE_DIR to a shorter path; no key was written')
+    return parent
+
 @contextlib.contextmanager
 def owner(lab,args,root,registry,pool,worker_resources,gateway_config,image_reference,limits,contract=None):
     contract=contract or {'gateway':limits,'scheduler':'indexed-inference-v1'};helper=limits['resources']
+    parent=gateway_parent()
     item=pool.request('gateway',{'generation':registry.generation},helper,30,'helper');pool.dispatch()
     pool.consume(item.identity,item.capability,item.binding,item.resources)
-    directory=Path(tempfile.mkdtemp(prefix='pi-parallel-gateway-')).resolve();name='pi-lab-gateway-'+uuid.uuid4().hex[:12]
+    try:directory=Path(tempfile.mkdtemp(prefix=ownership_registry.GATEWAY_PREFIX,dir=parent))
+    except OSError as exc:
+        pool.release('gateway',True,True)
+        raise GatewayStateError(f'The private directory of the inference gateway cannot be created in {parent}: '
+                                f'{exc.strerror or type(exc).__name__}; no key was written') from None
+    name='pi-lab-gateway-'+uuid.uuid4().hex[:12]
     record=None;networks={};tokens=gateway_config['tokens'];activation_revision=0
     # The workers hold tokens, so only this side knows that an upstream key is too short to be removed from output.
     short=key_rules.skips_redaction([gateway_config.get('upstream_key'),*[route['upstream_key'] for route in gateway_config.get('routes',{}).values()]])
@@ -41,7 +88,7 @@ def owner(lab,args,root,registry,pool,worker_resources,gateway_config,image_refe
         argv=lab.docker_args(config,image,workspace,control,state,name,'bridge',helpers=lab.RUNTIME)
         argv=argv[:2]+['--detach','--publish','127.0.0.1::8080','--sysctl','net.ipv4.ip_forward=0']+argv[2:]+['gateway','--config','/opt/pi-control/inference.json']
         record,argv=registry.intent(argv,name,runroot=root)
-        record['gateway_state']=str(control/'outbox/gateway-state.json');record['private_store']=str(directory);registry.write(record)
+        record['gateway_state']=str(control/'outbox/gateway-state.json');record['private_store']=str(directory);record['private_parent']=str(parent);registry.write(record)
         gateway_config['launch_id']=record['launch_id'];controls.atomic(control/'inference.json',gateway_config)
         lab.command(argv,timeout=30);pool.running('gateway')
         observed=json.loads(lab.command(['docker','container','inspect',name]).stdout)[0]
