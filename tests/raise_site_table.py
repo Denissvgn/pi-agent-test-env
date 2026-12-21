@@ -4,7 +4,7 @@ Read site by site: what went wrong, whose fault it is (the caller's input is con
 runner itself is infrastructure) and so which code the site carries. '<computed>' marks a code that the site
 computes; those are checked where they are computed."""
 
-FILES = ('application_dispatch.py', 'builder.py', 'cli_defaults.py', 'egress.py', 'experiments.py', 'input_rules.py', 'pi_lab.py', 'quickstart.py', 'run_changes.py', 'run_preview.py', 'run_report.py', 'run_validation.py', 'runs_command.py', 'segments.py', 'stage_control.py')
+FILES = ('application_dispatch.py', 'builder.py', 'cli_defaults.py', 'delegate.py', 'egress.py', 'experiments.py', 'input_rules.py', 'pi_lab.py', 'quickstart.py', 'run_changes.py', 'run_preview.py', 'run_report.py', 'run_validation.py', 'runs_command.py', 'segments.py', 'stage_control.py')
 
 SITES = {
     ('application_dispatch.py', '_reserved_outputs', "'Declared output already exists'"): (('invalid-plan',), ('configuration',)),
@@ -26,6 +26,7 @@ SITES = {
     ('builder.py', 'verify_builder', "'BuildKit CPU quota was not applied; refusing the build'"): (('image-build-failed',), ('infrastructure',)),
     ('builder.py', 'verify_builder', "'BuildKit memory/swap quota was not applied; refusing the build'"): (('image-build-failed',), ('infrastructure',)),
     ('cli_defaults.py', 'refusal', 'message'): (('invalid-defaults',), ('configuration',)),
+    ('delegate.py', 'delegate', "f'--project is not a directory: {args.project}'"): (('project-invalid',), ('configuration',)),
     ('egress.py', '__init__', "'The endpoint-only mode needs an immutable image identifier'"): (('internal-error',), ('infrastructure',)),
     ('egress.py', '_blocker', 'message'): (('<computed>',), ('',)),
     ('egress.py', '_failure', "text + '; no key was passed to a container'"): (('egress-not-contained',), ('infrastructure',)),

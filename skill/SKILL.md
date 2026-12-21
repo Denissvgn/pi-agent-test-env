@@ -455,6 +455,9 @@ Pi events, independent checks, changes.json and protected hashes. Report exact
 image/Pi/model/configuration, budgets, actual invocations, test counts, assistance,
 failed/unscorable cells, remaining findings and artifact links.
 
+`delegate --project DIR --task TEXT` runs one bounded task and writes the report and the patch into the run
+directory (see [PROJECTS.md](references/PROJECTS.md#delegating-one-task)); `--apply` applies a passing change.
+
 Show the change with `diff --project DIR`. Run `apply --project DIR --yes` only when the
 user asked for the change in the project: it writes and deletes files there. Show
 `apply --check` first, never pass `--allow-failed` on your own decision, and do not copy

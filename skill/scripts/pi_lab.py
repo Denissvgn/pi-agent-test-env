@@ -4193,6 +4193,9 @@ def failure_document(op: str, failure: dict) -> dict | None:
     """The one document a command prints on stdout when it fails before printing its own (None if it prints none).
 
     `failure` is a classified failure: status, reason, remedy and exit_code."""
+    if op == 'delegate':  # its document has fields of its own (see delegate.py)
+        import delegate
+        return delegate.failure_document(failure)
     kind = DOCUMENT_TYPES.get(op)
     if kind is None:
         return None
