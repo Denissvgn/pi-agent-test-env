@@ -363,6 +363,7 @@ SITES = {
     ('run_changes.py', 'check_spellings', "f'The change names {one} and {two}, which can be one path in this proj"): (('unsafe-change-path',), ('configuration',)),
     ('run_changes.py', 'check_summary', "'changes.json does not have the number of entries that the sealed resu"): (('change-record-invalid',), ('configuration',)),
     ('run_changes.py', 'check_summary', "f'changes.json has a file and something below it: {above.path!r}'"): (('change-record-invalid',), ('configuration',)),
+    ('run_changes.py', 'check_unbound', "'An owner proof covers every file of this run directory, so apply writ"): (('run-owner-proof',), ('configuration',)),
     ('run_changes.py', 'check_workspace', "f'workspace/ of the run is not what changes.json recorded: {lab.printa"): (('workspace-changed',), ('configuration',)),
     ('run_report.py', 'agent_text', "f'The text of stage {lab.printable(label)} cannot be read: {run_change"): (('change-record-invalid',), ('configuration',)),
     ('run_report.py', 'load', "'No run directory there: pass the directory that the run printed'"): (('run-not-found',), ('configuration',)),
