@@ -1,7 +1,7 @@
 """Credential regression tests: real local clients, synthetic Docker/Pi boundaries."""
 import argparse
 import contextlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import io
 import json
 import os
@@ -18,6 +18,7 @@ import application_credentials as credentials
 import pi_lab as lab
 import secret_store
 from test_results import fixture, mocked_suite
+from numeric_server import NumericThreadingHTTPServer
 
 KEY_A = 'synthetic-persona-a-123456789'
 KEY_B = 'synthetic-persona-b-987654321'
@@ -266,7 +267,7 @@ class AuthenticationTests(unittest.TestCase):
                 if valid: observed.append(('effect', persona))
                 self.send_response(200 if valid else 403); self.end_headers()
                 self.wfile.write(json.dumps({'identity': persona if valid else None}).encode())
-        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        server = NumericThreadingHTTPServer(('127.0.0.1', 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         try:
             with tempfile.TemporaryDirectory() as td:

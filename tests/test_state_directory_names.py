@@ -33,6 +33,7 @@ sys.path.insert(0, str(TESTS))
 sys.path.insert(0, str(TESTS.parent / 'skill' / 'scripts'))
 import fake_docker  # noqa: E402
 import reasons  # noqa: E402
+import numeric_server
 
 PLAN = {'schema': 1, 'required_paths': ['SPEC.md'],
         'agents': [{'name': 'dev', 'prompt': 'Read the specification', 'require_tools': ['read']}],
@@ -128,7 +129,7 @@ class StateDirectoryNameTests(unittest.TestCase):
         self.w = Workspace(Path(temporary.name).resolve())
 
     def models_server(self) -> str:
-        server = http.server.HTTPServer(('127.0.0.1', 0), ModelsHandler)
+        server = numeric_server.NumericHTTPServer(('127.0.0.1', 0), ModelsHandler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)

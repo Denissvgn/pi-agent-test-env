@@ -1,0 +1,12 @@
+kind: changed
+Known failures now end with the reason and the remedy of their own cause, not `internal-error` and not another cause's sentence:
+
+- A plan, endpoint or `--environment` file that is missing or cannot be opened (`invalid-plan`, `invalid-endpoint`, `invalid-environment-file`): the remedy says which option to correct, or to leave out, instead of "fix the field named in the message". `doctor` gives its endpoint-file row the same code and remedy.
+- `run --compiled-plan`: a plan that does not exist, or that is incomplete, was changed after it was compiled or was compiled by another version, says which and names `compile-application-plan` (`invalid-plan`). A saved environment that differs from the one the plan froze is `environment-configuration-changed` with the way out; an environment that is not saved or not confirmed for the session has its own code. These were `internal-error`.
+- `experiment-prepare` and `validate-experiment` with a definition, a resource policy file or a case plan that is missing or not JSON: `invalid-experiment` with the path and the option or definition field to correct. They were `internal-error`.
+- A stored key that is not UTF-8 text: `invalid-secret`, and the remedy is `secrets set NAME` (or `secrets clear NAME`). A store folder or key file that cannot be read, or a store that cannot be written to (`secrets set`, `--prompt-secret`, also a store without the write bit, mode 0500): `secret-store-insecure` that names the folder when the folder is the cause and the file when the file is, with the `chmod` command to run. They were `internal-error`, or named the key file for a folder that cannot be opened.
+- A saved environment whose folder cannot be read is `environment-corrupt` in `doctor`, `env status` and `run`, with the `chmod` command; it was reported as "No saved model environment".
+- `report`, `diff` and the other commands that take the latest run say that the results directory cannot be read, and how to give access, instead of "No runs found".
+- `doctor`: when the Docker daemon is lost after `docker info` answered, the image row reports the daemon (`docker-daemon-unavailable`), not `image-missing`.
+- The remedy of `invalid-defaults` no longer points only to `defaults show`, which stops at the same refusal: it names `doctor` and `PI_LAB_NO_DEFAULTS=1`.
+- The exit-11 stop of `quickstart` no longer shows the endpoint as `<REDACTED>`: the message omits it, and the remedy says where the person sees it (the confirm command, or `env status --session ID --no-check`).

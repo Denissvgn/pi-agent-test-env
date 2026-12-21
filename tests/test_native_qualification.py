@@ -11,13 +11,13 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 HERE = REPO/'tools/qualification'
 sys.path.insert(0, str(HERE))
 import fixtures
+from numeric_server import NumericThreadingHTTPServer
 spec = importlib.util.spec_from_file_location('qualification_driver', HERE/'pi_release.py')
 driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
 spec = importlib.util.spec_from_file_location('qualification_service', HERE/'service.py')
@@ -405,7 +405,7 @@ class ServiceTests(unittest.TestCase):
                          'inference_key':'synthetic-inference-key','observer_key':'synthetic-observer-key'}
         self.control.write_text(json.dumps(self.settings))
         self.authority = service.Authority(self.control,self.root/'observations.json')
-        self.server = ThreadingHTTPServer(('127.0.0.1',0),service.handler(self.authority))
+        self.server = NumericThreadingHTTPServer(('127.0.0.1',0),service.handler(self.authority))
         self.thread = threading.Thread(target=self.server.serve_forever,daemon=True); self.thread.start()
         self.addCleanup(self.stop)
         self.base = 'http://127.0.0.1:'+str(self.server.server_port)

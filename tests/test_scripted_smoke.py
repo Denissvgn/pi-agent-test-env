@@ -208,7 +208,7 @@ class SmokeModeTests(unittest.TestCase):
         with mock.patch.object(socket, 'getfqdn', side_effect=unexpected), \
              mock.patch.object(socket, 'gethostbyaddr', side_effect=unexpected), \
              mock.patch.object(socket, 'getnameinfo', side_effect=unexpected):
-            with mock.patch.object(service.ThreadingHTTPServer, 'serve_forever', autospec=True) as serve, mock.patch.object(sys, 'argv', arguments):
+            with mock.patch.object(service.Server, 'serve_forever', autospec=True) as serve, mock.patch.object(sys, 'argv', arguments):
                 service.main()
             with serve.call_args.args[0] as server:
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -223,8 +223,8 @@ class SmokeModeTests(unittest.TestCase):
 
     def test_without_the_option_the_service_listens_as_before(self):
         for extra, address in (([], ('0.0.0.0', 8080)), (['--bind', '127.0.0.1', '--port', '9'], ('127.0.0.1', 9))):
-            with mock.patch.object(service.ThreadingHTTPServer, '__init__', return_value=None) as server, \
-                 mock.patch.object(service.ThreadingHTTPServer, 'serve_forever'), \
+            with mock.patch.object(service.Server, '__init__', return_value=None) as server, \
+                 mock.patch.object(service.Server, 'serve_forever'), \
                  mock.patch.object(sys, 'argv', ['service.py', '--control', 'c', '--observations', 'o', *extra]):
                 service.main()
             self.assertEqual(server.call_args.args[0], address)

@@ -3,6 +3,7 @@ import ast
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -559,6 +560,16 @@ class BudgetOverrideTests(unittest.TestCase):
         self.assertEqual((plan['agents'][0]['timeout_seconds'],plan['agents'][0]['max_turns'],plan['agents'][0]['max_tool_calls']),(1200,40,20))
 
 
+def docker_stand_in(root):
+    """A docker that records its calls and answers none: the only docker a test here may reach. Returns (directory, calls file)."""
+    bin_dir = root/'stand-in-bin';bin_dir.mkdir()
+    calls = root/'stand-in-calls.txt'
+    script = bin_dir/'docker'
+    script.write_text(f'#!{sys.executable}\nimport sys\nopen({str(calls)!r},"a").write(" ".join(sys.argv[1:])+"\\n")\nsys.exit(1)\n')
+    script.chmod(0o755)
+    return bin_dir,calls
+
+
 class ReferenceTests(unittest.TestCase):
     STATUS={'clean_success':('PASS',0),'infrastructure_failure':('BLOCKED',2),'timeout_with_passing_task_score':('FAIL',1),
             'scorer_error':('FAIL',1),'authorized_recovery':('RECOVERED',1),'retry_original':('FAIL',1),'retry_success':('PASS',0),
@@ -594,13 +605,17 @@ class ReferenceTests(unittest.TestCase):
     def test_status_prints_the_verdict_as_one_line_once_the_run_is_sealed(self):
         with tempfile.TemporaryDirectory() as td:
             top=Path(td);a=arguments(top);attempt=outcomes.Attempt(a)
+            # The run's container check asks docker: the stand-in comes first on PATH, so no real docker is reached.
+            bin_dir,calls=docker_stand_in(top)
             def shown():
                 out=io.StringIO()
                 with contextlib.redirect_stdout(out):self.assertEqual(lab.main(['status','--run',str(attempt.root)]),0)
                 return [line for line in out.getvalue().splitlines() if line.startswith('Verdict:')]
-            self.assertEqual(shown(),[])
-            attempt.fail(lab.LabError('fixture','missing-secret'));result=attempt.finalize()
-            self.assertEqual(shown(),['Verdict: blocked (attribution: configuration; phase: admission; stage: -; reason: missing-secret; exit 2)'])
+            with mock.patch.dict(os.environ,{'PATH':str(bin_dir)+os.pathsep+os.environ.get('PATH','')}):
+                self.assertEqual(shown(),[])
+                attempt.fail(lab.LabError('fixture','missing-secret'));result=attempt.finalize()
+                self.assertEqual(shown(),['Verdict: blocked (attribution: configuration; phase: admission; stage: -; reason: missing-secret; exit 2)'])
+            self.assertTrue(any(line.startswith('ps -a') for line in calls.read_text().splitlines()))
             self.assertEqual(result['verdict']['outcome'],'blocked');self.assertEqual(result['usage_summary'],{'schema':1,'stages':[]})
         self.assertEqual(outcomes.verdict_lines({}),[]);self.assertEqual(outcomes.verdict_lines({'verdict':'x'}),[])
 

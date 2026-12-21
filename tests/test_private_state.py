@@ -8,7 +8,7 @@ registry record and the tree of the private directory, with the paths of that ru
 Every value here is invented, and every test has its own home, state and temporary directory.
 """
 import contextlib
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 import io
 import json
 import os
@@ -38,6 +38,7 @@ import pi_lab as lab  # noqa: E402
 import registry_diagnostics  # noqa: E402
 import secret_store  # noqa: E402
 import stage_control as controls  # noqa: E402
+from numeric_server import NumericHTTPServer
 
 FIXTURES = TESTS / 'fixtures'
 KEY = 'invented-store-key-0123456789abcdef'
@@ -516,7 +517,7 @@ class ReadinessProbeTests(unittest.TestCase):
                     self.send_header('Content-Length', str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
-            running = HTTPServer(('127.0.0.1', 0), Handler)
+            running = NumericHTTPServer(('127.0.0.1', 0), Handler)
             threading.Thread(target=running.serve_forever, daemon=True).start()
             self.addCleanup(running.server_close)
             self.addCleanup(running.shutdown)

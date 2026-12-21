@@ -4,7 +4,7 @@ Experimental features are frozen in this release. They receive fixes for defects
 
 A feature is experimental when [QUALIFICATION.md](../QUALIFICATION.md) marks it so: the release campaign does not exercise it, or exercises only part of it. Use one only when the user asks for it, and report what it produced as unqualified. Qualification never transfers to another image, model or configuration. The platforms and Pi releases that are supported at all are on [SUPPORT.md](SUPPORT.md).
 
-"Established" below is what main records today. For the features whose status depends on a campaign (transient retries and the registry commands), that is the state before any campaign has exercised them.
+"Established" below is what this release records. For the features whose status depends on a campaign (transient retries and the registry commands), that is the state before any campaign has exercised them.
 
 | Feature | Status | Platform limit | Established | Not established | Reference |
 |---|---|---|---|---|---|
@@ -14,7 +14,7 @@ A feature is experimental when [QUALIFICATION.md](../QUALIFICATION.md) marks it 
 | Operation SDK | Experimental | Linux ARM64 with CPython 3.12.13 in a read-only container; other Python versions and native macOS or Windows execution are unsupported | Fixture-only integration checks | Real credential delivery, model or browser execution, owner-history recovery | [OPERATION-SDK.md](OPERATION-SDK.md) |
 | Direct-endpoint `transient_retries` | Experimental | None of its own; only Pi 1.2.0 and 1.5.2 accept it, and an indexed binding refuses it | Offline tests | A campaign run with retries on | [PI-COMPATIBILITY.md](PI-COMPATIBILITY.md#transient-provider-retries) |
 | `registry-inspect` and `registry-recover` | Experimental | None of their own | Offline tests | A campaign run that uses them | [REGISTRY-RECOVERY.md](REGISTRY-RECOVERY.md) |
-| `--network endpoint-only` | Experimental | None of its own; not combined with indexed or parallel execution, compiled plans or native tool budgets | Offline tests with a synthetic Docker engine; the proof, cleanup and a smoke on Docker Desktop for macOS | A native Linux engine; the minimum Docker version; the campaign cells | [SECURITY.md](SECURITY.md#network-modes-and-endpoint-only) |
+| `--network endpoint-only` | Experimental | None of its own; not combined with indexed or parallel execution, compiled plans or native tool budgets | Offline tests with a synthetic Docker engine; the proof, cleanup and a preflight against a stub HTTP server on Docker Desktop for macOS | A native Linux engine; the minimum Docker version; a run with a real model; the campaign cells | [SECURITY.md](SECURITY.md#network-modes-and-endpoint-only) |
 | `verdict` and `usage_summary` | Experimental | None | Offline tests; both are recorded for every run of the release campaign | Use of either by a calling program in a campaign | [EVALUATION-CONTRACT.md](EVALUATION-CONTRACT.md#verdict-for-callers) |
 | Run budget options (`--max-turns`, `--max-total-tokens`, `--agent-timeout-seconds`) | Experimental | None; refused together with `--compiled-plan` | Offline tests | A campaign run that sets them | [EVALUATION-CONTRACT.md](EVALUATION-CONTRACT.md#usage-summary-and-run-wide-budgets) |
 | Lock holder report | Experimental | None | Offline tests | A campaign run that meets a busy lease | [RESOURCES.md](RESOURCES.md) |

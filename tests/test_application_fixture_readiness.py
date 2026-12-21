@@ -14,10 +14,16 @@ import uuid
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'skill/scripts'))
 import secret_store
+from numeric_server import NumericThreadingHTTPServer
 
 fixture_path=ROOT/'skill/examples/authenticated-application/fixture.py'
 spec=importlib.util.spec_from_file_location('readiness_example_fixture',fixture_path)
 fixture=importlib.util.module_from_spec(spec);spec.loader.exec_module(fixture)
+
+
+def setUpModule():
+    # The fixture's server class takes its base from this module name; the numeric helper keeps every bind free of a name lookup.
+    patcher=mock.patch.object(fixture,'ThreadingHTTPServer',NumericThreadingHTTPServer);patcher.start();unittest.addModuleCleanup(patcher.stop)
 FAKE_A='readiness-disposable-alice-185730945'
 FAKE_B='readiness-disposable-bob-670492183'
 

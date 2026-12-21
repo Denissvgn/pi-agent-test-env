@@ -6,7 +6,7 @@ directory holds the command, the two files of the saved environment and the conf
 """
 import argparse
 import contextlib
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 import io
 import json
 import os
@@ -30,6 +30,7 @@ import reasons  # noqa: E402
 import release_contracts  # noqa: E402
 import test_application_dispatch  # noqa: E402
 import worker  # noqa: E402
+from numeric_server import NumericHTTPServer
 
 KEY = 'fixture-key-0123456789abcdef'
 MODEL = 'org/model'
@@ -70,7 +71,7 @@ class StubServer:
                 strict = 400 if 'tools' in body and not body['tools'] else outer.chat_status  # as strict servers do
                 self.answer(strict, {'id': 'r', 'choices': [{'message': {'content': 'OK'}}]} if strict == 200 else {'error': 'no'})
 
-        self.server = HTTPServer(('127.0.0.1', 0), Handler)
+        self.server = NumericHTTPServer(('127.0.0.1', 0), Handler)
         self.port = self.server.server_port
         self.url = f'http://127.0.0.1:{self.port}/v1'
         threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': .02}, daemon=True).start()
@@ -410,7 +411,9 @@ class TransientRetryTests(CommandLine):
         done = self.runtime('run', '--session', 's1')
         self.assertEqual(done.returncode, 2)
         self.assertIn('BLOCKED [unsupported-pi-settings]', done.stderr)
-        self.assertIn('transient_retries is reviewed for Pi 1.2.0, 1.5.2 only', done.stderr)
+        # The reviewed releases that carry transient retries, read from the registry: a new release changes the text, not this test.
+        reviewed = ', '.join(r for r in release_contracts.RELEASES if release_contracts.entry(r)['transient_retries'])
+        self.assertIn(f'transient_retries is reviewed for Pi {reviewed} only', done.stderr)
         self.assertEqual([operation for operation, _ in self.launches()], ['probe'])
 
     def test_the_field_is_written_only_when_it_is_asked_for_and_only_from_0_to_3(self):

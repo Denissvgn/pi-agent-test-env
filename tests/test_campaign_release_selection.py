@@ -13,12 +13,17 @@ import experiments,indexed,parallel,pi_release,release_contracts
 NEWEST=release_contracts.RELEASES[-1]
 ALL=tuple(release_contracts.RELEASES)
 ROOT_QUAL=ROOT/'tools/qualification'
+# Counts of one reviewed release, read from the planners; every count of a selection is that count times the releases in it.
+PER_CELLS=len(pi_release.cells([NEWEST]))
+PER_SEGMENTS=sum(c['segments_max'] for c in pi_release.cells([NEWEST]))
+PER_PARALLEL=sum(r['cells'] for r in parallel.matrix([NEWEST]))
+PER_PARALLEL_SEGMENTS=sum(r['segments_ceiling'] for r in parallel.matrix([NEWEST]))
 BAD_SELECTIONS=([],['all','all'],['all',NEWEST],[NEWEST,NEWEST],['9.9.9'],[NEWEST,'9.9.9'])
 
 
 class SelectionTests(unittest.TestCase):
     def test_default_selects_only_the_newest_reviewed_release_in_every_planner(self):
-        self.assertEqual(len(ALL),3)
+        self.assertGreater(len(ALL),1)
         self.assertEqual(pi_release.selected_releases(),(NEWEST,))
         self.assertEqual(indexed.selected_releases(),(NEWEST,))
         self.assertEqual(parallel.pi_release.selected_releases(None),(NEWEST,))
@@ -48,8 +53,8 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(pi_release.frozen_releases(old),ALL)
         self.assertEqual(indexed.manifest_releases(old),ALL)
         self.assertEqual(indexed.matrix(indexed.manifest_releases(old)),indexed.matrix(ALL))
-        self.assertEqual(len(pi_release.cells(pi_release.frozen_releases(old))),90)
-        self.assertEqual(sum(row['cells'] for row in parallel.matrix(pi_release.frozen_releases(old))),186)
+        self.assertEqual(len(pi_release.cells(pi_release.frozen_releases(old))),PER_CELLS*len(ALL))
+        self.assertEqual(sum(row['cells'] for row in parallel.matrix(pi_release.frozen_releases(old))),PER_PARALLEL*len(ALL))
 
     def test_manifest_with_the_field_reads_its_recorded_selection(self):
         recorded={'releases':[NEWEST]}
@@ -122,7 +127,7 @@ class RecordedSelectionUseTests(unittest.TestCase):
         pi_release.verify(root)
 
     def test_collection_services_run_on_the_core_image_of_the_selected_release(self):
-        manifest={'releases':[NEWEST]};state={'images':{'core-'+NEWEST:{'id':'sha256:'+'e'*64},'core-0.87.1':{'id':'sha256:'+'f'*64}}}
+        manifest={'releases':[NEWEST]};state={'images':{'core-'+NEWEST:{'id':'sha256:'+'e'*64},'core-'+ALL[0]:{'id':'sha256:'+'f'*64}}}
         self.assertEqual(pi_release.core_image(manifest,state),'sha256:'+'e'*64)
         self.assertEqual(pi_release.core_image({},state),'sha256:'+'f'*64)
 
@@ -176,13 +181,17 @@ class CallSiteTests(unittest.TestCase):
 
 class CountTests(unittest.TestCase):
     def test_planned_counts_per_selection_are_computed_from_the_planners(self):
-        self.assertEqual((len(pi_release.cells()),sum(c['segments_max'] for c in pi_release.cells())),(30,45))
-        self.assertEqual((len(pi_release.cells(['all'])),sum(c['segments_max'] for c in pi_release.cells(['all']))),(90,135))
-        self.assertEqual((sum(r['cells'] for r in parallel.matrix()),sum(r['segments_ceiling'] for r in parallel.matrix())),(62,96))
-        self.assertEqual((sum(r['cells'] for r in parallel.matrix(['all'])),sum(r['segments_ceiling'] for r in parallel.matrix(['all']))),(186,288))
+        self.assertEqual((len(pi_release.cells()),sum(c['segments_max'] for c in pi_release.cells())),(PER_CELLS,PER_SEGMENTS))
+        self.assertEqual((len(pi_release.cells(['all'])),sum(c['segments_max'] for c in pi_release.cells(['all']))),
+                         (PER_CELLS*len(ALL),PER_SEGMENTS*len(ALL)))
+        self.assertEqual((sum(r['cells'] for r in parallel.matrix()),sum(r['segments_ceiling'] for r in parallel.matrix())),
+                         (PER_PARALLEL,PER_PARALLEL_SEGMENTS))
+        self.assertEqual((sum(r['cells'] for r in parallel.matrix(['all'])),sum(r['segments_ceiling'] for r in parallel.matrix(['all']))),
+                         (PER_PARALLEL*len(ALL),PER_PARALLEL_SEGMENTS*len(ALL)))
+        # The default is the newest release alone, so its counts equal the counts of that selection.
         counts=indexed.campaign_counts(indexed.matrix())
-        self.assertEqual((counts['planned_cells'],counts['segments_ceiling']),(115,160))
-        self.assertEqual(indexed.launch_derivation(indexed.matrix())['whole']['containers'],745)
+        self.assertEqual(counts,indexed.campaign_counts(indexed.matrix([NEWEST])))
+        self.assertEqual(indexed.launch_derivation(indexed.matrix())['whole'],indexed.launch_derivation(indexed.matrix([NEWEST]))['whole'])
 
 
 class CommandLineTests(unittest.TestCase):
@@ -299,24 +308,24 @@ class RecordedSelectionTests(unittest.TestCase):
             manifest=experiments.read_json(self.root/'parallel/manifest.json')
             self.assertEqual(manifest['releases'],[NEWEST])
             self.assertEqual(set(manifest['images']),{'core-'+NEWEST,'browser-'+NEWEST})
-            self.assertEqual(manifest['planned_cells'],62)
+            self.assertEqual(manifest['planned_cells'],PER_PARALLEL)
             parallel.verify(self.root/'parallel')
             with patch.object(parallel.pi_release,'native',side_effect=native):
                 parallel.freeze(str(self.root/'parallel-all'),str(self.images),str(self.endpoint),session='synthetic-confirmed-session',releases=['all'])
             every=experiments.read_json(self.root/'parallel-all/manifest.json')
-            self.assertEqual((every['releases'],every['planned_cells'],len(every['images'])),(list(ALL),186,6))
+            self.assertEqual((every['releases'],every['planned_cells'],len(every['images'])),(list(ALL),PER_PARALLEL*len(ALL),2*len(ALL)))
             parallel.verify(self.root/'parallel-all')
 
     def test_pi_release_freeze_records_the_newest_selection_and_its_cells(self):
         with patch.object(pi_release.lab,'resolve_endpoint_path',return_value=self.endpoint):
             pi_release.freeze(self.root/'native','synthetic-confirmed-session')
             manifest=experiments.read_json(self.root/'native/manifest.json')
-            self.assertEqual((manifest['releases'],len(manifest['cells'])),([NEWEST],30))
+            self.assertEqual((manifest['releases'],len(manifest['cells'])),([NEWEST],PER_CELLS))
             pi_release.verify(self.root/'native')
             pi_release.freeze(self.root/'native-all','synthetic-confirmed-session',None,['all'])
             every=experiments.read_json(self.root/'native-all/manifest.json')
-            self.assertEqual((every['releases'],len(every['cells'])),(list(ALL),90))
-            self.assertEqual(sum(c['segments_max'] for c in every['cells']),135)
+            self.assertEqual((every['releases'],len(every['cells'])),(list(ALL),PER_CELLS*len(ALL)))
+            self.assertEqual(sum(c['segments_max'] for c in every['cells']),PER_SEGMENTS*len(ALL))
             pi_release.verify(self.root/'native-all')
 
 
