@@ -6,7 +6,6 @@ import io
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -99,7 +98,6 @@ class SandboxTests(unittest.TestCase):
                 for call in execute.call_args_list:self.assertNotIn('--no-sandbox',call.args[0])
                 self.assertIn('chrome://sandbox',execute.call_args_list[1].args[0])
 
-    @unittest.skipUnless(shutil.which('node'),'Node is needed for the browser-options helper fixture')
     def test_helper_cannot_silently_disable_sandbox(self):
         source=ROOT/'runtime/browser-options.mjs'
         code="import fs from 'node:fs'; import {browserOptions} from "+json.dumps(source.as_uri())+"; const safe=browserOptions(); fs.rmSync(safe.userDataDir,{recursive:true}); for (const arg of ['--no-sandbox','--disable-namespace-sandbox','--disable-seccomp-filter-sandbox','--disable-gpu-sandbox','--disable-gpu-sandbox=true','--single-process']) { let rejected=false; try { browserOptions({args:[arg]}); } catch(e) { rejected=e.message.includes('Sandbox-disabling browser arguments'); } if(!rejected) process.exit(1); } process.env.CHROME_NO_SANDBOX='1'; const opted=browserOptions({args:['--disable-gpu-sandbox']}); if(!opted.args.includes('--no-sandbox'))process.exit(1); fs.rmSync(opted.userDataDir,{recursive:true});"

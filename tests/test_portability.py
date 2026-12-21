@@ -94,8 +94,8 @@ class GenericEndpointTests(unittest.TestCase):
 class LocalEndpointAssetTests(unittest.TestCase):
     """The shipped endpoint for this installation must stay loadable and secret-free."""
     def test_local_endpoint_loads(self):
-        os.environ['PI_BASE_URL']='http://example.invalid:8000/v1'; os.environ['PI_MODEL']='m'
-        obj=lab.load_endpoint(ROOT/'assets/endpoint.example.json')
+        with mock.patch.dict(os.environ,{'PI_BASE_URL':'http://example.invalid:8000/v1','PI_MODEL':'m'}):
+            obj=lab.load_endpoint(ROOT/'assets/endpoint.example.json')
         self.assertTrue(obj['base_url'].endswith('/v1'))
         self.assertLess(obj['max_tokens'],obj['context_window'])
         self.assertEqual(obj['api_key_env'],'PI_API_KEY')

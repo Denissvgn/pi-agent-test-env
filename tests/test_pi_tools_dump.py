@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -138,7 +137,6 @@ class ToolsDumpTests(unittest.TestCase):
         launch, removal = self.calls()[-2:]
         self.assertEqual(removal, ['rm', '-f', launch[launch.index('--name') + 1]])
 
-    @unittest.skipUnless(shutil.which('node'), 'Node is required to load the extension')
     def test_the_extension_writes_the_json_projection_and_ends_pi_before_a_request(self):
         output = self.state / 'tools.json'
         (self.state / 'dump.mjs').write_text(pi_tools_dump.EXTENSION.replace("'/work/tools.json'", json.dumps(str(output))))

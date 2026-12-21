@@ -1,13 +1,11 @@
 """Controlled CDP DOM-tree checks; actual Chromium capture is a separate gate."""
 from pathlib import Path
-import shutil
 import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@unittest.skipUnless(shutil.which('node'), 'Node required for controlled CDP predicate checks')
 class BrowserCaptureTreeTests(unittest.TestCase):
     def test_closed_and_open_shadow_roots_cannot_hide_opaque_pixels(self):
         source = (ROOT / 'skill/runtime/application-browser-cdp.mjs').read_text()

@@ -163,7 +163,6 @@ console.log(JSON.stringify({initialized,registered:[...tools.keys()],active,fetc
 '''
 
 
-@unittest.skipUnless(shutil.which('node'), 'Node required for controlled SDK checks')
 class ApplicationExtensionTests(unittest.TestCase):
     def run_profile(self, scenario='success', *, permissions=0o400, mutate=None):
         with tempfile.TemporaryDirectory() as temporary:

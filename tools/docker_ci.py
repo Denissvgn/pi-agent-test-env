@@ -101,13 +101,13 @@ def run(image, report, *, platform=None, limits=None, timeout=1800):
         minor = re.search(r'Python 3\.(\d+)', versions['stdout'])
         if versions['exit_code'] != 0 or minor is None or int(minor[1]) < 12:
             raise ValueError('Image must provide python3 3.12+ and node')
-        jobs = [['python3', '-m', 'unittest', 'discover', '-s', 'tests'],
+        jobs = [['python3', 'tools/run_tests.py'],
                 ['python3', 'tools/check_package.py', '--source', 'skill'],
                 ['python3', 'tools/check_examples.py', '--source', 'skill']]
         if int(minor[1]) >= 11: jobs.append(['python3', 'tools/validation/validate_standard.py', '--self-test'])
         for argv in jobs:
             row = container(image, platform, source, limits, argv, timeout)
-            if argv[2:3] == ['unittest']:
+            if argv[1] == 'tools/run_tests.py':
                 ran = re.search(r'Ran (\d+) tests? in ([\d.]+)s', row['stderr'])
                 verdict = re.search(r'\n(OK|FAILED)(?: \((.*)\))?\n', row['stderr'])
                 row.update(tests_run=int(ran[1]) if ran else None, verdict=verdict[0].strip() if verdict else None)

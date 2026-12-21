@@ -33,11 +33,32 @@ No validation dependency is installed globally or into the skill.
 Run from the repository root:
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+python3 tools/run_tests.py
 python3 tools/validation/validate_standard.py --self-test
 python3 tools/check_package.py --source skill
 python3 tools/check_examples.py --source skill
 ```
+
+`tools/run_tests.py` runs the maintainer suite the same way on every host. Before
+it loads a test it removes the `PI_LAB_*`, `PI_SYNTHETIC_*`, `XDG_*`, `PI_BASE_URL`,
+`PI_MODEL`, `PI_API_KEY` and `SOURCE_DATE_EPOCH` variables from the environment,
+points `HOME` at a new temporary directory and gives SIGINT its default handler, so
+the suite also passes when started as a shell background job (which starts with
+SIGINT ignored). It exits 2 with one line when `node --version` is not 24 or later.
+It prints every skipped test with its reason and fails when more tests were skipped
+than `tests/expected-skips.json` allows for the platform (`darwin` or `linux`): a
+new skip is a failure until a person decides it is expected and raises the number.
+The numbers are the highest of the documented paths: a source archive has no Git
+index, so it skips more tests than a checkout (13 on macOS in a checkout, 25 from an
+archive, 32 on Linux).
+
+`python3 tools/run_tests.py --tier fast` runs only the files listed in
+`tests/fast-tier.txt`, those that took under one second each on the host that
+wrote the list; it is a quick check while editing and never replaces the full run.
+CI's static job runs it. `--measure FILE` writes the duration of every file and
+`--write-fast-tier` rewrites the list from a full run that passed.
+`python3 -m unittest discover -s tests` still works, but without the scrubbed
+environment, the Node.js check and the skip ceiling.
 
 The strict package check also compares `skill/MANIFEST.sha256` with the package
 bytes. CI's Linux jobs run it through the container runner below, so a pull
@@ -57,7 +78,8 @@ Examples retain their own subject tests because those files are acceptance
 inputs, separate from the maintainer suite.
 
 The suite also needs `node` (Node.js 24 or later) on `PATH`: several tests run
-the bundled JavaScript extensions and fail, rather than skip, without it.
+the bundled JavaScript extensions and fail, rather than skip, without it; the
+runner stops with a one-line message before it starts.
 
 **Needs Docker.** To repeat the checks on native Linux with an exact Python,
 build the test image and run the bounded container runner. It stages the published source allowlist,

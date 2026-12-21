@@ -1,0 +1,2 @@
+kind: added
+`tools/run_tests.py` runs the maintainer suite the same way on every host: it removes the variables that steer the tool from the environment, uses a temporary `HOME`, restores the default SIGINT handler, requires Node.js 24 or later, prints every skipped test with its reason and fails above the ceiling in `tests/expected-skips.json`. `--tier fast` runs the files in `tests/fast-tier.txt` for a quick check. The release verifier, the container runner and CI use it, and tests that needed Node.js now fail without it instead of skipping.
