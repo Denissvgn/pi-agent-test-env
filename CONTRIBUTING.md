@@ -50,7 +50,8 @@ than `tests/expected-skips.json` allows for the platform (`darwin` or `linux`): 
 new skip is a failure until a person decides it is expected and raises the number.
 The numbers are the highest of the documented paths: a source archive has no Git
 index, so it skips more tests than a checkout (14 on macOS in a checkout, 26 from an
-archive, 33 on Linux). They hold for a user who is not root; root skips the tests that
+archive), and the CI container for Linux has no Git either, so the tests that run
+`git` skip too (36). They hold for a user who is not root; root skips the tests that
 need a file or folder nobody may read, so a run as root fails the ceiling.
 
 `python3 tools/run_tests.py --tier fast` runs only the files listed in
