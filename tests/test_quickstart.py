@@ -15,11 +15,12 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1] / 'skill'
-for _path in (ROOT / 'scripts', ROOT / 'runtime'):
+for _path in (ROOT / 'scripts', ROOT / 'runtime', Path(__file__).resolve().parent):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
 import cli_defaults  # noqa: E402
+import contract_fixture  # noqa: E402
 from diagnostics import LabError  # noqa: E402
 import lab_env  # noqa: E402
 import pi_lab as lab  # noqa: E402
@@ -239,11 +240,13 @@ class StopTests(QuickstartCase):
         self.assertEqual(self.host.names(), ['host', 'discover'])  # nothing saved without the key
 
     def test_image(self):
-        # ensure-image refuses an image under every policy: quickstart stops with that reason and remedy.
-        self.host.image_error = LabError('The image breaks the image contract', 'image-incompatible', 'Rebuild the image.')
+        # ensure-image refuses an image that breaks the image contract under every policy: quickstart stops with that
+        # reason and remedy (SecondInvocationTests runs the real ensure-image into the same refusal).
+        self.host.image_error = LabError('The image lets its user write /usr/local', 'image-contract-violated',
+                                         lab.remedy('image-contract-violated'))
         code, out, err = self.quickstart('--base-url', BASE, '--yes')
-        self.assertStopped(code, out, err, 'image', 2, 'image-incompatible')
-        self.assertIn('Rebuild the image.', err)
+        self.assertStopped(code, out, err, 'image', 2, 'image-contract-violated')
+        self.assertIn('Remedy: ' + lab.remedy('image-contract-violated'), err)
         self.assertEqual(self.host.names(), ['host', 'discover', 'save', 'image'])
 
     def test_preflight(self):
@@ -335,6 +338,7 @@ class SecondInvocationTests(QuickstartCase):
         super().setUp()
         self.images = {}  # image name -> (release, platform), what the fake daemon holds
         self.builds = []
+        self.writes = {}  # places that the image lets its user write, beyond the /tmp of a conforming image
 
     def probe(self, args, image):
         if self.images.get(image, (None, None))[1] != args.platform:
@@ -342,8 +346,10 @@ class SecondInvocationTests(QuickstartCase):
         release = self.images[image][0]
         entry = release_contracts.entry(release)
         validators = {field: [entry[field]['version']] if entry[field] else [] for field in release_contracts.VALIDATOR_PACKAGES}
+        capabilities = contract_fixture.capabilities(pi=release, validators=validators)
+        capabilities['image_contract'] = contract_fixture.observation(writes=self.writes)
         return {'id': 'sha256:' + release, 'reference': image, 'platform': args.platform, 'repo_digests': [],
-                'capabilities': {'pi': release, 'validators': validators}}
+                'capabilities': capabilities}
 
     def build(self, args, dockerfile, context, command):
         self.builds.append(args.image)
@@ -395,6 +401,18 @@ class SecondInvocationTests(QuickstartCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.builds, ['pi-agent-tests:core-' + NEWEST])
         self.assertIn('4/7 image: built ', out)
+
+
+    def test_an_image_that_breaks_the_image_contract_stops_the_image_step_and_is_not_built_over(self):
+        self.images['pi-agent-tests:core-' + NEWEST] = (NEWEST, 'linux/arm64')
+        self.writes = {'/usr/local': {'written': True, 'error': None}}
+        code, out, err = self.quickstart('--base-url', BASE, '--yes', patches=self.patches())
+        self.assertEqual(code, 2, err)
+        self.assertIn('4/7 image: BLOCKED (image-contract-violated)', out)
+        self.assertIn('[image-contract-violated] phase=image', err)
+        self.assertIn('Remedy: ' + lab.remedy('image-contract-violated'), err)
+        self.assertEqual(self.builds, [])
+        self.assertEqual({name for name, _ in self.host.calls}, {'host'})  # step 1 and ensure-image; no preflight, smoke or run
 
 
 class JsonTests(QuickstartCase):
