@@ -1319,6 +1319,9 @@ def _link_destination(tree: Path, parents: list[str], target: str, listings: dic
     return bool(here)
 
 
+COPY_CHUNK = 1024 * 1024
+
+
 def snapshot(src: Path, dst: Path, additional: list[str], limit_mb: int, score_copy=False,
              include: list[str] | None = None, links: bool = True, report: dict | None = None) -> dict:
     """Copy the project into `dst` without secrets, version control or links that leave the tree.
@@ -1335,7 +1338,7 @@ def snapshot(src: Path, dst: Path, additional: list[str], limit_mb: int, score_c
     report.update(classes=collections.Counter(), links_copied=0, included=[], refused=[], matched=set())
     classes = report['classes']
     patterns = [os.path.normpath(value) if value else '' for value in (include or [])]
-    pending = []  # (path in the project, path relative to it): links wait until their targets are copied
+    pending = []  # (link text, path relative to the project): links wait until their targets are copied
     listings: dict = {}
     limit = limit_mb * 1024 * 1024
 
@@ -1357,49 +1360,74 @@ def snapshot(src: Path, dst: Path, additional: list[str], limit_mb: int, score_c
         return LabError(f'Project path cannot be read: {printable(rel)}; fix its permissions',
                         'project-unreadable')
 
-    dst.mkdir()
-    def walk(folder: Path, target: Path, identity, restored=False):
+    def changed(rel):
+        skip(rel, 'changed during copy', ' [changed during copy]')
+
+    def failed(rel, exc):
+        """An entry that could not be read: one that vanished or changed kind meanwhile is a change;
+        any other error is the project's, and only a score copy goes on without the entry."""
+        if isinstance(exc, (FileNotFoundError, NotADirectoryError)) or exc.errno == errno.ELOOP:
+            changed(rel)
+        elif score_copy:
+            # A directory the agent made unreadable cannot stop its checks from running.
+            skip(rel, 'unreadable path', ' [unreadable]')
+        else:
+            raise unreadable(rel) from exc
+
+    def same(info, after):
+        return (after.st_dev, after.st_ino, stat.S_IFMT(after.st_mode)) == (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode))
+
+    def copy_file(parent, name, info, destination):
+        """Copy the file that `info` describes, opened without following a link below `parent`. It must
+        be that inode, and must be unchanged and still at its name once it is copied."""
+        source = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
         try:
-            children = sorted(folder.iterdir())
-            listed = os.stat(folder)
-        except OSError as exc:
-            where = folder.relative_to(src).as_posix() or '.'
-            if score_copy:
-                # A directory the agent made unreadable cannot stop its checks from running.
-                skip(where, 'unreadable path', ' [unreadable]')
-                return
-            raise unreadable(where) from exc
-        if (listed.st_dev, listed.st_ino) != identity:
-            # Replaced while it was listed: the names may belong to another directory.
-            skip(folder.relative_to(src).as_posix(), 'changed during copy', ' [changed during copy]')
-            target.rmdir()
-            return
-        for child in children:
-            rel = child.relative_to(src).as_posix()
+            if not same(info, os.fstat(source)):
+                return False
+            output = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             try:
-                info = os.lstat(child)
-            except FileNotFoundError:
-                skip(rel, 'changed during copy', ' [changed during copy]')
-                continue
+                remaining = info.st_size  # Never more than was counted against the size limit.
+                while remaining:
+                    chunk = os.read(source, min(remaining, COPY_CHUNK))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    view = memoryview(chunk)
+                    while view:
+                        view = view[os.write(output, view):]
+                os.fchmod(output, stat.S_IMODE(info.st_mode))
+            finally:
+                os.close(output)
+            os.utime(destination, ns=(info.st_atime_ns, info.st_mtime_ns))  # A new inode, not a hard link.
+            return unchanged(info, os.fstat(source)) and unchanged(info, os.lstat(name, dir_fd=parent))
+        finally:
+            os.close(source)
+
+    # Each directory is opened without following a link, through the descriptor of the directory that
+    # listed it, and its entries are inspected and opened through its own descriptor. Nothing is opened
+    # by a path, so a directory swapped for a link meanwhile cannot lead the copy outside the project.
+    def walk(fd: int, where: str, children: list[str], target: Path, restored=False):
+        for name in children:
+            rel = name if where == '.' else f'{where}/{name}'
+            try:
+                info = os.lstat(name, dir_fd=fd)
             except OSError as exc:
                 # Only an entry that vanished is a change; a permission error is the project's.
-                if score_copy:
-                    skip(rel, 'unreadable path', ' [unreadable]')
-                    continue
-                raise unreadable(rel) from exc
-            kind = skip_class(child.name, additional)
-            if score_copy and child.name in {'node_modules', '.venv', 'venv', '__pycache__'}:
+                failed(rel, exc)
+                continue
+            kind = skip_class(name, additional)
+            if score_copy and name in {'node_modules', '.venv', 'venv', '__pycache__'}:
                 kind = None
             took_back = False
-            if restored and not kind and never_included(child.name):
+            if restored and not kind and never_included(name):
                 # Below a directory that --include restored, the names that are never restored stay out.
                 report['refused'].append(rel)
                 skip(rel, 'secret pattern')
                 continue
             if kind == 'secret pattern' and patterns:
-                hits = [i for i, pattern in enumerate(patterns) if pattern not in ('', '.') and include_matches(pattern, child.name, rel)]
+                hits = [i for i, pattern in enumerate(patterns) if pattern not in ('', '.') and include_matches(pattern, name, rel)]
                 report['matched'].update(hits)
-                if hits and never_included(child.name):
+                if hits and never_included(name):
                     report['refused'].append(rel)
                 elif hits:
                     kind = None
@@ -1410,51 +1438,86 @@ def snapshot(src: Path, dst: Path, additional: list[str], limit_mb: int, score_c
             if stat.S_ISLNK(info.st_mode):
                 if score_copy:
                     try:
-                        (target / child.name).symlink_to(os.readlink(child))
+                        (target / name).symlink_to(os.readlink(name, dir_fd=fd))
                     except OSError:
-                        skip(rel, 'changed during copy', ' [changed during copy]')
+                        changed(rel)
                     continue
                 # Absolute host links, traversal and platform caches are not portable: only a relative
                 # link that lands on a regular file of the copy is made, after all files are copied.
-                if links:
-                    pending.append((child, rel, took_back))
-                else:
+                if not links:
                     skip(rel, 'symbolic link', ' [symlink]')
+                    continue
+                try:
+                    pending.append((os.readlink(name, dir_fd=fd), rel, took_back))
+                except OSError:
+                    changed(rel)
             elif stat.S_ISDIR(info.st_mode):
-                if took_back:
-                    report['included'].append(rel)
-                (target / child.name).mkdir()
-                walk(child, target / child.name, (info.st_dev, info.st_ino), restored or took_back)
+                try:
+                    child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+                except OSError as exc:
+                    failed(rel, exc)
+                    continue
+                try:
+                    try:
+                        names = sorted(os.listdir(child))
+                        # The listing must be of the directory that was inspected, still at its name.
+                        settled = same(info, os.fstat(child)) and same(info, os.lstat(name, dir_fd=fd))
+                    except OSError as exc:
+                        failed(rel, exc)
+                        continue
+                    if not settled:
+                        changed(rel)
+                        continue
+                    if took_back:
+                        report['included'].append(rel)
+                    (target / name).mkdir()
+                    walk(child, rel, names, target / name, restored or took_back)
+                    try:
+                        settled = same(info, os.lstat(name, dir_fd=fd))
+                    except OSError:
+                        settled = False
+                    if not settled:
+                        # Moved away while its entries were copied: what came across was in the project,
+                        # but no longer is. Take it back.
+                        shutil.rmtree(target / name)
+                        pending[:] = [row for row in pending if not row[1].startswith(rel + '/')]
+                        changed(rel)
+                finally:
+                    os.close(child)
             elif stat.S_ISREG(info.st_mode):
                 if took_back:
                     report['included'].append(rel)
                 add(info.st_size, rel)
                 try:
-                    shutil.copy2(child, target / child.name)  # New inode, not a hard link.
-                except PermissionError as exc:
-                    if not score_copy:
-                        raise unreadable(rel) from exc
-                    skip(rel, 'unreadable path', ' [unreadable]')
+                    settled = copy_file(fd, name, info, target / name)
+                except OSError as exc:
+                    (target / name).unlink(missing_ok=True)
+                    failed(rel, exc)
                     continue
-                try:
-                    settled = unchanged(info, os.lstat(child))
-                except OSError:
-                    settled = False
                 if not settled:
                     # The file was replaced or rewritten while it was copied; what came across may be
-                    # another file, or a link's target. Take it back.
-                    (target / child.name).unlink(missing_ok=True)
-                    skip(rel, 'changed during copy', ' [changed during copy]')
+                    # another file. Take it back.
+                    (target / name).unlink(missing_ok=True)
+                    changed(rel)
             else:
                 skip(rel, 'special file', ' [special file]')
-    root = os.stat(src)
-    walk(src, dst, (root.st_dev, root.st_ino))
-    for child, rel, took_back in pending:
+
+    dst.mkdir()
+    try:
+        root = os.open(src, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError as exc:
+        failed('.', exc)
+    else:
         try:
-            text = os.readlink(child)
-        except OSError:
-            skip(rel, 'changed during copy', ' [changed during copy]')
-            continue
+            try:
+                names = sorted(os.listdir(root))
+            except OSError as exc:
+                failed('.', exc)
+            else:
+                walk(root, '.', names, dst)
+        finally:
+            os.close(root)
+    for text, rel, took_back in pending:
         parents = rel.split('/')[:-1]
         if not _link_destination(dst, parents, text, listings):
             skip(rel, 'symbolic link', ' [symlink]')
@@ -1613,9 +1676,15 @@ def change_line(record: dict) -> str:
     return line
 
 
-# The most link targets a run adds to its protected set. Above it the run stops before any agent starts:
-# a protected path that cannot be fully guarded is never left half guarded.
-MAX_PROTECTED_LINK_TARGETS = 10000
+def record_size(value) -> int:
+    """The bytes that save() writes for `value`."""
+    return len((json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode())
+
+
+# The link targets are listed in protected-links.json and again, one level deeper, in summary.json and
+# result.json beside the rest of the run. Every record is read back only up to controls.RECORD_LIMIT
+# (1 MiB), so the list, measured as summary.json holds it, may fill that limit less this reserve.
+LINK_RECORD_RESERVE = 128 * 1024
 
 
 def protected_link_targets(workspace: Path, declared: list[str]) -> list[dict]:
@@ -1627,25 +1696,37 @@ def protected_link_targets(workspace: Path, declared: list[str]) -> list[dict]:
     was used. Every link is read at this moment only: a link is never followed after an agent has run.
     A link the container cannot resolve inside the workspace (absolute, or above it) names nothing the
     agent can write, so it adds nothing. Each target is protected as a path in its own right, so a link
-    to a link is followed hop by hop and a target that holds links is walked too. More than
-    MAX_PROTECTED_LINK_TARGETS targets stop the run: a partial set would leave the rest unguarded."""
+    to a link is followed hop by hop and a target that holds links is walked too.
+
+    Targets whose list does not fit in the run's records stop the run here, before any stage: a partial
+    set would leave the rest unguarded. The list may take 896 KiB (see LINK_RECORD_RESERVE); a target
+    takes 56 bytes there plus its path and its link, so about 8,600 fit when both are 25 bytes long.
+    Their hashes must fit too: see protected_before()."""
     root = Path(os.path.abspath(workspace))
     seen = {os.path.normpath(name) for name in declared}
     queue = list(seen)
     added = []
+    size = 0
+    limit = controls.RECORD_LIMIT - LINK_RECORD_RESERVE
 
     def add(link: str, text: str, rest: tuple = ()):
+        nonlocal size
         if os.path.isabs(text) or '\0' in text:
             return
         target = os.path.normpath(os.path.join(os.path.dirname(link), text, *rest))
         if target in ('.', '..') or target.startswith('../') or target in seen:
             return
-        if len(added) >= MAX_PROTECTED_LINK_TARGETS:
-            raise LabError(f'The protected paths hold links to more than {MAX_PROTECTED_LINK_TARGETS} other paths; '
-                           'protect fewer paths or remove the links', 'too-many-links')
+        row = {'path': Path(target).as_posix(), 'link': link}
+        one = record_size({'protected_inputs': {'link_targets': [row]}})
+        size += record_size({'protected_inputs': {'link_targets': [row, row]}}) - one if added else one
+        if size > limit:
+            raise LabError(f'The protected paths hold links to more other paths than the run records can list: '
+                           f'{len(added)} targets fill the {limit} bytes that a record keeps for them (1 MiB less '
+                           f'{LINK_RECORD_RESERVE} for the rest of the run); protect fewer paths or remove the links',
+                           'too-many-links')
         seen.add(target)
         queue.append(target)
-        added.append({'path': Path(target).as_posix(), 'link': link})
+        added.append(row)
 
     while queue:
         name = queue.pop(0)
@@ -1690,6 +1771,20 @@ def protected_hashes(workspace: Path, paths: list[str]) -> dict:
                 break
         else:result[name]=tree_hashes(workspace/name,include_ignored=True)
     return result
+
+
+def protected_before(workspace: Path, declared: list[str], added: list[dict]) -> dict:
+    """The hashes of the declared protected paths and their link targets, as protected-before.json keeps them.
+
+    That record is read back after the agents, and only up to controls.RECORD_LIMIT (1 MiB). Link targets
+    that take it past the limit stop the run here, before any stage, with too-many-links."""
+    hashes = protected_hashes(workspace, list(declared) + [row['path'] for row in added])
+    size = record_size(hashes)
+    if added and size > controls.RECORD_LIMIT >= record_size({name: hashes[name] for name in declared}):
+        raise LabError(f'The protected paths hold links to {len(added)} other paths, whose hashes take protected-before.json '
+                       f'to {size} bytes, above the {controls.RECORD_LIMIT} bytes (1 MiB) that a record may hold; '
+                       'protect fewer paths or remove the links', 'too-many-links')
+    return hashes
 
 
 def trusted_runtime(runroot):
@@ -2321,7 +2416,7 @@ def _execute_suite(args,attempt,smoke=False):
         if added:
             save(runroot / 'protected-links.json', {'schema': 1, 'added': added})
         summary['protected_inputs']['link_targets'] = added
-        expected_protected = protected_hashes(workspace, effective_protected(runroot, plan['protected_paths']))
+        expected_protected = protected_before(workspace, plan['protected_paths'], added)
         save(runroot / 'protected-before.json', expected_protected)
         require_stage_networking(plan, args)
         summary['infrastructure']['phase']='preflight'
