@@ -5,7 +5,7 @@ what reaches it. Nothing else is contacted.
 """
 import ast
 import contextlib
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 import io
 import json
 import os
@@ -26,6 +26,7 @@ import lab_env  # noqa: E402
 import no_redirects  # noqa: E402
 import pi_lab as lab  # noqa: E402
 import worker  # noqa: E402
+from numeric_server import NumericHTTPServer
 
 KEY = 'fixture-key-0123456789abcdef'
 PATH_SECRET = 'path-and-query-of-the-target'
@@ -57,7 +58,7 @@ class Server:
                 self.end_headers()
                 self.wfile.write(outer.body)
             do_GET = do_POST = answer
-        self.server = HTTPServer(('127.0.0.1', 0), Handler)
+        self.server = NumericHTTPServer(('127.0.0.1', 0), Handler)
         self.port = self.server.server_port
         self.url = f'http://127.0.0.1:{self.port}'
         threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': .02}, daemon=True).start()

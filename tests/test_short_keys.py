@@ -5,7 +5,7 @@ Redaction replaces a value wherever it occurs. The dummy key `test` of a local s
 codes too. The rule is one function for the host and the containers, and every longer secret is still removed.
 """
 import contextlib
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 import io
 import json
 import os
@@ -26,6 +26,7 @@ import key_rules  # noqa: E402
 import pi_lab as lab  # noqa: E402
 import test_inference_broker  # noqa: E402
 import worker  # noqa: E402
+from numeric_server import NumericHTTPServer
 
 LONG = 'fixture-key-0123456789abcdef'
 APPLICATION = 'application-secret-0123456789'
@@ -217,7 +218,7 @@ class Echo:
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-        self.server = HTTPServer(('127.0.0.1', 0), Handler)
+        self.server = NumericHTTPServer(('127.0.0.1', 0), Handler)
         self.url = f'http://127.0.0.1:{self.server.server_port}/v1'
         threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': .02}, daemon=True).start()
 

@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
@@ -10,6 +10,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+from numeric_server import NumericThreadingHTTPServer
 import tempfile
 import threading
 import time
@@ -488,7 +489,7 @@ class NodeBudgetHookTests(LedgerFixture):
                 raw = json.dumps(result).encode()
                 self.send_response(200); self.send_header('Content-Length', str(len(raw)))
                 self.end_headers(); self.wfile.write(raw)
-        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        server = NumericThreadingHTTPServer(('127.0.0.1', 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         try:
             context = {'schema': 1, 'pi_release': '1.2.0', 'scope': scope,

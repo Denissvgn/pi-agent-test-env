@@ -154,8 +154,8 @@ class QualificationTests(unittest.TestCase):
                     qualification.freeze(root,'unused-images','unused-endpoint','fixture-session',64000,invalid)
             native.assert_not_called();self.assertFalse(root.exists())
 
-from http.server import ThreadingHTTPServer
 import threading
+from numeric_server import NumericThreadingHTTPServer
 import urllib.request
 import parallel_service
 
@@ -167,7 +167,7 @@ class ScriptedServiceTests(unittest.TestCase):
                      'observer_key':'synthetic-observer-0123456789','actors':[]}
         self.path=self.root/'config.json';self.path.write_text(json.dumps(self.config))
         self.authority=parallel_service.Authority(self.path,self.root/'observations.json')
-        self.server=ThreadingHTTPServer(('127.0.0.1',0),parallel_service.handler(self.authority))
+        self.server=NumericThreadingHTTPServer(('127.0.0.1',0),parallel_service.handler(self.authority))
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start();self.addCleanup(self.close)
     def close(self):self.server.shutdown();self.server.server_close();self.thread.join(3)
     def post(self,messages):

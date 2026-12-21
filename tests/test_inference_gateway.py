@@ -1,7 +1,7 @@
 """Loopback gateway qualification; scripted responses are not model acceptance."""
 import contextlib
 import http.client
-from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import socket
@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'skill/runtime'))
 import inference_gateway as gateway
+from numeric_server import NumericThreadingHTTPServer
 
 
 class GatewayTests(unittest.TestCase):
@@ -66,7 +67,7 @@ class GatewayTests(unittest.TestCase):
                 if case.mode=='hold':case.finish.wait(3)
                 try:self.wfile.write(raw)
                 except BrokenPipeError:pass
-        self.upstream=ThreadingHTTPServer(('127.0.0.1',0),Upstream)
+        self.upstream=NumericThreadingHTTPServer(('127.0.0.1',0),Upstream)
         self.thread=threading.Thread(target=self.upstream.serve_forever,daemon=True);self.thread.start()
         self.config={'endpoint':{'base_url':f'http://127.0.0.1:{self.upstream.server_port}/v1','model':'fixture-model','max_tokens':1024},
                      'upstream_key':self.upstream_key,'tokens':{self.token:'trial-a','synthetic-trial-b-0123456789':'trial-b'},

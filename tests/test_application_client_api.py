@@ -1,7 +1,7 @@
 """A05 real localhost typed-API requests; disposable keys, no Docker/Pi/model."""
 import copy
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
@@ -25,6 +25,7 @@ import application_compiler as compiler
 import application_contracts as c
 import completion_contract
 import test_application_compiler as compiler_fixtures
+from numeric_server import NumericThreadingHTTPServer
 
 KEY_A = 'disposable-application-A-\\"-123456'
 KEY_B = 'disposable-application-B-987654321'
@@ -133,7 +134,7 @@ class APITests(unittest.TestCase):
                     pass
             do_GET = dispatch
             do_POST = dispatch
-        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.server = NumericThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.server.daemon_threads = True
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
         self.thread.start()

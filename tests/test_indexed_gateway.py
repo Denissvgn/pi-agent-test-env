@@ -1,6 +1,6 @@
 """Two independent synthetic HTTP authorities; routing is not model acceptance."""
 import http.client
-from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import sys
@@ -9,6 +9,7 @@ import time
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'skill/runtime'))
 import inference_gateway as gateway
+from numeric_server import NumericThreadingHTTPServer
 
 
 class RoutedTests(unittest.TestCase):
@@ -27,7 +28,7 @@ class RoutedTests(unittest.TestCase):
                     case.calls.append((name,self.headers.get('Authorization'),body))
                     raw=json.dumps({'reply':name,'echo':case.keys['alpha']+' '+case.keys['beta']}).encode()
                     self.send_response(200);self.send_header('Content-Type',case.content_type);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
-            server=ThreadingHTTPServer(('127.0.0.1',0),Upstream);case.servers.append(server)
+            server=NumericThreadingHTTPServer(('127.0.0.1',0),Upstream);case.servers.append(server)
             threading.Thread(target=server.serve_forever,daemon=True).start();return server
         routes={}
         for name in ('alpha','beta'):
