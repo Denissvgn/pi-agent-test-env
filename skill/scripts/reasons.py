@@ -255,8 +255,11 @@ TABLE = (
             'TEST-CONTRACT.md, then run `validate-plan` before `run`.')),
     Reason('invalid-arguments', CONFIGURATION,
            'The command line asks for something the command does not support.',
-           ('Read the message, correct the options (a run needs --project and one of --plan or '
-            '--compiled-plan) and re-run.')),
+           ('Read the message, correct the command line and run it again. '
+            '`python3 "$SKILL_DIR/scripts/pi_lab.py" {command} --help` lists the options of a command.')),
+    Reason('interrupted', CONFIGURATION,
+           'The command was stopped by an interrupt (Ctrl-C) or by SIGTERM, SIGHUP or SIGQUIT before it finished.',
+           'Run the command again. For an interrupted run, `leftovers` lists what it left behind.'),
     Reason('invalid-defaults', CONFIGURATION,
            'A defaults file, a PI_LAB_ variable or a --config option is not valid, or names something it may not set.',
            ('Fix the file or the variable that the message names, or pass the option on the command line, which '
@@ -359,6 +362,10 @@ TABLE = (
            'No run exists in the results directory.',
            ('Pass --run with an existing run directory or --results-dir with the directory that '
             'holds runs.')),
+    Reason('cleanup-lease-mismatch', CONFIGURATION,
+           ('The run was admitted under another host lease than the one cleanup was given, so cleanup '
+            'cannot tell whether the supervisor of the run is still active.'),
+           'Repeat cleanup with --lock-file set to the lease that the message names.'),
     Reason('accounting-unavailable', INFRASTRUCTURE,
            ('Ownership or budget accounting of a stage is unavailable or unconfirmed, so the runner '
             'cannot say what the stage used or may use.'),
@@ -634,6 +641,12 @@ TABLE = (
            'The run left no separate change to show or apply, for example because it ran in place.',
            ('Name a run that worked on a copy of a project and reached its change record. The files of an '
             'in-place run are already in the project.')),
+    Reason('run-owner-proof', CONFIGURATION,
+           ('An owner proof in the host registry covers every file of the run directory, or whether one '
+            'does cannot be told; a record that apply wrote there would stop later runs under that lease '
+            'from starting.'),
+           ('Leave the run directory as it is. Write the change to a file with `diff --patch FILE` and '
+            'apply that patch to the project yourself, for example with `git apply FILE`.')),
     Reason('change-record-invalid', CONFIGURATION,
            'A record of the run that describes its change is missing, damaged or contradicts itself.',
            'Do not use this run directory; run the plan again.'),

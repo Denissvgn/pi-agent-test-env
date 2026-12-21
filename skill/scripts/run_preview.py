@@ -44,6 +44,8 @@ NOT_CHECKED = [
     'The saved model environment, when --endpoint is not given, and its confirmation for the session: only its '
     'saved host mapping is read, for the Docker arguments.',
     'The model endpoint and the key: no key is read and no request is sent.',
+    'That no ${NAME} template of the endpoint file holds the key itself: a run refuses that only after it has taken '
+    'the lease and read the key.',
     'The values of application credentials, and that each reference is stored: only their names are shown; without '
     '--endpoint, that none of them names the key variable of the saved environment.',
     'That a named Docker network passed to --network exists.',
