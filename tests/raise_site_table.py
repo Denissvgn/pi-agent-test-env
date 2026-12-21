@@ -152,6 +152,7 @@ SITES = {
     ('experiments.py', 'verify_plan_ownership', "'Missing frozen plan path'"): (('experiment-state-unsafe',), ('infrastructure',)),
     ('experiments.py', 'verify_plan_ownership', "'Missing frozen plan: ' + path"): (('experiment-state-unsafe',), ('infrastructure',)),
     ('experiments.py', 'verify_plan_ownership', "'Unsafe frozen profile path'"): (('experiment-state-unsafe',), ('infrastructure',)),
+    ('input_rules.py', 'confine_assets', 'f"The scorer asset {asset[\'target\']} of check {check} is outside the d'): (('invalid-plan',), ('configuration',)),
     ('input_rules.py', 'expand', "'Expected a string parameter'"): (('invalid-endpoint',), ('configuration',)),
     ('input_rules.py', 'read_prompt', "'Prompt file must be a string path'"): (('invalid-plan',), ('configuration',)),
     ('input_rules.py', 'refuse', "f'The prompt file of agent {agent} {rule}'"): (('invalid-plan',), ('configuration',)),

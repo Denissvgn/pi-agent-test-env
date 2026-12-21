@@ -41,12 +41,6 @@ atexit.register(lambda: open(os.environ['COUNTS'], 'w').write(json.dumps(counts)
 '''
 
 
-def resolves(path, **options):
-    """Whether a child process that is given the same descriptors finds something at `path` once it is resolved."""
-    probe = 'from pathlib import Path; import sys; sys.exit(0 if Path(sys.argv[1]).resolve().exists() else 1)'
-    return subprocess.run([sys.executable, '-c', probe, path], **options).returncode == 0
-
-
 class Fixture(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -72,22 +66,11 @@ class Fixture(unittest.TestCase):
         return fake_docker.run_command_line([*argv, *extra], home=self.home, environment=self.environment,
                                             timeout=options.pop('timeout', LIMIT), **options)
 
+    def launched_path(self):
+        return self.state / 'launches.jsonl'
+
     def launched(self):
-        return [item['operation'][0] for item in fake_docker.read_lines(self.state / 'launches.jsonl')]
-
-    def assertAsTheBaseDid(self, result, resolvable, reason, text):
-        """What the base did with a descriptor that is a pipe, decided by trying its path in a child.
-
-        macOS resolves /dev/fd/N and /dev/stdin to a path that can be opened, so the run reads the pipe once and
-        launches every stage. Linux resolves them to /proc/PID/fd/pipe:[N], which does not exist: the base refuses
-        such a path (c97a654 does exactly this) and so does the check; nothing is launched."""
-        if resolvable:
-            self.assertLaunchedEverything(result)
-            return
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn(f'BLOCKED [{reason}]', result.stderr)
-        self.assertIn(text, result.stderr)
-        self.assertEqual(self.launched(), [])
+        return [item['operation'][0] for item in fake_docker.read_lines(self.launched_path())]
 
     def assertLaunchedEverything(self, result):
         self.assertNotIn('BLOCKED', result.stderr)
@@ -99,21 +82,37 @@ class OnePassInputTests(Fixture):
         self.assertLaunchedEverything(self.run_cli())
 
     def test_an_endpoint_from_a_process_substitution(self):
-        reader, writer = os.pipe()
-        os.write(writer, json.dumps(ENDPOINT).encode())
-        os.close(writer)
-        try:
-            name = f'/dev/fd/{reader}'
-            resolvable = resolves(name, pass_fds=(reader,))
-            result = self.run_cli('--endpoint', name, endpoint=False, pass_fds=(reader,))
-        finally:
-            os.close(reader)
-        self.assertAsTheBaseDid(result, resolvable, 'invalid-endpoint', 'No such file or directory')
+        """On Linux /dev/fd/N links to /proc/PID/fd/pipe:[N], which no path reaches: the link is not resolved."""
+        for name in ('/dev/fd/{}', '/proc/self/fd/{}'):
+            if not Path(name.format(0)).parent.is_dir():
+                continue  # macOS has no /proc
+            with self.subTest(name=name):
+                reader, writer = os.pipe()
+                os.write(writer, json.dumps(ENDPOINT).encode())
+                os.close(writer)
+                try:
+                    result = self.run_cli('--endpoint', name.format(reader), endpoint=False, pass_fds=(reader,))
+                finally:
+                    os.close(reader)
+                self.assertLaunchedEverything(result)
+                self.launched_path().unlink()
 
     def test_an_endpoint_from_standard_input_as_a_pipe(self):
-        resolvable = resolves('/dev/stdin', input='')
         result = self.run_cli('--endpoint', '/dev/stdin', endpoint=False, input=json.dumps(ENDPOINT))
-        self.assertAsTheBaseDid(result, resolvable, 'invalid-endpoint', 'No such file or directory')
+        self.assertLaunchedEverything(result)
+
+    def test_doctor_reads_an_endpoint_from_standard_input_as_a_pipe(self):
+        result = fake_docker.run_command_line(['doctor', '--endpoint', '/dev/stdin', '--skip-network', '--format', 'json'],
+                                              home=self.home, environment=self.environment, timeout=LIMIT,
+                                              input=json.dumps(ENDPOINT))
+        line = next(check for check in json.loads(result.stdout)['checks'] if check['check'] == 'endpoint-file')
+        self.assertEqual(line['status'], 'ok', line)
+
+    def test_a_link_to_a_file_is_still_resolved(self):
+        """Only a descriptor keeps its path: another link is resolved as before, here to the endpoint file."""
+        link = self.root / 'linked-endpoint.json'
+        link.symlink_to(self.endpoint)
+        self.assertLaunchedEverything(self.run_cli('--endpoint', link, endpoint=False))
 
     def test_an_endpoint_from_standard_input_as_a_file(self):
         with open(self.endpoint) as redirected:

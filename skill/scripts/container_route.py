@@ -22,7 +22,11 @@ The full specification is the header comment of tests/test_container_route.py.
 
 loops_back(url) answers the question that matters before a URL is used inside a
 container: does its host reach the machine that sends the request? It is true
-for the class 'loopback' and for the other spellings that resolvers accept.
+for the class 'loopback' and for the other ASCII spellings that resolvers
+accept. A host with a character outside ASCII is never loopback, not even one
+that name resolution would map onto ASCII digits (fullwidth digits, an
+ideographic full stop), and neither is a host with a space or a control
+character in it: such a host is a wrong host, never a spelling of this one.
 """
 
 import ipaddress
@@ -111,6 +115,8 @@ def classify(url):
 
 # Docker writes these two into /etc/hosts of every container, beside localhost.
 _LOOPBACK_ALIASES = frozenset(("localhost", "ip6-localhost", "ip6-loopback"))
+# The characters of the decimal, octal and hex forms of an IPv4 address.
+_INET_ATON_RE = re.compile(r"[0-9a-fx.]+")
 
 
 def loops_back(url):
@@ -118,23 +124,23 @@ def loops_back(url):
 
     Beside what classify calls 'loopback' these are the long and the mapped
     forms of an IPv6 address, the unspecified address, the short, octal, hex and
-    one-number forms of an IPv4 address, a final dot, and characters that name
-    resolution maps onto ASCII. Raises ValueError as classify does. No name is
-    looked up.
+    one-number forms of an IPv4 address and a final dot, all in ASCII. Raises
+    ValueError as classify does. No name is looked up.
     """
     if classify(url) == "loopback":
         return True
-    host = _split_host(url)
-    try:
-        host = host.encode("idna").decode("ascii").lower()
-    except UnicodeError:
-        pass
-    host = host.removesuffix(".")
+    host = _split_host(url).removesuffix(".")
+    if not host.isascii():
+        return False
     if host in _LOOPBACK_ALIASES:
         return True
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
+        # inet_aton also takes a number followed by a space, a line break or
+        # anything after them: only the characters of its number forms count.
+        if _INET_ATON_RE.fullmatch(host) is None:
+            return False
         try:
             address = ipaddress.IPv4Address(socket.inet_aton(host))
         except (OSError, ValueError):

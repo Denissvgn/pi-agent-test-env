@@ -13,6 +13,7 @@ import uuid
 
 import lab_env
 import agent_profiles
+import input_rules
 import provenance
 import browser_security
 import resources
@@ -83,7 +84,8 @@ def scorer_identity(plan):
     return identities
 
 
-def validate(path,lab,endpoint_path=None,catalog=None,*,secrets_dir=None,recorded_endpoints=False):
+def validate(path,lab,endpoint_path=None,catalog=None,*,secrets_dir=None,recorded_endpoints=False,assets_checked=False):
+    """`assets_checked`: the definition is one the runner wrote from plans whose scorer assets it confined already."""
     path=Path(path).absolute();value=read_json(path);base=path.parent
     if value.get('document_type')=='application_experiment_source':
         import application_experiments
@@ -130,6 +132,9 @@ def validate(path,lab,endpoint_path=None,catalog=None,*,secrets_dir=None,recorde
         seen.add(name);project=input_path(base,case['project']).resolve()
         if not project.is_dir() or project in (Path('/'),Path.home()):raise ExperimentError('Missing/unsafe project')
         planpath=input_path(base,case['plan']);plan=lab.validate_plan(read_json(planpath),planpath.parent)
+        if not assets_checked:
+            for check in plan['checks']:
+                if check.get('scorer'):input_rules.confine_assets(check['scorer'],check['name'],planpath.parent,project)
         limits=budget(case.get('budgets',default_budget))
         for agent in plan['agents']:agent.update(limits)
         if 'max_tool_calls' in limits:
@@ -179,7 +184,7 @@ def plan_path_map(experiment_id,pairs):
     return paths
 
 
-def prepare(path,destination,lab,endpoint_path=None,session=None,catalog=None,*,secrets_dir=None,recorded_endpoints=False):
+def prepare(path,destination,lab,endpoint_path=None,session=None,catalog=None,*,secrets_dir=None,recorded_endpoints=False,assets_checked=False):
     if read_json(path).get('document_type')=='application_experiment_source':
         import application_experiments
         return application_experiments.prepare(path,destination,lab,endpoint_path,session,catalog,secrets_dir=secrets_dir)
@@ -187,7 +192,7 @@ def prepare(path,destination,lab,endpoint_path=None,session=None,catalog=None,*,
         if endpoint_path is not None:raise ExperimentError('Indexed experiment cannot accept an endpoint override')
         import indexed_experiments
         return indexed_experiments.prepare(path,destination,lab,session,catalog)
-    definition=validate(path,lab,endpoint_path,recorded_endpoints=recorded_endpoints)
+    definition=validate(path,lab,endpoint_path,recorded_endpoints=recorded_endpoints,assets_checked=assets_checked)
     for variant in definition['variants']:lab.refuse_stored_key_in_templates(variant['endpoint'],variant['endpoint_templates'],secrets_dir)
     lexical=Path(destination).expanduser().absolute();root=lexical.resolve()
     for case in definition['cases']:

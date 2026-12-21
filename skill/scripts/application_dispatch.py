@@ -1,4 +1,5 @@
 """Dispatch frozen application IR with separate invocation, task and report gates."""
+import argparse
 import copy
 import hashlib
 import os
@@ -45,6 +46,27 @@ def _variant_cell(args,attempt,selected,lab):
 COMBINED='Run --compiled-plan with --project and without the options that the message names: the compiled plan fixes them. To change one, edit the source and compile a new plan with `compile-application-plan`.'
 
 
+# The options that a compiled plan fixes: typing one, in any spelling that argparse takes, refuses the run.
+FORBIDDEN=frozenset({'--image','--profile','--platform','--browser-sandbox-policy','--environment','--resources',
+    '--memory','--cpus','--pids-limit','--jobs','--network','--allow-browser-no-sandbox','--software-webgl',
+    '--allow-setup-network','--allow-check-network','--score-after-cancel','--uid','--gid','--host-gateway'})
+
+
+def typed_options(args,lab):
+    """The options that were typed, each by its full name: argparse also takes a prefix that names one option only
+    (--ui for --uid, --host-gat for --host-gateway), and such a prefix is the option it stands for."""
+    typed=set(getattr(args,'_explicit_options',()))
+    if not typed:return typed
+    commands=next(action for action in lab.parser()._actions if isinstance(action,argparse._SubParsersAction))
+    actions=[action for action in commands.choices['run']._actions if action.option_strings]
+    full=set()
+    for option in typed:
+        named=[action for action in actions if option in action.option_strings]
+        named=named or [action for action in actions if any(name.startswith(option) for name in action.option_strings)]
+        full.update(named[0].option_strings if len(named)==1 else (option,))
+    return full
+
+
 def check_options(args,lab):
     """Refuse the options a compiled plan cannot be combined with; nothing is read or created."""
     competing=[option for option,value in (('--plan',args.plan),('--endpoint',args.endpoint),('--agent-profile',args.agent_profile),
@@ -52,10 +74,7 @@ def check_options(args,lab):
     if competing or not args.project:
         raise lab.LabError('--compiled-plan '+('cannot be combined with '+', '.join(competing) if competing else 'needs --project'),
                            'invalid-arguments',COMBINED)
-    forbidden={'--image','--profile','--platform','--browser-sandbox-policy','--environment','--resources',
-        '--memory','--cpus','--pids-limit','--jobs','--network','--allow-browser-no-sandbox','--software-webgl',
-        '--allow-setup-network','--allow-check-network','--score-after-cancel','--uid','--gid','--host-gateway'}
-    overrides=sorted(forbidden & set(getattr(args,'_explicit_options',())))
+    overrides=sorted(FORBIDDEN & typed_options(args,lab))
     if overrides:raise lab.LabError('--compiled-plan fixes the runtime and its policies; omit '+', '.join(overrides),'invalid-arguments',COMBINED)
 
 

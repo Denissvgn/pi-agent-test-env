@@ -1,7 +1,8 @@
 """What a plan file and an endpoint file may reach on this host.
 
 Both files may come from somebody else. A plan may name the file of a prompt, but only one in its own
-directory: the text goes to the model endpoint and into the evidence. An endpoint file may name environment
+directory: the text goes to the model endpoint and into the evidence. The files of its scorers are copied into the
+evidence as well, so each lies in the directory of the plan or in the project. An endpoint file may name environment
 variables, but only those that hold an address or a model id for `${NAME}`, and only one whose name says that
 it is a key for `api_key_env`: the first become part of a request, the second is sent to the server.
 """
@@ -111,6 +112,20 @@ def _open_below(root: Path, target: Path) -> int:
         return os.open(name, flags | os.O_NOFOLLOW, dir_fd=current)
     finally:
         os.close(current)
+
+
+def confine_assets(contract, check, plan_directory, project) -> None:
+    """Refuse a scorer asset of a validated contract whose file is neither under the directory of the plan nor in
+    the project once symbolic links are resolved. Nothing is read: the caller reads the assets after this."""
+    roots = [Path(plan_directory).resolve(), Path(project).resolve()]
+    for asset in contract['assets']:
+        try:
+            source = Path(asset['source']).resolve()
+        except (OSError, RuntimeError):  # RuntimeError: a loop of links, before Python 3.13
+            source = None
+        if source is None or not any(source.is_relative_to(root) for root in roots):
+            raise LabError(f'The scorer asset {asset["target"]} of check {check} is outside the directory of the plan and the '
+                           'project once symbolic links are resolved. Copy the file into the directory of the plan', 'invalid-plan')
 
 
 def read_prompt(base: Path, selected, agent) -> str:
