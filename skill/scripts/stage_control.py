@@ -89,6 +89,9 @@ def atomic(path, value, mode=0o600):
         with registry_diagnostics.operation('temporary_cleanup', mutating=True):
             temp.unlink(missing_ok=True)
 
+# The most a run record may hold. A record that is larger is refused when it is read.
+RECORD_LIMIT = 1024 * 1024
+
 @registry_diagnostics.observed('record_read')
 def read(path):
     path = Path(path)
@@ -96,8 +99,8 @@ def read(path):
     with os.fdopen(fd) as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
             raise ControlError('Record is not a regular file', 'symlink-refused')
-        data = f.read(1024 * 1024 + 1)
-    if len(data) > 1024 * 1024:
+        data = f.read(RECORD_LIMIT + 1)
+    if len(data) > RECORD_LIMIT:
         raise ControlError('Record exceeds limit')
     return json.loads(data)
 
