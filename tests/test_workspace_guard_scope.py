@@ -2,9 +2,11 @@
 runtime folder is free of the retired inbox path, and the verifier commands the bundled plans run reach
 the guard's tool-call handler unblocked while a write under /opt still does not."""
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
+import tempfile
 import unittest
 
 SKILL = Path(__file__).resolve().parents[1] / 'skill'
@@ -42,7 +44,9 @@ const results = {json.dumps(commands)}.map((command) =>
   handlers[0]({{ toolName: 'bash', input: {{ command }} }}, {{ cwd: '/workspace' }})?.block === true);
 console.log(JSON.stringify(results));
 """
-        proc = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True)
+        # An existing working directory of its own: an earlier test may have left this process in a deleted one.
+        proc = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True,
+                              cwd=RUNTIME)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
 
@@ -52,6 +56,17 @@ console.log(JSON.stringify(results));
         commands = verifiers + ['cp slug.py slug.bak && ' + command for command in verifiers]
         blocked = [c for c, was_blocked in zip(commands, self.run_handler(commands)) if was_blocked]
         self.assertEqual(blocked, [])
+
+    def test_handler_runs_from_a_deleted_working_directory(self):
+        try:
+            self.addCleanup(os.chdir, os.getcwd())
+        except FileNotFoundError:
+            pass  # the suite already left this process in a deleted directory
+        with tempfile.TemporaryDirectory() as gone:
+            os.chdir(gone)
+        with self.assertRaises(FileNotFoundError):
+            os.getcwd()
+        self.assertEqual(self.run_handler(['cat /opt/pi-lab/x', 'rm /opt/pi-lab/x']), [False, True])
 
     def test_writes_under_opt_are_still_blocked_by_the_handler(self):
         commands = ['echo x > /opt/pi-control/task.json', 'cp a /opt/pi-lab/b', 'rm /opt/pi-lab/x',
