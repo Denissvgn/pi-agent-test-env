@@ -3,7 +3,6 @@ import copy
 import math
 import release_contracts
 
-PI_RELEASE='0.87.1'
 LEVELS=('off','minimal','low','medium','high')
 
 

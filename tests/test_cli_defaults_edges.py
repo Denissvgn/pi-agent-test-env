@@ -24,6 +24,7 @@ sys.path.insert(0, str(HERE))
 ROOT = HERE.parent / 'skill'
 sys.path.insert(0, str(ROOT / 'scripts'))
 import cli_defaults
+import contract_fixture
 import fake_docker
 from diagnostics import LabError
 import lab_env
@@ -465,7 +466,7 @@ class Switch(Isolated):
 
 class ReusedImage(Isolated):
     def test_a_reused_image_of_another_release_is_not_named_after_the_newest(self):
-        probed = {'id': 'sha256:unit', 'capabilities': {'pi': '0.87.1'}}
+        probed = {'id': 'sha256:unit', 'capabilities': contract_fixture.capabilities(pi='0.87.1')}
         args = self.parsed('ensure-image', '--policy', 'reuse', '--reuse', 'old:tag', '--uid', '1000')
         self.assertEqual(args.image, pi_lab.DEFAULT_IMAGE)
         with mock.patch.object(pi_lab, 'require_host', return_value={}), \
@@ -481,7 +482,7 @@ class ReusedImage(Isolated):
                                       ('0.87.1', ('--reuse', 'old:tag', '--image', 'mine'), 'mine')):
             with self.subTest(release=release, argv=argv):
                 args = self.parsed('ensure-image', '--policy', 'reuse', *argv, '--uid', '1000')
-                probed = {'id': 'sha256:unit', 'capabilities': {'pi': release}}
+                probed = {'id': 'sha256:unit', 'capabilities': contract_fixture.capabilities(pi=release)}
                 with mock.patch.object(pi_lab, 'require_host', return_value={}), \
                         mock.patch.object(pi_lab, 'probe_image', side_effect=[pi_lab.LabError('missing'), probed]), \
                         mock.patch.object(pi_lab, 'admit_image', return_value={'release': release}), \

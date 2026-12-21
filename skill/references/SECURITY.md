@@ -7,10 +7,8 @@ selection, and evidence paths. The child Pi process is untrusted with respect to
 project changes. It receives no Docker socket, no host home mount, no GPU access,
 no privileged mode, no extra capabilities, and no writable root filesystem.
 
-All runtime containers use a non-root UID, `--cap-drop=ALL`,
-`no-new-privileges`, `--ipc=none`, finite CPU/RAM/PID budgets, an explicit workspace,
-and read-only helper/control mounts. Reused images declaring volumes or obvious
-baked credential variables are rejected. A capability probe is not an image
+Every runtime container is started as [IMAGE-CONTRACT.md](IMAGE-CONTRACT.md#what-the-runner-does)
+lists it, and an image must meet the clauses on that page. A capability probe is not an image
 malware audit: use only images whose source/provenance you trust.
 
 BuildKit is separate trusted parent infrastructure. Docker's docker-container
@@ -21,22 +19,11 @@ has independent CPU/RAM/parallelism limits and is removed after use.
 
 ## Files and program execution
 
-The configured OS/mount boundary uses a read-only root, read-only frozen helper/
-control/scorer sources and the selected project access. Writable exceptions are
-/pi-state runtime, /opt/pi-control/outbox, /workspace when access is rw, and
-/tmp. The boundary probe samples write denial at selected root/system paths; it
-does not prove every possible operation is confined.
-
-Every child container gets `/tmp` as a tmpfs with the options
-`rw,nosuid,nodev,noexec,size=256m,mode=1777`. It is for tools that ignore
-`TMPDIR`, such as an X server that needs `/tmp/.X11-unix`. It holds no
-executables, device files or set-uid files, counts against the container's
-memory limit and disappears with the container. `TMPDIR`, `HOME` and the XDG
-directories stay under `/pi-state`, which remains the place for files that must
-be executed. The boundary stage requires `/tmp` to take a file and to be mounted
-`noexec`, and `doctor --probe-image` reports the check `tmp-writable` for the
-caller's uid and for uid 65534. An image must not declare a `VOLUME` or rely on
-files baked into `/tmp`: the mount hides them. Native bind behavior depends on the selected image/daemon; see [QUALIFICATION.md](../QUALIFICATION.md).
+The mounts, the writable places and the `/tmp` tmpfs are listed in
+[IMAGE-CONTRACT.md](IMAGE-CONTRACT.md#mounts). The boundary probe samples write denial at selected
+root/system paths; it does not prove every possible operation is confined. The boundary stage
+requires `/tmp` to take a file and to be mounted `noexec`, and `doctor --probe-image` reports the
+check `tmp-writable` for the caller's uid and for uid 65534. Native bind behavior depends on the selected image/daemon; see [QUALIFICATION.md](../QUALIFICATION.md).
 
 workspace-boundary.mjs adds write/edit lexical/realpath checks (workspace or
 TMPDIR only) and a lexical Bash check that refuses commands writing under `/opt`.

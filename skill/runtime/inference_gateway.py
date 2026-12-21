@@ -9,6 +9,7 @@ import json
 import math
 import select
 import socket
+import sys
 from socketserver import ThreadingMixIn
 import threading
 import time
@@ -26,6 +27,36 @@ ACTIVATION_MISSING_DELAY=0.005
 ALLOWED={'model','messages','stream','stream_options','max_tokens','max_completion_tokens','temperature','top_p','min_p','top_k',
          'repetition_penalty','seed','tools','tool_choice','parallel_tool_calls','frequency_penalty','presence_penalty','stop',
          'reasoning_effort','enable_thinking','chat_template_kwargs','store'}
+
+
+# The private http.client members that StrictResponse overrides or reads, and deadline_connection
+# sets on each connection. The gateway runs on whatever Python the image ships, so it checks them first.
+GATEWAY_HTTP_CLIENT_MEMBERS=('_MAXLINE','_MAXHEADERS','HTTPResponse._read_next_chunk_size',
+    'HTTPResponse._read_and_discard_trailer','HTTPResponse._get_chunk_left','HTTPConnection._create_connection')
+
+
+def _present(check):
+    try:return bool(check())
+    except AttributeError:return False
+
+
+def missing_http_client_members(client=http.client):
+    checks={'_MAXLINE':lambda:client._MAXLINE,'_MAXHEADERS':lambda:client._MAXHEADERS,
+            'HTTPResponse._read_next_chunk_size':lambda:client.HTTPResponse._read_next_chunk_size,
+            'HTTPResponse._read_and_discard_trailer':lambda:client.HTTPResponse._read_and_discard_trailer,
+            'HTTPResponse._get_chunk_left':lambda:client.HTTPResponse._get_chunk_left,
+            # Set per connection by the gateway; it is absent from the class on some Pythons.
+            'HTTPConnection._create_connection':lambda:client.HTTPConnection('localhost')._create_connection}
+    return [name for name in GATEWAY_HTTP_CLIENT_MEMBERS if not _present(checks[name])]
+
+
+UNSUPPORTED_PYTHON='gateway-python-unsupported'
+
+
+def require_http_client(client=http.client):
+    missing=missing_http_client_members(client)
+    if missing:
+        raise SystemExit(f"{UNSUPPORTED_PYTHON}: Python {sys.version.split()[0]} lacks {', '.join(missing)}")
 
 
 class StrictResponse(http.client.HTTPResponse):
@@ -406,6 +437,7 @@ class Server(ThreadingMixIn,HTTPServer):
 
 def main(path):
     from pathlib import Path
+    require_http_client()
     config=json.loads(Path(path).read_text());limits=config['limits']
     if limits['max_inflight']!=1:raise ValueError('Only one cooperating inference slot is admitted')
     import os,uuid

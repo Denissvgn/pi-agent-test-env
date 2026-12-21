@@ -20,7 +20,9 @@ ROOT = Path(__file__).resolve().parents[1] / 'skill'
 PI_LAB = ROOT / 'scripts' / 'pi_lab.py'
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'runtime'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import application_client  # noqa: E402
+import contract_fixture  # noqa: E402
 import browser_security  # noqa: E402
 import host_support  # noqa: E402
 import indexed_contract  # noqa: E402
@@ -219,7 +221,7 @@ class EnsureImageTests(Host):
                 self.assertFalse([call for call in self.calls() if 'another-candidate' in call])
 
     def test_a_docker_command_that_fails_or_times_out_at_a_candidate_starts_no_build(self):
-        receipt = {'id': 'sha256:' + 'a' * 64, 'capabilities': {}}
+        receipt = {'id': 'sha256:' + 'a' * 64, 'capabilities': contract_fixture.capabilities()}
         refused = argparse.Namespace(returncode=1, stdout='', stderr='synthetic refusal of the daemon')
         cases = {'a silent inspect': (['docker', 'image', 'inspect', 'first'], subprocess.TimeoutExpired('docker', 30), None),
                  'a failed start': (['docker', 'image', 'inspect', 'first'], OSError('synthetic start failure'), None),
