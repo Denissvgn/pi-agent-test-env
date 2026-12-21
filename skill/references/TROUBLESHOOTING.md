@@ -1,7 +1,7 @@
 # Troubleshooting
 
 Find the code first. A blocked or failed command prints `BLOCKED [code]: message`
-or `INTERNAL [ClassName]: message`; with `--format json` the object carries the
+or `INTERNAL [ClassName]: message`; a command run with `--format json` (for example `doctor --format json`) prints the object that carries the
 same code in `reason`. The message is for people and may change; the code does not.
 The first table lists every code with its attribution (who has to act), meaning and
 default remedy. The sections after it cover the situations that the table alone does
@@ -178,12 +178,16 @@ after each fix.
 |---|---|---|---|
 | 0 | ready | The saved environment is confirmed for this session and passes its live check. | Nothing. Start the run. |
 | 10 | no-environment | No environment is saved (reason `environment-no-environment`). | Ask the user for the server base URL only. Run `env discover --base-url URL`, let the user choose a model from the list, then `env save --base-url URL --model MODEL`. |
-| 11 | needs-confirmation | An environment is saved, but this session has not approved it (reason `environment-needs-confirmation`). | Show the saved environment to the user. On a yes, run `env confirm --session ID`. On a no, discover and save a new one. |
-| 12 | broken | The saved environment fails its live check or its file is damaged (for example `endpoint-unreachable`, `endpoint-auth-failed`, `model-not-found`, `context-too-small`, `environment-corrupt`). | Read the reason in `env status`. Fix the one thing it names: the key (`secrets set NAME`), the URL or the model (`env save` again with the corrected value). Do not switch silently to another server or model. |
-| 3 | missing key | The key named by the environment is not in the environment or the secret store (reason `missing-secret`). | Store it with `secrets set NAME`. The user types the key in a hidden prompt; never paste a key into chat. |
+| 11 | needs-confirmation | An environment is saved, but this session has not approved it: a new session, or an environment saved again with a changed endpoint (reason `environment-needs-confirmation`). | Show the saved environment to the user. On a yes, run `env confirm --session ID`. On a no, discover and save a new one. |
+| 12 | broken | The saved environment fails its live check or its file is damaged (for example `endpoint-unreachable`, `endpoint-auth-failed`, `model-not-found`, `context-too-small`, `environment-corrupt`), or its key is in neither the environment nor the secret store (`missing-secret`). | Read the reason in `env status`. Fix the one thing it names: the key (`secrets set NAME`, the user types it in a hidden prompt, never in chat), the URL or the model (`env save` again with the corrected value). Do not switch silently to another server or model. |
 
-`env clear` deletes the saved environment, and `env clear --session ID` also forgets
-the approval of that session. Use them only when the user asks for a new environment.
+Exit 3 is not the state of `env status`. It comes from `run` and `preflight` when a
+missing key blocks them, from `doctor` when the missing key is its only blocker, and
+from `secrets status` when a key is missing.
+
+`env clear` deletes the saved environment and nothing else. `env clear --session ID`
+deletes the saved environment too, and forgets the approval of that session. Use either
+only when the user asks for a new environment.
 
 ## Docker routing on Linux
 
@@ -222,7 +226,7 @@ when that process ends. A holder record whose process no longer exists is theref
 a stuck lock.
 
 **What to do.** Wait for the other operation to finish and repeat the command. To wait
-inside the command, add `--lock-wait-seconds 300` (the largest value is 3600). Do not
+inside the command, add `--lock-wait-seconds 300` to `run`, `smoke`, `preflight` or `ensure-image` (the largest value is 3600). Do not
 delete the lock file and do not select another lock file with `--lock-file` or
 `PI_LAB_LOCK_FILE` to get past the lease; that defeats the admission check. A run that
 is still open shows its state in `status --run RUN`.
@@ -278,13 +282,17 @@ changed afterwards, may lack it. The image contract does not check for `fd`, so
 of `ensure-image`, with a policy that builds:
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --image pi-agent-tests:core-1.5.2 --policy build
+python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --image pi-agent-tests:core-1.5.2 --policy build --pi-version 1.5.2
 python3 "$SKILL_DIR/scripts/pi_lab.py" doctor --probe-image --image pi-agent-tests:core-1.5.2
 ```
 
+`--pi-version` has no default for a build: a build without it stops with
+`invalid-build-input`. `1.5.2` is the reviewed release that the current qualification
+covers; `ensure-image --help` lists the options of a build.
+
 Do not copy an `fd` binary into a project or into the image by hand. The build replaces
 the image under that name; if you need the old one, give the new build another name
-with `--image`.
+with `ensure-image --image NAME`.
 
 ## Where to read more
 
