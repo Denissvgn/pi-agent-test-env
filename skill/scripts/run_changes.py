@@ -91,8 +91,9 @@ def _handler(kind, command):
             command(lab, args, report)
         except KeyboardInterrupt:
             if lab.json_output():
-                lab.emit_document({**report, 'status': report.get('status', 'INTERRUPTED'), 'reason': None,
-                                   'remedy': None, 'exit_code': 130})
+                failure = lab.interruption()
+                lab.emit_document({**report, 'status': report.get('status', failure['status']),
+                                   **{key: failure[key] for key in ('reason', 'remedy', 'exit_code')}})
             raise
         except Exception as exc:
             if lab.json_output():

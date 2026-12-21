@@ -169,7 +169,7 @@ def delegate(lab, args, document: dict) -> int:
                                                      patch=str(root / PATCH_FILE), stat=False), {})
     except LabError as exc:
         if exc.reason == 'project-changed' and not (args.apply and result.get('status') == 'PASS'):
-            lab.emit_failure(exc)  # the run's outcome and exit code stand; there is no patch, and the reason is said once
+            lab.emit_failure(exc, outcome=document['outcome'], exit_code=code)  # the run's outcome and exit code stand; there is no patch
         elif exc.reason != 'run-not-applicable':  # a run that never copied the project has no change to show
             raise
     else:

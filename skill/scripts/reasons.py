@@ -255,8 +255,11 @@ TABLE = (
             'TEST-CONTRACT.md, then run `validate-plan` before `run`.')),
     Reason('invalid-arguments', CONFIGURATION,
            'The command line asks for something the command does not support.',
-           ('Read the message, correct the options (a run needs --project and one of --plan or '
-            '--compiled-plan) and re-run.')),
+           ('Read the message, correct the command line and run it again. '
+            '`python3 "$SKILL_DIR/scripts/pi_lab.py" {command} --help` lists the options of a command.')),
+    Reason('interrupted', CONFIGURATION,
+           'The command was stopped by an interrupt (Ctrl-C) or by SIGTERM, SIGHUP or SIGQUIT before it finished.',
+           'Run the command again. For an interrupted run, `leftovers` lists what it left behind.'),
     Reason('invalid-defaults', CONFIGURATION,
            'A defaults file, a PI_LAB_ variable or a --config option is not valid, or names something it may not set.',
            ('Fix the file or the variable that the message names, or pass the option on the command line, which '

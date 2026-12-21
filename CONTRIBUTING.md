@@ -12,9 +12,9 @@ Add a new command as a module with a `register` function instead of editing
 subparsers and calls `set_defaults(handler=function)`, where `handler(args)`
 returns the exit code. Then add the module name as one line, in alphabetical
 order, to `COMMAND_MODULES` in `skill/scripts/command_modules.py`. On a merge
-conflict in that tuple keep both lines. A listed module that cannot be imported
-stops the program at start and names the module; a `register` that is not
-callable is a blocked run (exit code 2) that names the module. Before the
+conflict in that tuple keep both lines. A listed module that cannot be loaded,
+whose `register` is not callable or whose `register` fails stops the program at
+start as a blocked run (exit code 2) that names the module and the class of the error. Before the
 handler runs, `main()` sets the command name in memory; the name reaches the
 holder record of the host lease only when the command takes the lease through
 `resources.admission_lock`. A command that takes no lease, or reads one with

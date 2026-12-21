@@ -59,7 +59,7 @@ class RegistrationTests(unittest.TestCase):
 
     def test_unimportable_module_stops_with_its_name(self):
         with mock.patch.object(command_modules, 'COMMAND_MODULES', ('no_such_command_module',)):
-            with self.assertRaises(SystemExit) as caught:
+            with self.assertRaises(pi_lab.LabError) as caught:
                 pi_lab.parser()
         self.assertIn('no_such_command_module', str(caught.exception))
 
@@ -67,7 +67,7 @@ class RegistrationTests(unittest.TestCase):
         bare = types.ModuleType('bare_command_module')
         with mock.patch.dict(sys.modules, {'bare_command_module': bare}):
             with mock.patch.object(command_modules, 'COMMAND_MODULES', ('bare_command_module',)):
-                with self.assertRaises(SystemExit) as caught:
+                with self.assertRaises(pi_lab.LabError) as caught:
                     pi_lab.parser()
         self.assertIn('bare_command_module', str(caught.exception))
 
