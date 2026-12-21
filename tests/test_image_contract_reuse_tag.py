@@ -31,18 +31,23 @@ class ReuseTagTests(unittest.TestCase):
         self.assertEqual(name, 'pi-agent-tests:core-1.2.0')
 
     def test_a_name_from_a_defaults_layer_is_the_name_the_image_is_tagged_with(self):
-        for layer in (cli_defaults.USER, cli_defaults.PROJECT, cli_defaults.CONFIG, cli_defaults.ENVIRONMENT):
-            with self.subTest(layer=layer):
+        for layer in (cli_defaults.USER, cli_defaults.CONFIG, cli_defaults.ENVIRONMENT):
+            with self.subTest(layer=layer, name='other'):
                 image = 'example.invalid/custom:9'
                 args = args_from(layer, image=image)
                 self.assertEqual(cli_defaults.reused_name(self.lab, args, CONTRACT), image)
+            # A layer that sets the built-in name itself is still a layer: its name is kept, not the release tag.
+            with self.subTest(layer=layer, name='built-in'):
+                args = args_from(layer, image=DEFAULT_IMAGE)
+                self.assertEqual(cli_defaults.reused_name(self.lab, args, CONTRACT), DEFAULT_IMAGE)
 
     def test_the_contract_page_says_the_same_as_the_code(self):
         text = squash((ROOT / 'references' / 'IMAGE-CONTRACT.md').read_text(encoding='utf-8'))
         self.assertIn('--reuse X with neither, and the image name is the built-in one: X is tagged pi-agent-tests:core-<release> '
                       'after the Pi release it carries.', text)
-        self.assertIn('When the image name comes from a defaults layer (defaults.json, pi-lab.json, a --config file or '
-                      'PI_LAB_IMAGE), X is tagged with that name.', text)
+        self.assertIn('When the image name comes from a defaults layer (defaults.json, a --config file or PI_LAB_IMAGE), '
+                      'X is tagged with that name.', text)
+        self.assertNotIn('pi-lab.json', text)
 
 
 if __name__ == '__main__':

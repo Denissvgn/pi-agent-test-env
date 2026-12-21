@@ -127,7 +127,7 @@ root gets a warning from `doctor`, never a blocker.
     `alias` is that name.
   - `--reuse X` with `--image Y`, or with `--pi-version` (which makes the name `pi-agent-tests:core-<version>`):
     X is tagged with that name.
-  - `--reuse X` with neither, and the image name is the built-in one: X is tagged `pi-agent-tests:core-<release>` after the Pi release it carries. When the image name comes from a defaults layer (`defaults.json`, `pi-lab.json`, a `--config` file or `PI_LAB_IMAGE`), X is tagged with that name.
+  - `--reuse X` with neither, and the image name is the built-in one: X is tagged `pi-agent-tests:core-<release>` after the Pi release it carries. When the image name comes from a defaults layer (`defaults.json`, a `--config` file or `PI_LAB_IMAGE`), X is tagged with that name.
   - A build tags the new image with the name it was asked for and has no alias.
 
   `run` without `--image` uses the built-in name, `pi-agent-tests:core-` and the newest reviewed release.
