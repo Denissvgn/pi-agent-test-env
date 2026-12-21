@@ -62,6 +62,7 @@ import agent_profiles
 import provenance
 import egress
 import cli_defaults
+import image_contract
 from usage_contract import combine as combine_usage, summarize as summarize_usage
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'runtime'))
 import key_rules
@@ -640,7 +641,8 @@ def image_info(image: str, selected_platform: str) -> dict:
         if content and input_rules.CREDENTIAL_NAME.search(name):
             raise LabError(f'Image contains potential baked credential variable {name}; use a clean image', 'image-unsafe')
     return {'id': data['Id'], 'reference': image, 'platform': actual,
-            'repo_digests': data.get('RepoDigests', []), 'created': data.get('Created')}
+            'repo_digests': data.get('RepoDigests', []), 'created': data.get('Created'),
+            'default_user': data.get('Config', {}).get('User') or ''}
 
 
 def require_started_container(result: dict, detail: str) -> None:
@@ -660,7 +662,8 @@ def probe_timeout(environment: dict) -> int:
     return 90 + sum(p['timeout_seconds'] for p in environment['probes'])
 
 
-def probe_image(args, image: str) -> dict:
+def probe_image(args, image: str, observe_only=False) -> dict:
+    """Probe the image. `observe_only` asks the helper for the image-contract observation alone, as args.uid."""
     info = image_info(image, args.platform)
     scratch = checked_path(args._attempt_root/'image-probe-work') if getattr(args,'_parallel_session',None) else checked_path(Path.home() / '.cache' / 'pi-agent-test-env')
     scratch.mkdir(parents=True, exist_ok=True)
@@ -674,6 +677,8 @@ def probe_image(args, image: str) -> dict:
         save(control / 'environment.json', environment)
         (control / 'environment.json').chmod(0o644)
         control_channels(control, args.uid)
+        if args.uid != os.getuid():
+            control.chmod(0o755)  # the probe reads environment.json as that uid; nothing else is widened
         state = state_dir(top, 'probe', args.uid)
         name = 'pi-lab-probe-' + uuid.uuid4().hex[:10]
         argv = docker_args(args, info['id'], workspace, control, state, name, 'none',
@@ -686,7 +691,8 @@ def probe_image(args, image: str) -> dict:
                            'image':info['id'],'control':str(control),'process':None}
             controls.atomic(receipt_path,probe_receipt)
         try:
-            result = stream_run(argv + ['probe', '--profile', args.profile], top / 'logs', probe_timeout(environment), name)
+            result = stream_run(argv + ['probe', '--profile', args.profile] + (['--observe-only'] if observe_only else []),
+                                top / 'logs', probe_timeout(environment), name)
         finally:
             if receipt_path and (top/'logs/process.json').exists():
                 probe_receipt['process']=controls.read(top/'logs/process.json')
@@ -699,6 +705,8 @@ def probe_image(args, image: str) -> dict:
             info['capabilities'] = json.loads((top / 'logs/stdout.jsonl').read_text())
         except ValueError as exc:
             raise LabError('Image probe did not produce valid JSON', 'image-probe-failed') from exc
+        if observe_only:
+            return info
         try:
             release_contracts.require_validator_report(info['capabilities'].get('validators')
                                                        if isinstance(info['capabilities'], dict) else None)
@@ -724,19 +732,32 @@ def admit_image(image, expected=None):
     return selected
 
 
+def require_image_contract(image: dict, other=None) -> dict:
+    """Judge a probed image against references/IMAGE-CONTRACT.md, record the clauses in it and refuse a violation."""
+    document = image['image_contract'] = image_contract.evaluate(image, other)
+    if document['violations']:
+        raise LabError(image_contract.violation_message(document), 'image-contract-violated', remedy('image-contract-violated'))
+    return document
+
+
 def ensure_image(args) -> dict:
     if args.pi_version:
         try: release_contracts.contract(args.pi_version)
         except ValueError as exc: raise LabError(str(exc), 'unsupported-pi-release') from exc
     host = require_host(args)
     attempted = []
+    violation = None
     candidates = list(dict.fromkeys([args.image] + args.reuse))
     if args.policy != 'build':
         for candidate in candidates:
             try:
                 receipt = probe_image(args, candidate)
                 receipt['release_contract'] = admit_image(receipt, args.pi_version or None)
-                alias = cli_defaults.reused_name(sys.modules[__name__], args, receipt['release_contract'])
+                require_image_contract(receipt)
+                # An image that already carries the requested name keeps it, whatever Pi release it holds: `run` takes it
+                # under that name. Only an image reused from another name is named after the release it carries.
+                alias = args.image if candidate == args.image else cli_defaults.reused_name(
+                    sys.modules[__name__], args, receipt['release_contract'])
                 if candidate != alias:
                     command(['docker', 'image', 'tag', receipt['id'], alias])
                 receipt.update(schema=1, document_type='image_receipt', action='reused', alias=alias, host=host,
@@ -747,8 +768,11 @@ def ensure_image(args) -> dict:
             except LabError as exc:
                 if exc.reason in ENGINE_REASONS or exc.reason == 'command-failed':
                     raise  # Docker failed or did not answer, whatever the candidate: a build would fail in the same way
+                violation = violation or (exc if exc.reason == 'image-contract-violated' else None)
                 attempted.append({'candidate': candidate, 'reason': str(exc)})
     if args.policy == 'reuse':
+        if violation is not None:
+            raise violation
         raise LabError('No acceptable existing image: ' + json.dumps(attempted), 'image-missing')
     if not re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?', args.pi_version):
         raise LabError('A build needs --pi-version with an explicitly verified version (no default/latest/range). Reuse does not require a build pin.', 'invalid-build-input')
@@ -767,6 +791,7 @@ def ensure_image(args) -> dict:
     build_receipt = limited_build(args, dockerfile, context, command)
     receipt = probe_image(args, args.image)
     receipt['release_contract'] = admit_image(receipt, args.pi_version)
+    require_image_contract(receipt)
     # The receipt names the base the build really used: the pinned or explicit
     # reference, or, for a project's own Dockerfile, its FROM lines as written.
     receipt.update(schema=1, document_type='image_receipt', action='built', host=host, prior_candidates=attempted,
@@ -3013,6 +3038,35 @@ def _tmp_check(args, image) -> dict:
     return item
 
 
+def _image_contract_check(args, image) -> dict:
+    """The clauses of references/IMAGE-CONTRACT.md, judged for the caller's uid and for an unrelated uid."""
+    other = error = None
+    if args.uid != TMP_CHECK_OTHER_UID:
+        stranger = copy.copy(args)
+        stranger.uid = stranger.gid = TMP_CHECK_OTHER_UID
+        try:
+            other = probe_image(stranger, args.image, observe_only=True)['capabilities']
+        except LabError as exc:
+            error = exc
+    document = image_contract.evaluate(image, other)
+    item = {'check': 'image-contract', 'status': 'ok', 'uids': document['uids'], 'default_user': document['default_user'],
+            'clauses': document['clauses']}
+    if error is not None:
+        item.update(status='fail', reason=error.reason or reasons.INTERNAL_ERROR, remedy=error.remedy or remedy(error.reason or ''),
+                    detail=f'The probe as uid {TMP_CHECK_OTHER_UID} failed: {lab_env.redacted(str(error))[:600]}')
+    elif document['violations']:
+        item.update(status='fail', reason='image-contract-violated', detail=image_contract.violation_message(document),
+                    remedy=' '.join(c['remedy'] for c in document['clauses'] if c['status'] == 'failed'))
+    elif (document['default_user'] or {}).get('root'):
+        item.update(status='warn', detail='Every clause passed. The image\'s own user is root; the runner never uses it and always '
+                    'starts the container as the caller. Add a USER instruction for anyone who runs the image by hand.')
+    else:
+        user = (document['default_user'] or {}).get('value')
+        item['detail'] = ('Every clause passed for uid ' + ' and uid '.join(str(uid) for uid in document['uids'])
+                          + (f"; the image's own user is {user}" if user else ''))
+    return item
+
+
 def _platform_check(native: str) -> dict:
     """What the daemon's native platform offers; a feature it lacks blocks only the run that uses it."""
     missing = host_support.missing_features(native, host_support.ARM64_FEATURES)
@@ -3379,6 +3433,7 @@ def cmd_doctor(args) -> int:
                 add('image-probe', 'ok', f'pi {caps.get("pi")}, node {caps.get("node")}, {caps.get("architecture")}')
                 add('pi-release-contract', 'ok', selected['id'])
                 checks.append(_tmp_check(args, probed_image))
+                checks.append(_image_contract_check(args, probed_image))
             except LabError as exc:
                 add('image-probe', 'fail', lab_env.redacted(str(exc))[:1000], exc.reason or reasons.INTERNAL_ERROR, image=args.image)
 

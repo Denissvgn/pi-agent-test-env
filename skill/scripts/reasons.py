@@ -202,6 +202,11 @@ TABLE = (
             'credential.'),
            ('Build a clean image from the bundled Dockerfile: no VOLUME entries, no PI_APP_* '
             'variables and no key in its environment.')),
+    Reason('image-contract-violated', CONFIGURATION,
+           'The image does not meet a clause of the image contract that the probe checks.',
+           ('Read the clause, the path and the mode in the message and change the image as the clause says; '
+            'references/IMAGE-CONTRACT.md lists every clause. The probe helper comes from the skill, so '
+            'a rebuild is only needed when the image itself is at fault.')),
     Reason('image-build-failed', INFRASTRUCTURE,
            'The bounded image build was refused, failed or ran past its wall-time budget.',
            ('Read the build output printed above the message. Check that Docker can download the packages, '
