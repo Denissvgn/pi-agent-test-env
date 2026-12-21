@@ -41,8 +41,10 @@ and paste the output between the markers.
   an error that names its own code prints `BLOCKED [code]: message`; `runs prune` prints
   `INCOMPLETE [prune-incomplete]: message` when it had begun.
 
-With `--format json` (`run`, `smoke`, `preflight`, `doctor`, `ensure-image`, `env`
-and `status`), a failure is exactly one JSON object on stderr with the fields
+With `--format json` (every command that has the option: `run`, `smoke`, `preflight`,
+`doctor`, `ensure-image`, `env`, `status`, `delegate`, `quickstart`, `diff`, `apply`,
+`runs` and `defaults show`), a failure is exactly one JSON object on stderr, except
+where the list below says otherwise, with the fields
 `status`, `reason`, `phase`, `message`, `remedy` and `exit_code`, carrying the code
 and remedy of this table. The stdout of `run`, `smoke`, `preflight`, `doctor` and
 `ensure-image` is always one JSON document, also when the command is blocked, and
@@ -56,7 +58,30 @@ then the failure document of a `run_result`. `status --watch` ends with the exit
 format they print text only. `runs list`, `runs show` and `runs prune` do the same
 (`run_list`, `run_show`, `run_prune`).
 A command line that argparse rejects under `--format json` is the same failure
-object, with reason `invalid-arguments` and exit code 2, and no usage text.
+object, with reason `invalid-arguments`, exit code 2, a remedy that names the `--help`
+of the command, and no usage text; `--format` may be abbreviated (`--form json`) as argparse
+allows. In both formats a rejected command line never prints a value that was typed after an
+unknown option: the message names an unknown option, and counts the arguments it does not show.
+A refusal is documented on stdout and on stderr (`run`, `smoke`, `preflight`, `ensure-image`,
+`delegate`, `quickstart`, `diff`, `apply`, `runs`, `defaults show`), on stdout only (`doctor`,
+whose report is its one document with its `status` and every failed check with its reason and
+remedy, and every `env` command, whose document carries `state` and `reason` and whose exit
+codes are 2, 10, 11 and 12; `env new-session` and `env path` print one bare value) or on stderr
+only (`status`). A usage error adds a document on stdout only for `doctor`, `ensure-image`,
+`preflight`, `smoke`, `run` and `delegate`.
+A signal (SIGINT, SIGTERM, SIGHUP, SIGQUIT) that stops a command under `--format json` ends it with exit
+code 130, the failure object with status `INTERRUPTED`, reason `interrupted` and exit code 130 on stderr, and,
+for the commands that have a document on a usage error, `diff`, `apply` and `runs`, that document (unless it
+printed it already) with the same status and reason; `env`, `status`, `quickstart` and `defaults show` leave
+the object only. This holds for every command except a run that has started: `run`, `smoke` and `delegate`
+seal it as `INTERRUPTED`, exit with code 2 and print one document and no failure object, as the run
+documents say. The `run_result` of an interrupted run has therefore two shapes: sealed, `INTERRUPTED` with
+exit code 2, for a run that had started; unsealed, `INTERRUPTED` with exit code 130, reason `interrupted` and
+`persistence` `unavailable`, for a signal that came before the run had made its evidence directory.
+`status` of a run directory that does not exist is blocked with reason `run-not-found` and
+exit code 2, with or without `--watch`. A command module that cannot be loaded, or whose
+`register` is not callable or fails, is blocked with exit code 2 and names the module and the
+class of the error.
 On native Windows, where the runner cannot load, every command prints only its failure
 on stderr (one line, or that object), with reason `platform-unsupported` and exit code
 2, and nothing on stdout.
@@ -85,6 +110,7 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `check-required` | configuration | No check was given and the project kind has no default check. | Pass --check COMMAND, for example --check "pytest -q tests". |
 | `check-shell-syntax` | configuration | A --check value needs a shell, which checks never use. | Pass one program and its arguments, or repeat --check for several commands; put pipes and redirects in a script. |
 | `check_not_started` | infrastructure | A check stage never started, so its result is unknown. | Read the log directory of the check in the evidence, fix the launch problem (Docker, the image or its limits) and run again; the agent's work is not the cause. |
+| `cleanup-lease-mismatch` | configuration | The run was admitted under another host lease than the one cleanup was given, so cleanup cannot tell whether the supervisor of the run is still active. | Repeat cleanup with --lock-file set to the lease that the message names. |
 | `command-failed` | infrastructure | A host command that the runner needs could not be started or exited with an error. | Run the command named in the message in a terminal to see why it fails, fix the cause, then re-run; run `doctor` to check the prerequisites together. |
 | `confirmation-conflict` | configuration | A confirmation for this environment already exists. | Run `env status --session ID` to see the confirmation; save the environment again if its configuration changed. |
 | `confirmation-invalid` | configuration | The confirmation record is invalid or its directory is not safe. | Run `env confirm --session ID` again; if it persists, remove the confirmation directory that the message names. |
@@ -151,8 +177,9 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `inference-quarantined` | infrastructure | An upstream inference request ended in an uncertain state, so the gateway stopped admitting. | Reconcile upstream uncertainty before new inference admission. |
 | `inference-queue-expired` | infrastructure | The frozen inference queue budget ran out before the stage was admitted. | Inspect the frozen queue budget; prepare an explicitly approved adjustment. |
 | `internal-error` | infrastructure | The runner hit an unexpected error: an exception it does not map to a cause, or a state its own checks rule out. | Re-run once with `PI_LAB_DEBUG=1` to include a traceback, keep the evidence directory and report the failure; do not retry in a loop. |
+| `interrupted` | configuration | The command was stopped by an interrupt (Ctrl-C) or by SIGTERM, SIGHUP or SIGQUIT before it finished. | Run the command again. For an interrupted run, `leftovers` lists what it left behind. |
 | `invalid-agent-profile` | configuration | The --agent-profile file is missing, unreadable or not a valid profile. | Check the file with `pi_lab.py validate-agent-profile --agent-profile FILE`, fix what it reports, or omit --agent-profile. |
-| `invalid-arguments` | configuration | The command line asks for something the command does not support. | Read the message, correct the options (a run needs --project and one of --plan or --compiled-plan) and re-run. |
+| `invalid-arguments` | configuration | The command line asks for something the command does not support. | Read the message, correct the command line and run it again. `pi_lab.py <command> --help` lists the options of a command. |
 | `invalid-base-url` | configuration | The base URL is not an http(s) URL that ends in /v1 without credentials, query or fragment. | Pass a base URL of the form scheme, host, optional port and /v1, without credentials, query or fragment. |
 | `invalid-build-input` | configuration | An image build request has no verified Pi version, an invalid package spec or an unsafe Dockerfile or context. | Pass --pi-version with an exact version, valid --apt-package specs, and a reviewed Dockerfile with a dedicated build context that is not / or your home directory. |
 | `invalid-defaults` | configuration | A defaults file, a PI_LAB_ variable or a --config option is not valid, or names something it may not set. | Fix the file or the variable that the message names, or pass the option on the command line, which wins over both. `defaults show` prints what is in effect and where each value comes from. A project file (pi-lab.json) may set only profile, resources and exclude; the image, the platform, the network, the results directory, host_gateway and the session come from you. |
@@ -194,6 +221,7 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `run-not-found` | configuration | No run exists in the results directory. | Pass --run with an existing run directory or --results-dir with the directory that holds runs. |
 | `run-not-passed` | configuration | The run did not end as PASS, so its change is not applied by default. | Read the result and the diff of the run. Pass --allow-failed only if you want this change although the run did not pass. |
 | `run-not-sealed` | configuration | The run has no sealed result, so its change is not final. | Wait for the run to end (`status --watch`), or name a finished run with --run. |
+| `run-owner-proof` | configuration | An owner proof in the host registry covers every file of the run directory, or whether one does cannot be told; a record that apply wrote there would stop later runs under that lease from starting. | Leave the run directory as it is. Write the change to a file with `diff --patch FILE` and apply that patch to the project yourself, for example with `git apply FILE`. |
 | `runtime-modified` | infrastructure | A file of the installed skill (a runtime helper or the pinned browser policy) is missing, changed, or is not a regular reviewed file. | Do not edit the installed skill during a run. Reinstall the skill from its reviewed source, then start a new run. |
 | `secret-store-insecure` | configuration | The secret store is not owner-only, is a symbolic link or lies inside the project. | Run the command the message names: `chmod 700 <store>` for the directory, `chmod 600 <file>` for a key. Store and keys must belong to you and not be symbolic links; store a linked key again with `secrets set`. |
 | `selection-conflict` | configuration | An agent stage binding has more than one owner. | Choose one explicit owner for each agent stage binding. |

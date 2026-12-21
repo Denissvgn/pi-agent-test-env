@@ -28,6 +28,16 @@ def seed_project(project):
         os.chmod(project / name, mode)
 
 
+def locked(name):
+    """The project copy cannot open the entry `name`, as if it had no read permission (also as root)."""
+    real = os.open
+
+    def opener(path, flags, *args, **kw):
+        if path == name and kw.get('dir_fd') is not None:
+            raise PermissionError(13, 'Permission denied', path)
+        return real(path, flags, *args, **kw)
+    return mock.patch.object(lab.os, 'open', side_effect=opener)
+
 def observe(mutate, checks=None, **options):
     """Run the suite with a mocked agent stage that applies `mutate` to the workspace."""
     with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
@@ -193,32 +203,20 @@ class ShapesOfChange(unittest.TestCase):
         self.assertIn('check-1-inside', out['stages'])
 
     def test_checks_start_when_a_file_cannot_be_copied_for_scoring(self):
-        real = shutil.copy2
-
-        def copy(source, target, *args, **kw):
-            if Path(source).name == 'locked.txt':
-                raise PermissionError(13, 'Permission denied', str(source))
-            return real(source, target, *args, **kw)
-        with mock.patch.object(lab.shutil, 'copy2', side_effect=copy):
+        with locked('locked.txt'):
             out = observe(lambda ws: (ws / 'locked.txt').write_text('synthetic'))
         self.assertEqual((out['code'], out['result']['status']), (0, 'PASS'))
         self.assertIn('check-1-oracle', out['stages'])
 
     def test_the_project_copy_still_refuses_a_file_it_cannot_read(self):
-        real = shutil.copy2
-
-        def copy(source, target, *args, **kw):
-            if Path(source).name == 'locked.txt':
-                raise PermissionError(13, 'Permission denied', str(source))
-            return real(source, target, *args, **kw)
         with tempfile.TemporaryDirectory() as td:
             source = Path(td) / 'source'
             source.mkdir()
             (source / 'locked.txt').write_text('synthetic')
-            with mock.patch.object(lab.shutil, 'copy2', side_effect=copy), self.assertRaises(lab.LabError) as stopped:
+            with locked('locked.txt'), self.assertRaises(lab.LabError) as stopped:
                 lab.snapshot(source, Path(td) / 'copy', [], 10)
             self.assertEqual(stopped.exception.reason, 'project-unreadable')
-            with mock.patch.object(lab.shutil, 'copy2', side_effect=copy):
+            with locked('locked.txt'):
                 result = lab.snapshot(source, Path(td) / 'scored', [], 10, score_copy=True)
             self.assertEqual(result['skipped'], ['locked.txt [unreadable]'])
 

@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 import diagnostics
 import outcomes
@@ -30,12 +31,8 @@ MAX_RUN_DIRECTORIES = 4096
 MAX_STAGES = 256
 
 
-class CleanupError(ValueError):
-    """A blocker with a stable reason; the common failure path prints it."""
-    def __init__(self, message, reason, remedy=''):
-        super().__init__(message)
-        self.reason = reason
-        self.remedy = remedy
+class CleanupError(diagnostics.LabError):
+    """A blocker with a stable reason and its remedy; the common failure path prints both."""
 
 
 class DockerUnavailable(Exception):
@@ -476,7 +473,28 @@ def add_arguments(sub, default_lock, default_results=None):
                                 help='Remove managed Docker resources for the selected run (default: report only)')
 
 
+def _lab():
+    # pi_lab runs as __main__ from the command line; never import it a second time.
+    for name in ('pi_lab', '__main__'):
+        module = sys.modules.get(name)
+        if callable(getattr(module, 'classify_failure', None)):
+            return module
+    import pi_lab
+    return pi_lab
+
+
 def command(args):
-    if args.results_dir is None:
-        raise CleanupError('--results-dir is required', 'run-not-found')
-    return cmd_leftovers(args) if args.op == 'leftovers' else cmd_cleanup(args)
+    """With --json a refusal is JSON too: one document on stdout and the failure line on stderr."""
+    lab = _lab()
+    if args.json:
+        lab.OUTPUT['format'] = 'json'
+    try:
+        if args.results_dir is None:
+            raise CleanupError('--results-dir is required', 'run-not-found')
+        return cmd_leftovers(args) if args.op == 'leftovers' else cmd_cleanup(args)
+    except Exception as exc:
+        if args.json:
+            failure = lab.classify_failure(exc)
+            lab.emit_document({'schema': 1, 'document_type': 'run_' + args.op, 'status': failure['status'],
+                               **{key: failure[key] for key in ('reason', 'remedy', 'exit_code')}})
+        raise

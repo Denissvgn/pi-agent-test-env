@@ -189,6 +189,8 @@ class RunTests(Base):
                 failure = json.loads(err)
                 self.assertEqual(failure['reason'], 'project-changed')
                 self.assertTrue(failure['remedy'])
+                # The object says what the process does: the status and the exit code of the run.
+                self.assertEqual((failure['status'], failure['exit_code']), (outcome, check_exit))
                 self.assertEqual((self.project / 'code.py').read_text(), 'print("someone else")\n')
                 self.assertFalse((self.project / 'new.txt').exists())
 
