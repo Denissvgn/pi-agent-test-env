@@ -267,7 +267,7 @@ def _prune(lab, args, report):
             context = _context(results, args, True, lease)
             removed = []
             try:
-                husks = [name for name in os.listdir(results.fd) if run_store.HUSK.fullmatch(name)]
+                husks = run_store.hidden(context)
                 if husks:
                     report['status'] = 'INCOMPLETE'  # from here something is being changed
                 report['failed'] += run_store.finish_partial(context, husks, report['partial_finished'],
