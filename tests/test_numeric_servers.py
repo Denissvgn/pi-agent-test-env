@@ -14,8 +14,9 @@ sys.path.insert(0, str(ROOT / 'tests'))
 import numeric_server
 
 PLAIN = {'HTTPServer', 'ThreadingHTTPServer'}
-# The helper itself, and the diagnostic that measures the plain server's startup cost on purpose.
-ALLOWED = {'tests/numeric_server.py', 'tools/ci/macos_diagnostics.py'}
+# The helper itself, the guard that starts the plain servers to show they fail, and the diagnostic that measures
+# the plain server's startup cost on purpose.
+ALLOWED = {'tests/numeric_server.py', 'tests/test_server_start_paths.py', 'tools/ci/macos_diagnostics.py'}
 
 
 def violations(source, path):
@@ -36,6 +37,10 @@ def violations(source, path):
         name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else None
         if (name in PLAIN or name in aliases) and id(node) not in allowed:
             found.append(f'{path}:{node.lineno} {name}')
+        # A name looked up at run time: getattr(http.server, 'HTTPServer').
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'getattr' and len(node.args) >= 2
+                and isinstance(node.args[1], ast.Constant) and node.args[1].value in PLAIN):
+            found.append(f'{path}:{node.lineno} getattr {node.args[1].value}')
     return found
 
 
@@ -59,6 +64,8 @@ class NumericServerTests(unittest.TestCase):
         self.assertEqual(violations(aliased, 'tests/test_example.py'), ['tests/test_example.py:2 H'])
         module_alias = 'import http.server as hs\nserver = hs.HTTPServer((\"127.0.0.1\", 0), None)\n'
         self.assertEqual(len(violations(module_alias, 'tests/test_example.py')), 1)
+        looked_up = 'import http.server\nserver = getattr(http.server, \"HTTPServer\")((\"127.0.0.1\", 0), None)\n'
+        self.assertEqual(violations(looked_up, 'tests/test_example.py'), ['tests/test_example.py:2 getattr HTTPServer'])
         override = ('from http.server import ThreadingHTTPServer\nclass Server(ThreadingHTTPServer):\n'
                     '    def server_bind(self):\n        pass\n')
         self.assertEqual(violations(override, 'tools/qualification/service.py'), [])
