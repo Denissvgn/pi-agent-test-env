@@ -17,7 +17,7 @@ reads `<REDACTED>`.
 
 Limits: only keys the command has resolved are known to the redactor, passing
 rows of `doctor` (which list the endpoint's host on purpose) are not redacted,
-the 300 character excerpts of the egress proof's own Docker output are not
-redacted because no key is passed to those containers, and a key that holds
+the 300 character excerpts of the egress proof's own Docker output are cut before
+they are redacted, because no key is passed to those containers, and a key that holds
 control or non-ASCII characters is not matched in the escaped form Python prints
 in some HTTP header errors.

@@ -183,7 +183,8 @@ def docker_info() -> dict:
     except ValueError:
         raise LabError('docker info returned non-JSON output', 'docker-error', remedy('docker-error')) from None
     if info.get('ServerErrors'):
-        text = ' '.join(map(str, info['ServerErrors']))
+        # A lone surrogate in the JSON answer cannot be encoded: keep it visible as an escape instead.
+        text = ' '.join(map(str, info['ServerErrors'])).encode('utf-8', 'backslashreplace').decode('utf-8')
         raise docker_failure('Docker daemon is not usable', text, classify_docker_error(text))
     return info
 
