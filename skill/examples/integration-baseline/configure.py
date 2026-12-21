@@ -11,7 +11,7 @@ sys.path.insert(0, str(SKILL/'runtime'))
 import release_contracts
 
 
-def definition(image, release='0.87.1'):
+def definition(image, release):
     release_contracts.contract(release)
     profile = release_contracts.entry(release)['fixture_profile']
     return {'schema':1,'name':'fixture-integration','baseline':'builtin','repetitions':2,

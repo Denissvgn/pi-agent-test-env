@@ -1,0 +1,2 @@
+kind: upgrade-note
+If `ensure-image` or a run stops with `gateway-python-unsupported`, the image's Python lacks private `http.client` members that the inference gateway uses. Rebuild the image from the bundled Dockerfile, then run `ensure-image` again. Code that calls the example `configure.py` `definitions` or `definition` functions directly must now pass the Pi release as a second argument; the scripts take it from the image receipt.

@@ -251,6 +251,13 @@ class NativePeerTests(ExperimentFixture):
         with self.assertRaises(ParallelError):native.NativeCohort(self.exp,metadata,self.matrix,self.matrix['cells'],lab,self.args,self.registry)
         self.assertEqual(self.helpers,[])
 
+    def test_native_helper_cohort_refuses_other_platforms_in_portable_words(self):
+        metadata=copy.deepcopy(self.metadata);metadata['execution']['platform']='linux/amd64'
+        with self.assertRaises(ParallelError) as caught:native.NativeCohort(self.exp,metadata,self.matrix,self.matrix['cells'],lab,self.args,self.registry)
+        self.assertEqual(str(caught.exception),'Native budget helpers require the linux/arm64 platform')
+        self.assertNotIn('workstation',str(caught.exception))
+        self.assertEqual(self.helpers,[])
+
     def command(self,kind,payload,*,accepted=True,requested=True):
         state={**self.state,'segment_id':self.binding['segment_id']}
         record=controls.command_record(self.desc,state,kind,payload)

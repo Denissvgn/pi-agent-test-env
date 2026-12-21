@@ -18,6 +18,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1] / 'skill'
 sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import contract_fixture
 import pi_lab as lab
 import reasons
 import run_cleanup
@@ -263,7 +265,7 @@ class DocumentTests(unittest.TestCase):
     def test_ensure_image_reuse_prints_receipt_document_on_stdout(self):
         receipt = {'id': 'sha256:unit', 'reference': 'pi-agent:fixture', 'platform': 'linux/arm64',
                    'repo_digests': [], 'created': '2026-12-19T00:00:00Z',
-                   'capabilities': {'pi': '0.87.1', 'package_list_sha256': 'abc'}}
+                   'capabilities': contract_fixture.capabilities(pi='0.87.1', package_list_sha256='abc')}
         args = lab.parser().parse_args(['ensure-image', '--image', 'pi-agent:fixture', '--platform', 'linux/arm64',
                                         '--policy', 'reuse', '--pi-version', '1.5.2'])
         out = io.StringIO()

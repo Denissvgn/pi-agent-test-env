@@ -8,7 +8,7 @@ sys.path[:0]=[str(SKILL/'scripts'),str(SKILL/'runtime')]
 import indexed_contract,release_contracts
 
 
-def definitions(image,release='0.87.1',a='builder-local',b='reviewer-local'):
+def definitions(image,release,a='builder-local',b='reviewer-local'):
     release_contracts.contract(release);indexed_contract.identifier(a);indexed_contract.identifier(b)
     gateway={'resources':{'cpu_millis':250,'memory_mib':128,'pids_limit':64},'max_inflight':1,'max_pending':4,'queue_wait_seconds':180,'request_timeout_seconds':180}
     execution={'contract':'indexed-inference-v1','host_generation':2,'max_workers':1,
@@ -33,7 +33,9 @@ def definitions(image,release='0.87.1',a='builder-local',b='reviewer-local'):
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--image-receipt',required=True);parser.add_argument('--output-dir',required=True)
     parser.add_argument('--a',default='builder-local');parser.add_argument('--b',default='reviewer-local');args=parser.parse_args()
-    receipt=json.loads(Path(args.image_receipt).read_text());release=release_contracts.image_identity(receipt)['release']
+    receipt=json.loads(Path(args.image_receipt).read_text())
+    try:release=release_contracts.image_identity(receipt)['release']
+    except ValueError as exc:parser.error(str(exc))
     if receipt.get('platform')!='linux/arm64':parser.error('Native ARM64 receipt required')
     destination=Path(args.output_dir)
     if destination.exists() or destination.is_symlink():parser.error('Use a fresh output directory')

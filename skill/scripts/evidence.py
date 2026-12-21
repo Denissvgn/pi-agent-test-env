@@ -15,7 +15,7 @@ UPDATES={'start','text_start','text_delta','text_end','thinking_start','thinking
 
 
 def analyze(path: Path, model: str, required_tools: list[str], exit_code: int,
-            completion_contract: str='settled', *, allow_retries=False, release='0.87.1',
+            completion_contract: str='settled', *, release, allow_retries=False,
             allowed_tools=None, historical=False, provider_retries=0) -> dict:
     """provider_retries is the endpoint's opt-in transient_retries budget (0 = disabled)."""
     if completion_contract not in ('settled','process-exit'):raise ValueError('Unknown completion contract')

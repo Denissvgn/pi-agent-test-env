@@ -317,7 +317,80 @@ def os_release():
     return values
 
 
-def probe(profile):
+# The tools that every image must provide, and the places whose writability the image contract states.
+CONTRACT_TOOLS = ('python3', 'node', 'npm', 'pi', 'git', 'bash', 'rg')
+CONTRACT_WRITES = ('/', '/usr/local', '/opt', '/home', '/tmp')
+
+
+def observe_tool(name, kind, **extra):
+    """Where a tool is, what its file allows and whether this uid can read and run it. Never raises."""
+    entry = {'name': name, 'kind': kind, **extra, 'path': None, 'resolved': None, 'mode': None, 'owner': None,
+             'usable': False}
+    try:
+        path = shutil.which(name, mode=os.F_OK)
+        if path is None:
+            return entry
+        resolved = os.path.realpath(path)
+        info = os.stat(resolved)
+        entry.update(path=path, resolved=resolved, mode=format(stat.S_IMODE(info.st_mode), '04o'), owner=info.st_uid,
+                     usable=stat.S_ISREG(info.st_mode) and os.access(resolved, os.R_OK | os.X_OK))
+    except OSError:
+        pass
+    return entry
+
+
+def observe_writes():
+    """Whether a file can be created in each place of CONTRACT_WRITES. Never raises; a file that was made is removed."""
+    result = {}
+    for target in CONTRACT_WRITES:
+        entry = {'written': False, 'error': None}
+        path = os.path.join(target, 'pi-contract-' + uuid.uuid4().hex)
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except OSError as exc:
+            entry['error'] = errno.errorcode.get(exc.errno, type(exc).__name__)
+        else:
+            entry['written'] = True
+            try:
+                os.unlink(path)
+            except OSError as exc:
+                entry['error'] = 'left-behind-' + errno.errorcode.get(exc.errno, type(exc).__name__)
+        result[target] = entry
+    return result
+
+
+def contract_observation(profile, contract_path='/opt/pi-control/environment.json'):
+    """What the image contract judges: who this container is, where its tools are and what it may write."""
+    try:
+        import pwd
+        pwd.getpwuid(os.getuid())
+        passwd_entry = True
+    except (ImportError, KeyError):
+        passwd_entry = False
+    tools = [observe_tool(name, 'baseline') for name in CONTRACT_TOOLS]
+    if profile == 'browser':
+        candidates = [os.environ.get('PUPPETEER_EXECUTABLE_PATH'), os.environ.get('CHROME_BIN'), 'chromium', 'chromium-browser']
+        found = next((c for c in candidates if c and shutil.which(c, mode=os.F_OK)), 'chromium')
+        tools.append({**observe_tool(found, 'baseline'), 'name': 'chromium'})
+    try:
+        contract = json.loads(Path(contract_path).read_text())
+        for name in contract.get('required_commands', []):
+            tools.append(observe_tool(name, 'required-command'))
+        seen = set()
+        for item in contract.get('probes', []):
+            if item['argv'][0] not in seen:
+                seen.add(item['argv'][0])
+                tools.append(observe_tool(item['argv'][0], 'project-probe', probe=item['name']))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        pass
+    return {'identity': {'uid': os.getuid(), 'gid': os.getgid(), 'passwd_entry': passwd_entry},
+            'tools': tools, 'writes': observe_writes()}
+
+
+def probe(profile, observe_only=False):
+    if observe_only:
+        emit({'uid': os.getuid(), 'image_contract': contract_observation(profile)})
+        return
     result = {'platform': platform.system(), 'architecture': platform.machine(),
               'python': platform.python_version(), 'uid': os.getuid()}
     for name, argv in {'node': ['node', '--version'], 'npm': ['npm', '--version'],
@@ -347,6 +420,7 @@ def probe(profile):
     if contract_path.exists():
         result['project_environment'] = environment_probe(json.loads(contract_path.read_text()))
     result['tmp'] = tmp_observation()
+    result['image_contract'] = contract_observation(profile)
     emit(result)
 
 
@@ -656,7 +730,7 @@ def acknowledge_steering(outbox_dir, steer_id, status='active'):
 
 
 def agent_pi_arguments(config,task,home,thinking_args,profile_context=None):
-    selected = release_contracts.contract(task.get('pi_release', '0.87.1'))
+    selected = release_contracts.contract(task['pi_release'])
     boundary_ext = '/opt/pi-lab/workspace-boundary.mjs'
     base_args = ['pi', '--provider', 'local-lab', '--model', config['model'],
                  '--mode', 'json', '--print', '--offline',
@@ -818,9 +892,6 @@ def agent(config, task):
             if limited and p.poll() is None:
                 os.killpg(p.pid, signal.SIGKILL)
 
-            # Check dynamic limits
-            sync_dynamic_limits(inbox_dir, task)
-
             # Update heartbeat periodically (~1s)
             if now_mono - last_hb_time >= 1.0:
                 last_hb_time = now_mono
@@ -891,6 +962,7 @@ def main():
     p.add_argument('operation', choices=['probe', 'boundary', 'preflight', 'browser', 'agent', 'check', 'gateway'])
     p.add_argument('--profile', choices=['core', 'browser'], default='core')
     p.add_argument('--chat', action='store_true')
+    p.add_argument('--observe-only', action='store_true')
     p.add_argument('--request-timeout',type=int,default=120)
     p.add_argument('--webgl', action='store_true')
     p.add_argument('--task', default='/opt/pi-control/task.json')
@@ -900,7 +972,7 @@ def main():
         import inference_gateway
         return inference_gateway.main(a.config)
     if a.operation == 'probe':
-        probe(a.profile)
+        probe(a.profile, a.observe_only)
     elif a.operation == 'boundary':
         boundary()
     elif a.operation == 'browser':
