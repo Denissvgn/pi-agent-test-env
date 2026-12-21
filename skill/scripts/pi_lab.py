@@ -3496,6 +3496,8 @@ def cmd_secrets(args) -> int:
         return 0 if all(r['active_source'] != 'missing' and r.get('store_ok') is not False and 'refused' not in r
                         for r in report) else EXIT_NEEDS_SECRET
     except secret_store.SecretError as exc:
+        if exc.reason == 'secret-store-insecure':
+            raise LabError(str(exc), 'secret-store-insecure', remedy('secret-store-insecure')) from None
         raise LabError(str(exc), 'missing-secret', remedy('missing-secret', name=getattr(args, 'name', 'KEY_NAME'))) from None
     return 0
 

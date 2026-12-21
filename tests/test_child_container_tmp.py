@@ -6,6 +6,7 @@ import contextlib
 import itertools
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -199,7 +200,8 @@ class EveryLaunchPath(unittest.TestCase):
         @contextlib.contextmanager
         def health(*a, **k):
             yield io.BytesIO(b'{"status":"ready"}')
-        with tempfile.TemporaryDirectory() as td, mock.patch.object(inference_broker, 'urlopen', health):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(inference_broker, 'urlopen', health), \
+                mock.patch.dict(os.environ, {'PI_LAB_STATE_DIR': str(Path(td) / 'state')}):
             with inference_broker.owner(Lab, args, Path(td), Registry(), pool,
                                         {'cpu_millis': 1000, 'memory_mib': 1536, 'pids_limit': 512}, payload, IMAGE, limits):
                 pass
