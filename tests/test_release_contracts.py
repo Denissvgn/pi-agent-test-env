@@ -259,7 +259,8 @@ class ProfileReleaseTests(unittest.TestCase):
             module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
             generator = module.definitions if name == 'application-baseline' else module.definition
             image = 'sha256:' + 'a' * 64
-            self.assertEqual(generator(image), generator(image, '0.87.1'))
+            with self.assertRaises(TypeError):generator(image)
+            self.assertEqual(generator(image, '0.87.1'), generator(image, '0.87.1'))
             for release in contracts.RELEASES:
                 with tempfile.TemporaryDirectory() as td:
                     root = Path(td); receipt = root / 'receipt.json'; output = root / 'output'

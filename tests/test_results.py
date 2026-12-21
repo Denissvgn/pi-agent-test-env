@@ -107,7 +107,7 @@ class ProtocolTests(unittest.TestCase):
         from evidence import analyze
         with tempfile.TemporaryDirectory() as td:
             path=Path(td)/'events';path.write_text(''.join(json.dumps(e)+'\n' for e in events))
-            return analyze(path,'example/model',[],0,**kw)
+            return analyze(path,'example/model',[],0,**{'release':'0.87.1',**kw})
 
     def examples(self,index=0):
         return json.loads((ROOT/'references/pi-0.87.1.examples.json').read_text())['event_examples'][index]['records']

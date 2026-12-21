@@ -20,7 +20,7 @@ class ApplicationExampleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             endpoint=root/'endpoint.json';endpoint.write_text(json.dumps({'base_url':'http://example.invalid/v1','model':'synthetic-example','api_key_env':'TEST_API_KEY','context_window':32768,'max_tokens':4096}))
-            definition=root/'definition.json';definition.write_text(json.dumps(configure.definitions('sha256:'+'a'*64)['baseline.experiment.json']))
+            definition=root/'definition.json';definition.write_text(json.dumps(configure.definitions('sha256:'+'a'*64,'0.87.1')['baseline.experiment.json']))
             value=experiments.validate(definition,lab,endpoint)
             self.assertEqual(value['variants'][0]['prompt_suffix'],'');self.assertTrue(value['variants'][1]['prompt_suffix'])
             self.assertEqual(value['repetitions'],2);self.assertEqual(len(value['cases']),2)

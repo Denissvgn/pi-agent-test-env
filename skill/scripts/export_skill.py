@@ -58,7 +58,6 @@ def file_list(base: Path) -> list[Path]:
         if p.is_symlink():
             raise ValueError(f'Package source contains a symlink: {p.relative_to(base)}')
         if p.is_file():
-            rel = p.relative_to(base).as_posix()
             if any(d in p.parts for d in EXCLUDE_DIRS) or p.suffix in EXCLUDE_EXTS:
                 continue
             result.append(p)

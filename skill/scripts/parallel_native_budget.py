@@ -159,7 +159,7 @@ class NativeCohort:
         if self.topology is not None and self.topology!=NATIVE_HELPER_RESOURCES:
             raise ParallelError('Legacy native cohort requires the reviewed budget-only helper class')
         if self.topology is not None and metadata['execution']['platform'] != 'linux/arm64':
-            raise ParallelError('Native budget helpers require this workstation native ARM64 platform')
+            raise ParallelError('Native budget helpers require the linux/arm64 platform')
         self.resources = resources.validate_policy(_read_owned(self.root / 'inputs' / 'resources.json')) if self.topology is not None else None
         self.plans, self.profiles, self.cells = {}, {}, {}
         self.native_trials = set(); self.release = None; self.pool = None
