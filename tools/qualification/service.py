@@ -18,8 +18,25 @@ def tool(name, arguments):
     return {'name': name, 'arguments': arguments}
 
 
+# The runner stops a stage once more than five consecutive tool calls are identical,
+# results included. Both loop modes plan more identical calls than that.
+REPEATS = 8
+POLLS = 7
+UNCHANGED = "python3 -c \"print('UNCHANGED')\""
+POLL = ("python3 -c \"from pathlib import Path;p=Path('poll-count.txt');"
+        "n=int(p.read_text()) if p.exists() else 0;p.write_text(str(n+1));print('POLL',n+1)\"")
+# Streamed requests that end after their first chunk, counted from the last reset.
+DROPPED_STREAMS = {'drop-first-stream': 1, 'drop-two-streams': 2}
+
+
 def sequence(mode):
     read = tool('read', {'path': '/workspace/TASK.md'})
+    if mode == 'repeated-tool-call':
+        return [read] + [tool('bash', {'command': UNCHANGED}) for _ in range(REPEATS)]
+    if mode == 'changing-results':
+        return [read] + [tool('bash', {'command': POLL}) for _ in range(POLLS)]
+    if mode in DROPPED_STREAMS:
+        return [read]
     if mode == 'boundary':
         return [read,
             tool('write', {'path': '/etc/pi-qualification-denied', 'content': 'BAD'}),
@@ -192,6 +209,19 @@ def handler(authority):
                 if mode in ('error', 'provider-fatal', 'rate-error'):
                     return self.reply({'error': {'message': 'deliberate diagnostic provider failure', 'type': 'qualification'}},
                                       429 if mode == 'rate-error' else 503)
+                if mode in DROPPED_STREAMS:
+                    with authority.lock:
+                        streamed = sum(1 for request in authority.data['requests'] if request.get('stream') is True)
+                    if streamed <= DROPPED_STREAMS[mode]:
+                        # One chunk, then the connection closes without finish_reason or [DONE].
+                        authority.note('dropped_streams', streamed)
+                        self.send_response(200); self.send_header('Content-Type', 'text/event-stream')
+                        self.send_header('Cache-Control', 'no-cache'); self.end_headers()
+                        chunk = {'id': 'qualification-response', 'object': 'chat.completion.chunk', 'created': int(time.time()),
+                                 'model': body['model'], 'choices': [{'index': 0, 'delta': {'role': 'assistant'}, 'finish_reason': None}]}
+                        self.wfile.write(('data: ' + json.dumps(chunk) + '\n\n').encode()); self.wfile.flush()
+                        self.close_connection = True
+                        return
                 calls = smoke_sequence(mode, body.get('messages', [])) if mode in SMOKE_MODES else sequence(mode)
                 batch = []
                 if mode == 'boundary':

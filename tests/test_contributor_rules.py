@@ -267,7 +267,8 @@ class CampaignArithmeticTests(unittest.TestCase):
 
     @staticmethod
     def computed(count):
-        releases = release_contracts.RELEASES[:count]
+        # The newest releases: the default selection, and the largest plans (older Pi releases have no retry cells).
+        releases = release_contracts.RELEASES[-count:]
         rows = indexed.matrix(releases)
         cells = sum(row['cells'] for row in rows)
         try:

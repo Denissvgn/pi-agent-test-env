@@ -1,4 +1,4 @@
-"""A command module that fails while it is imported stops the program with its name; --version is in the root help."""
+"""A command module that fails while it is imported blocks the program with its name; --version is in the root help."""
 import contextlib
 import io
 from pathlib import Path
@@ -15,21 +15,23 @@ for _path in (str(SCRIPTS), str(TESTS)):
         sys.path.insert(0, _path)
 
 import command_modules
+from diagnostics import LabError
 import pi_lab
 
 
 class CommandLoadingTests(unittest.TestCase):
-    def test_module_that_raises_while_importing_stops_with_its_name(self):
+    def test_module_that_raises_while_importing_blocks_with_its_name(self):
         with tempfile.TemporaryDirectory() as td:
             Path(td, 'raising_command_module.py').write_text("raise RuntimeError('fails at import time')\n")
             with mock.patch.object(sys, 'path', [td, *sys.path]), \
                  mock.patch.object(command_modules, 'COMMAND_MODULES', ('raising_command_module',)):
                 sys.modules.pop('raising_command_module', None)
-                with self.assertRaises(SystemExit) as caught:
+                with self.assertRaises(LabError) as caught:
                     pi_lab.parser()
             sys.modules.pop('raising_command_module', None)
         self.assertIn('raising_command_module', str(caught.exception))
         self.assertIn('fails at import time', str(caught.exception))
+        self.assertEqual(caught.exception.reason, 'internal-error')
 
     def test_root_help_describes_the_version_option(self):
         with mock.patch.dict('os.environ', {'COLUMNS': '80'}):

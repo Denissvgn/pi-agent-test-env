@@ -115,7 +115,7 @@ class TableTests(unittest.TestCase):
             self.assertNotRegex(row.remedy, r'(?i)https?://', row.code)
         # Placeholders are only the ones a caller can fill.
         for row in reasons.TABLE:
-            self.assertLessEqual(set(re.findall(r'\{(\w+)\}', row.remedy)), {'name', 'image', 'releases'}, row.code)
+            self.assertLessEqual(set(re.findall(r'\{(\w+)\}', row.remedy)), {'name', 'image', 'releases', 'command'}, row.code)
 
     def test_the_lookup_functions_answer_for_listed_codes_only(self):
         self.assertEqual(reasons.lookup('missing-secret').attribution, 'configuration')

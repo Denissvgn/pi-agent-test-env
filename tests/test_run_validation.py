@@ -710,6 +710,16 @@ class DryRunTests(Fixture):
         for what in ('Docker Engine version', 'native ARM64', 'saved model environment', 'image'):
             self.assertIn(what, text)
 
+    def test_a_template_that_holds_the_key_passes_the_dry_run_which_says_that_it_does_not_check_this(self):
+        # Only a run that has taken the lease and read the key can tell; the dry run reads no key.
+        self.endpoint.write_text(json.dumps({**ENDPOINT, 'model': '${PI_LAB_HOLDS_KEY_MODEL}'}))
+        with mock.patch.dict(os.environ, {'PI_LAB_HOLDS_KEY_MODEL': ENDPOINT_CANARY}):
+            document, out, err = self.dry()
+        self.assertNotIn(ENDPOINT_CANARY, out + err)
+        text = ' '.join(document['not_checked'])
+        for what in ('template', 'the key itself', 'lease'):
+            self.assertIn(what, text)
+
     def test_a_template_of_the_endpoint_file_is_shown_as_written(self):
         # A variable with a canary value inside a URL template: the value must not reach the document.
         template = 'http://example.invalid/${PI_LAB_ENVIRONMENT_CANARY}/v1'

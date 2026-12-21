@@ -101,8 +101,9 @@ def _handler(kind, command):
             command(lab, args, report)
         except KeyboardInterrupt:
             if lab.json_output():
-                lab.emit_document({**report, 'status': report.get('status', 'INTERRUPTED'), 'reason': None,
-                                   'remedy': None, 'exit_code': 130})
+                failure = lab.interruption()
+                lab.emit_document({**report, 'status': report.get('status', failure['status']),
+                                   **{key: failure[key] for key in ('reason', 'remedy', 'exit_code')}})
             raise
         except Exception as exc:
             if lab.json_output():
@@ -203,6 +204,7 @@ def show_run(lab, args, report):
                                'Pass a run id from `runs list`, `latest`, or a run directory.')
             value = str(candidate)
     status = argparse.Namespace(run=value, results_dir=args.results_dir, stage=None, format=args.format, watch=False)
+    lab.require_run_directory(status)  # a directory that does not exist is run-not-found, as for `status`
     view, lines = lab.status_view(status)
     report.update(view)
     if not lab.json_output():
@@ -267,7 +269,7 @@ def _prune(lab, args, report):
             context = _context(results, args, True, lease)
             removed = []
             try:
-                husks = [name for name in os.listdir(results.fd) if run_store.HUSK.fullmatch(name)]
+                husks = run_store.hidden(context)
                 if husks:
                     report['status'] = 'INCOMPLETE'  # from here something is being changed
                 report['failed'] += run_store.finish_partial(context, husks, report['partial_finished'],
