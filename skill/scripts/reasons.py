@@ -86,6 +86,10 @@ TABLE = (
            ('Keep dependent execution stopped. Inspect the owner-only launch registry and confirm '
             'owned writer absence and sensitive cleanup before requesting recovery; do not delete '
             'records or bypass the host lease.')),
+    Reason('gateway-state-unusable', CONFIGURATION,
+           'The private directory of the inference gateway cannot be made owner-only in gateway/ of the state directory.',
+           ('Make gateway/ in the state directory yours with mode 0700 (`chmod 700 <directory>`) or set '
+            'PI_LAB_STATE_DIR to a shorter directory of your own; the run wrote no key.')),
     Reason('resource-policy-invalid', CONFIGURATION,
            'The resource policy or admission wait is invalid',
            ('Review the resource policy and CLI overrides against RESOURCES.md. Use finite '
@@ -448,8 +452,8 @@ TABLE = (
             'terminal for hidden input or --stdin with piped input.')),
     Reason('secret-store-insecure', CONFIGURATION,
            'The secret store is not owner-only, is a symbolic link or lies inside the project.',
-           ('Fix the secret file permissions (`chmod 600 <file>`, owned by you, not a symlink) or '
-            're-run `secrets set`.')),
+           ('Run the command the message names: `chmod 700 <store>` for the directory, `chmod 600 <file>` for a '
+            'key. Store and keys must belong to you and not be symbolic links; store a linked key again with `secrets set`.')),
     Reason('environment-missing', CONFIGURATION,
            'No saved model environment exists.',
            ('No saved model environment. Ask the user for the server base URL, run `env discover`, '

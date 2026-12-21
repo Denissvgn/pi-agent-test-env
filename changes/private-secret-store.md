@@ -1,0 +1,7 @@
+kind: security
+Keys are read only from a store that belongs to you alone, and a crashed parallel run no longer leaves a key in the temporary directory:
+
+- Every key of the store (the inference key, application credentials and catalog credentials) is read by one reader. It opens the store directory and the key file without following a symbolic link and checks on the open files that both belong to you, that neither is open to group or others, and that the key is a regular file with one name. A refusal names the path, the mode found and the command that fixes it, with reason `secret-store-insecure`.
+- `secrets set` no longer changes the mode of a directory it did not create, and it syncs the key file and the directory to disk.
+- The inference gateway of parallel and indexed runs keeps its private directory, with the upstream keys, in `gateway/` of the state directory instead of the system temporary directory, so recovery after a crash works from a shell with another `TMPDIR`. If that directory cannot be made yours alone, the run stops with the new reason `gateway-state-unusable` before a key is written. Records of earlier versions in the temporary directory are still recovered. The readiness check of the gateway no longer goes through an HTTP proxy.
+- Mode bits are checked; an access control list (macOS `chmod +a`) is not. The directories above the store are not checked, so a normal home directory works.

@@ -37,7 +37,8 @@ CAUSES={'ProfileError':'unsupported-agent-profile','ScorerError':'invalid-plan',
         'ExperimentBusy':'experiment-busy','ExperimentStateError':'experiment-state-unsafe',
         'BudgetError':_budget_cause,'PatchError':'unsafe-workspace-patch','EndpointResponseError':'endpoint-error',
         'BuildError':'image-build-failed','BrowserPolicySelectionError':'browser-policy-invalid',
-        'BrowserPolicyFileError':'runtime-modified','DeclaredOutputError':'invalid-plan'}
+        'BrowserPolicyFileError':'runtime-modified','DeclaredOutputError':'invalid-plan',
+        'GatewayStateError':'gateway-state-unusable'}
 CLASS_NAME=re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
 
 

@@ -73,6 +73,41 @@ custom file only uses them if it explicitly declares/handles them. Do not assume
 a custom builder inherits the stock Dockerfile's packages or secret exclusions.
 Verify the actual required versions.
 
+## One-command first run
+
+`quickstart` goes from a clone to a first run of the bundled Python demo, or of
+`--project DIR --plan FILE`:
+
+```bash
+python3 "$SKILL_DIR/scripts/pi_lab.py" quickstart --base-url http://host.docker.internal:8000/v1 [--model ID] [--no-auth]
+```
+
+It prints seven steps as `n/7 name: result` (one JSON document with `--format json`):
+host (the Docker version and platform gates), environment (`env discover`, `env save`,
+`env confirm`), key, image (`ensure-image --policy auto` for the newest reviewed Pi
+release, profile core, the native platform and `assets/resources/low-impact.json`),
+preflight, smoke and run. Each step runs the existing command in the same process. The
+first step that fails ends the command with that step's exit code, reason and remedy: 10
+with no saved environment and no `--base-url`, 2 when the server lists several models and
+`--model` is missing, 3 when the key is neither exported nor stored (store it with
+`secrets set`; `--no-auth` for a keyless server), 11 when the endpoint is not confirmed.
+
+Confirming the endpoint is the user's decision. On a terminal quickstart shows the
+endpoint and the model and asks once. Without a terminal it exits 11 before Docker or the
+model server is asked and prints the confirm command: `env confirm --session ID` for the
+saved environment, or the same quickstart command with `--yes` for a new one. A parent
+agent passes `--yes` only when the user named that endpoint.
+
+A second invocation skips what the real state shows to be done. The saved environment is
+reused when `--base-url`, `--host-base-url` and `--model` are left out or equal to it; it is
+done when it is also confirmed for this session (`PI_LAB_SESSION`), and one that is only
+saved is confirmed again, never saved again. The image is done when `ensure-image` admits
+it for the newest reviewed release on the native platform; an image of another release or
+platform is built. Preflight, smoke and the run always run. On success quickstart merges
+`image`, `resources` and `host_gateway` into the user `defaults.json` (every other key
+stays; a damaged file is refused with its path and left as it is) and prints the line that
+exports `PI_LAB_SESSION`, the run directory and the next commands.
+
 ## Generating a plan
 
 `init-plan` writes a validated plan for a project instead of editing a copied
@@ -106,6 +141,38 @@ dependencies and that the network is off unless a stage declares `inherit` and t
 run allows it. The command prints how many checks the plan has, validates the plan
 before writing and refuses to overwrite an existing file (default `./pi-plan.json`).
 Read the generated prompts and checks before running the plan.
+
+## Delegating one task
+
+`delegate` hands one bounded task to the model with one command, the way a parent agent or a developer would otherwise
+do with `init-plan`, `run`, `report` and `diff`:
+
+```bash
+python3 "$SKILL_DIR/scripts/pi_lab.py" delegate --project /absolute/path/project \
+  --task "Describe the change" [--check 'pytest -q tests/unit'] [--protect docs/spec.md] \
+  [--no-reviewer] [--apply] [--format json]
+```
+
+It takes the plan options of `init-plan` and the defaults of `run` (image, platform, results directory and the rest, see
+`defaults show`). It needs a saved, confirmed and ready environment and an image that is already present: it builds
+no image and confirms no environment. A project with no default check and no `--check` exits 2, and an environment that
+is not ready exits with the code of `env status` (10, 11 or 12); both happen before a run directory exists, as does a
+missing image. The generated plan is never written into the project: the run keeps it as `plan.json` in its own run
+directory, where `validate-plan` accepts it. Beside it the command writes `report.md` (the report of `report`, without the
+agents' text) and `changes.patch` (the diff of `diff --patch`; none when the run never copied the project, or when the
+project changed during the run: stderr then says `project-changed` and its remedy). It exits with the exit code of the run.
+
+`--apply` applies the change only when the run ended as PASS, by calling `apply --yes` for that run, so every refusal of
+`apply` holds and the project is written only when none applies. A refusal, also `project-changed`, ends the command with exit
+code 2.
+
+The text output names the outcome, the exit code, the run directory and the paths of the report and the patch. With
+`--format json` stdout is one object with exactly these fields: `schema` (1), `outcome` (the status of the run, such as
+`PASS`, `FAIL` or `BLOCKED`), `exit_code`, `run` (the run directory), `report` and `patch` (their paths), `changed_paths`
+(the project-relative paths that the run changed) and `checks` (a list of `name`, `result` and `exit_code`). A field
+that is not known is `null`, and `changed_paths` and `checks` are then empty lists. A failure prints the same fields,
+also for a usage error, and its reason, message and remedy as one object on stderr. Read the report and the patch before you accept a change that
+passed: a passing check is limited evidence.
 
 ## Project layouts and test commands
 
