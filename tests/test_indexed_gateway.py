@@ -1,6 +1,6 @@
 """Two independent synthetic HTTP authorities; routing is not model acceptance."""
 import http.client
-from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import sys
@@ -9,6 +9,7 @@ import time
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'skill/runtime'))
 import inference_gateway as gateway
+from numeric_server import NumericThreadingHTTPServer, numeric
 
 
 class RoutedTests(unittest.TestCase):
@@ -27,14 +28,14 @@ class RoutedTests(unittest.TestCase):
                     case.calls.append((name,self.headers.get('Authorization'),body))
                     raw=json.dumps({'reply':name,'echo':case.keys['alpha']+' '+case.keys['beta']}).encode()
                     self.send_response(200);self.send_header('Content-Type',case.content_type);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
-            server=ThreadingHTTPServer(('127.0.0.1',0),Upstream);case.servers.append(server)
+            server=NumericThreadingHTTPServer(('127.0.0.1',0),Upstream);case.servers.append(server)
             threading.Thread(target=server.serve_forever,daemon=True).start();return server
         routes={}
         for name in ('alpha','beta'):
             server=upstream(name);routes[name]={'endpoint':{'base_url':f'http://127.0.0.1:{server.server_port}/v1','model':'same-fixture-model','max_tokens':64},'upstream_key':self.keys[name]}
         limits={'max_inflight':1,'max_pending':4,'queue_wait_seconds':.5,'request_timeout_seconds':2}
         self.config={'routes':routes,'tokens':{'synthetic-token-a':{'route':'alpha'},'synthetic-token-b':{'route':'beta'}},'limits':limits}
-        self.gate=gateway.Gate(limits);self.proxy=gateway.Server(('127.0.0.1',0),gateway.handler(self.config,self.gate),6)
+        self.gate=gateway.Gate(limits);self.proxy=numeric(gateway.Server)(('127.0.0.1',0),gateway.handler(self.config,self.gate),6)
         threading.Thread(target=self.proxy.serve_forever,daemon=True).start();self.servers.append(self.proxy);self.addCleanup(self.close)
     def close(self):
         for server in self.servers:server.shutdown();server.server_close()

@@ -25,6 +25,12 @@ import test_application_execution as coordinator_fixture
 import test_native_budget_client as budget_fixture
 
 
+def private_child_in(argv, helper):
+    """True when an argument names a private child of the helper's roots; the temporary directory itself may lie under /private/tmp."""
+    children = [str(helper.state_root / 'private'), str(helper.evidence_root / 'private'), '/pi-client/state/private', '/pi-client/evidence/private']
+    return any(child in item for item in argv for child in children)
+
+
 class ApplicationNativePathTests(unittest.TestCase):
     def setUp(self):
         self.fixture=authority_fixture.ReviewedAuthorityTests();self.fixture.setUp();self.addCleanup(self.fixture.doCleanups)
@@ -93,13 +99,13 @@ class ApplicationNativePathTests(unittest.TestCase):
         self.assertEqual(capture['evidence_root'],'/pi-client/evidence');self.assertNotIn('state_root',capture)
         self.assertEqual(helper.evidence_data_root,helper.evidence_root);self.assertEqual(helper.state_data_root,helper.state_root)
         self.assertFalse((helper.state_root/'private').exists());self.assertFalse((helper.evidence_root/'private').exists())
-        self.assertFalse(any('/private/home' in item or '/private/tmp' in item for item in boundary.argv))
+        self.assertFalse(private_child_in(boundary.argv,helper))
     def test_budget_only_mode_preserves_original_state_and_evidence_roots(self):
         fixture=budget_fixture.NativeBudgetClientTests();fixture.setUp();self.addCleanup(fixture.doCleanups);helper=fixture.launch()
         config=json.loads(fixture.lab.bootstrap);self.assertEqual(config['state_root'],'/pi-client/state');self.assertEqual(config['evidence_root'],'/pi-client/evidence')
         self.assertEqual(helper.state_data_root,helper.state_root);self.assertEqual(helper.evidence_data_root,helper.evidence_root)
         self.assertFalse((helper.state_root/'private').exists());self.assertFalse((helper.evidence_root/'private').exists())
-        self.assertFalse(any('/private/home' in item or '/private/tmp' in item for item in fixture.lab.argv))
+        self.assertFalse(private_child_in(fixture.lab.argv,helper))
 
 
 class CoordinatorDataRootTests(unittest.TestCase):

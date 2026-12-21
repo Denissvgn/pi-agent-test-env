@@ -20,6 +20,7 @@ from unittest import mock
 REPOSITORY = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY / 'tools'))
 import pi_release_intake as intake  # noqa: E402
+import numeric_server
 
 # Invented releases that are always newer than every reviewed one, and commits of their own.
 MAJOR = max(intake.parse_version(release)[0] for release in intake.release_contracts.RELEASES) + 1
@@ -113,7 +114,7 @@ class World:
             def log_message(self, *args):
                 pass
 
-        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.server = numeric_server.NumericThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.root = f'http://127.0.0.1:{self.server.server_address[1]}'
         threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
 

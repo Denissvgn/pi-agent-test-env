@@ -1,7 +1,7 @@
 """Local filesystem and explicit HTTP evidence for independent completion gates."""
 import copy
 import hashlib
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from http.client import HTTPConnection, RemoteDisconnected
 import json
 import os
@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'skill/scripts'))
 import application_contracts as c
 import completion_contract as completion
+from numeric_server import NumericHTTPServer
 
 FIXTURE = json.loads((ROOT / 'tests/fixtures/application-contracts/completion.json').read_text())
 
@@ -511,7 +512,7 @@ class CompletionTests(unittest.TestCase):
                 self.connection.close()
             def log_message(self, *args):
                 pass
-        server = HTTPServer(('127.0.0.1', 0), Handler)
+        server = NumericHTTPServer(('127.0.0.1', 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         connection = HTTPConnection('127.0.0.1', server.server_port, timeout=2)

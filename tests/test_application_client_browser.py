@@ -14,7 +14,8 @@ import subprocess
 import sys
 import tempfile
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from numeric_server import NumericThreadingHTTPServer
 import unittest
 from unittest.mock import Mock, patch
 import uuid
@@ -351,7 +352,7 @@ def native_harness(admission_path, output_dir, case='positive'):
             def log_message(self, *args): pass
             def do_GET(self): forbidden_requests.append(self.path); self.send_response(204); self.end_headers()
             do_POST = do_GET
-        foreign = ThreadingHTTPServer(('127.0.0.1', 0), Forbidden)
+        foreign = NumericThreadingHTTPServer(('127.0.0.1', 0), Forbidden)
         foreign.daemon_threads = True
         foreign_thread = threading.Thread(target=foreign.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
         foreign_thread.start()

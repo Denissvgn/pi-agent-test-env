@@ -3,13 +3,13 @@
 Captures identities, scalar settings and effects only. All keys are disposable.
 """
 import argparse
-from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import threading
 import time
 
-from service import sequence
+from service import Server, sequence
 
 TRUNCATION_MESSAGES=[{'role':'user','content':'qualification:truncate'}]
 
@@ -132,4 +132,4 @@ class Authority:
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--config',required=True);parser.add_argument('--output',required=True)
     args=parser.parse_args();authority=Authority(args.config,args.output)
-    ThreadingHTTPServer(('0.0.0.0',8080),handler(authority)).serve_forever()
+    Server(('0.0.0.0',8080),handler(authority)).serve_forever()

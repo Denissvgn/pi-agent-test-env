@@ -9,7 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from unittest import mock
 
 ROOT = (Path(__file__).resolve().parents[1] / 'skill')
@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 
 import lab_env
 import pi_lab as lab
+from numeric_server import NumericHTTPServer
 
 # The address of the fake server inside a container; the host reaches it at its own loopback address.
 CONTAINER_URL = 'http://model-server:8080/v1'
@@ -63,7 +64,7 @@ class FakeServer:
                     return self._send(401, {})
                 self._send(200, {'choices': [{'message': {'content': 'OK'}}]})
 
-        self.httpd = HTTPServer(('127.0.0.1', 0), Handler)
+        self.httpd = NumericHTTPServer(('127.0.0.1', 0), Handler)
         self.url = f'http://127.0.0.1:{self.httpd.server_port}/v1'
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 

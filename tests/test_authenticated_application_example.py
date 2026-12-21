@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 import uuid
+from numeric_server import NumericThreadingHTTPServer
 
 ROOT=Path(__file__).resolve().parents[1];HERE=ROOT/'skill/examples/authenticated-application'
 sys.path[:0]=[str(ROOT/'skill/scripts'),str(ROOT/'skill/runtime')]
@@ -36,6 +37,11 @@ def load(name):
     value=importlib.util.module_from_spec(spec);spec.loader.exec_module(value);return value
 
 fixture_module=load('fixture');oracle=load('oracle');configure=load('configure');scorer=load('content_scorer')
+
+
+def setUpModule():
+    # The fixture's server class takes its base from this module name; the numeric helper keeps every bind free of a name lookup.
+    patcher=mock.patch.object(fixture_module,'ThreadingHTTPServer',NumericThreadingHTTPServer);patcher.start();unittest.addModuleCleanup(patcher.stop)
 KEY_A='disposable-example-alice-938475620'
 KEY_B='disposable-example-bob-85948362710'
 
@@ -72,11 +78,7 @@ class FixtureJournalPathTests(unittest.TestCase):
                 return SimpleNamespace(st_uid=info.st_uid + 1, st_mode=info.st_mode)
             return info
 
-        http = fixture_module.ThreadingHTTPServer
-        with (mock.patch.object(Path, 'stat', mount_stat),
-              mock.patch.object(http, 'server_bind'),
-              mock.patch.object(http, 'server_activate'),
-              mock.patch.object(http, 'server_port', 0, create=True)):
+        with mock.patch.object(Path, 'stat', mount_stat):
             with self.assertRaises(ValueError):
                 fixture_module.FixtureServer(self.root, self.keys)
             server = fixture_module.FixtureServer(child, self.keys)
