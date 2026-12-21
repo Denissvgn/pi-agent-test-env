@@ -201,7 +201,9 @@ class FailureObjectTests(unittest.TestCase):
         self.assertEqual(set(failure), FAILURE_FIELDS)
         self.assertEqual(failure['reason'], 'invalid-plan')
         self.assertEqual(failure['exit_code'], code)
-        self.assertEqual(failure['remedy'], reasons.remedy('invalid-plan'))
+        text_remedy = next(line for line in text_err.splitlines() if line.startswith('Remedy: ')).removeprefix('Remedy: ')
+        self.assertEqual(failure['remedy'], text_remedy)
+        self.assertIn('--plan', failure['remedy'])  # a plan file that is not there: its own remedy, not the table's sentence
         self.assertTrue(text_err.startswith('BLOCKED [invalid-plan]'))
         self.assertNotIn('Remedy:', err)
 

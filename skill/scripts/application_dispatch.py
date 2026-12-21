@@ -59,9 +59,31 @@ def check_options(args,lab):
     if overrides:raise lab.LabError('--compiled-plan fixes the runtime and its policies; omit '+', '.join(overrides),'invalid-arguments',COMBINED)
 
 
+MISSING_PLAN='Pass the plan.json that `compile-application-plan` wrote with --compiled-plan, or compile the plan first.'
+CHANGED_PLAN=('Compile the plan again with `compile-application-plan` from its source into a new output directory and pass the new '
+              'plan.json to --compiled-plan. Do not edit the files of a compiled plan.')
+CHANGED_ENVIRONMENT=('The compiled plan holds the endpoint that it was compiled for. Restore that environment with `env save` and '
+                     'confirm it, or compile the plan again against the saved one (`env path` prints its file): '
+                     '`compile-application-plan --endpoint FILE`, then pass the new plan.json to --compiled-plan.')
+
+
+def load_selected(plan_path,lab):
+    """The compiled plan that --compiled-plan names, checked against this runner. When it cannot be used, the message says
+    whether the file is not there or the plan is not whole, changed or compiled by another version, and the remedy says what to do."""
+    try:return preparation.load_compiled(plan_path,verify_runner=True)
+    except preparation.PreparationError:
+        path=Path(plan_path).expanduser().absolute()
+        try:os.stat(path)
+        except (FileNotFoundError,NotADirectoryError):
+            raise lab.LabError(f'The compiled plan does not exist: {path}','invalid-plan',MISSING_PLAN) from None
+        except OSError:pass
+        raise lab.LabError(f'The compiled plan cannot be used: {path}. It is incomplete, was changed after it was compiled, '
+                           'or was compiled by another version of this tool','invalid-plan',CHANGED_PLAN) from None
+
+
 def prepare(args,attempt,lab):
     check_options(args,lab)
-    selected=getattr(args,'_checked_compiled',None) or preparation.load_compiled(args.compiled_plan,verify_runner=True)
+    selected=getattr(args,'_checked_compiled',None) or load_selected(args.compiled_plan,lab)
     owner=_variant_cell(args,attempt,selected,lab)
     root=Path(selected['root']);frozen=attempt.root/'compiled';frozen.mkdir(mode=0o700)
     manifest=selected['manifest']
@@ -132,9 +154,10 @@ def prepare(args,attempt,lab):
     else:
         endpoints={name:copy.deepcopy(selections[name]['configuration']) for name in names}
         if owner is None:
-            report=lab_env.evaluate(args.session,check=False,store=args.secrets_dir);saved=lab_env.load_saved()
-            if report['state']!='ready' or saved is None or any(lab.normalize_endpoint(saved[0])!=endpoint for endpoint in endpoints.values()):
-                raise ValueError('Frozen inference configuration requires its confirmed session')
+            saved=lab_env.require_confirmed(args.session,args.secrets_dir)
+            if saved is None or any(lab.normalize_endpoint(saved[0])!=endpoint for endpoint in endpoints.values()):
+                raise lab.LabError('The saved model environment is not the one that the compiled plan froze',
+                    'environment-configuration-changed',CHANGED_ENVIRONMENT)
             lab_env.use_saved_host_gateway(args)
         else:lab_env.resolve_session(args.session)
         if remote is None:keys={name:lab.endpoint_secret(endpoint,args) for name,endpoint in endpoints.items()}

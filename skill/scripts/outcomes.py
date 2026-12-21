@@ -69,12 +69,25 @@ def reason_of(exc):
     return reasons.INTERNAL_ERROR
 
 
+def own_remedy(exc):
+    """The remedy that a raise site wrote for its own cause, '' when it wrote none.
+
+    A LabError and a SecretError carry `remedy`, an EnvError `advice`, and an experiment error the remedy of its
+    input file; the table's text for the code is the default. An exception of any other class is not trusted to name
+    its remedy, whatever attributes it has: the class is matched by name, as CAUSES does for the experiment errors."""
+    if not (isinstance(exc, (LabError, lab_env.EnvError, secret_store.SecretError))
+            or any(kind.__name__ == 'ExperimentError' and kind.__module__ != 'builtins' for kind in type(exc).__mro__)):
+        return ''
+    text = getattr(exc, 'remedy', '') or getattr(exc, 'advice', '')
+    return text if isinstance(text, str) else ''
+
+
 def failure_fields(exc, admission):
     """Only the admission catalog and runner-owned errors supply diagnostic fields."""
     if admission is not None:
         return admission
     code = reason_of(exc)
-    remedy = exc.remedy if isinstance(exc, LabError) and exc.remedy else default_remedy(code)
+    remedy = own_remedy(exc) or default_remedy(code)
     return {'reason': code, 'remedy': remedy}
 
 
@@ -508,7 +521,7 @@ class Attempt:
             # The remedy of a raise site may name a value; the table's own text is fixed.
             redactor = Redactor(secret_store.diagnostic_secrets())
             reason = failure_text(reason, redactor)
-            if exc.remedy:guidance = failure_text(guidance, redactor)
+            if own_remedy(exc):guidance = failure_text(guidance, redactor)
         self.record['infrastructure']['reason'] = reason
         if guidance:self.record['infrastructure']['remedy']=guidance
         else:self.record['infrastructure'].pop('remedy',None)

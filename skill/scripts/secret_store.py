@@ -50,10 +50,13 @@ def diagnostic_secrets():
 
 
 class SecretError(RuntimeError):
-    """A secret or its store is unusable. `reason` is a code from reasons.py; an unsafe store is the default."""
-    def __init__(self, message='', reason='secret-store-insecure'):
+    """A secret or its store is unusable. `reason` is a code from reasons.py; an unsafe store is the default.
+
+    `remedy` is the next action for this cause, with the exact command and path; without it the table's text is used."""
+    def __init__(self, message='', reason='secret-store-insecure', remedy=''):
         super().__init__(message)
         self.reason = reason
+        self.remedy = remedy
 
 
 def default_store() -> Path:
@@ -106,8 +109,34 @@ def fingerprint(value: str) -> str:
     return 'sha256:' + hashlib.sha256(value.encode()).hexdigest()[:10]
 
 
-def _unreadable(path: Path, exc: OSError) -> SecretError:
-    return SecretError(f'Secret store cannot be read: {path}: {exc.strerror or type(exc).__name__}')
+def _cause(exc: OSError) -> str:
+    return exc.strerror or type(exc).__name__
+
+
+def _unreadable(path: Path, exc: OSError, folder: bool = False) -> SecretError:
+    """The store or the key cannot be read. The path named is the one that is the cause: the folder when it cannot
+    be opened, else the key file; a permission error gets the command that fixes it."""
+    message = f'Secret store cannot be read: {path}: {_cause(exc)}'
+    if isinstance(exc, PermissionError):
+        mode = '700' if folder else '600'
+        return SecretError(message, remedy=f'Give yourself access to {"the folder" if folder else "the key file"}: '
+                                           f'chmod {mode} {shlex.quote(str(path))}')
+    return SecretError(message)
+
+
+def _cannot_change(path: Path, exc: OSError) -> SecretError:
+    """The store cannot be created, written to or removed from; `path` is the folder."""
+    message = f'Secret store cannot be changed: {path}: {_cause(exc)}'
+    if isinstance(exc, PermissionError):
+        return SecretError(message, remedy='Give yourself write access to the folder, or choose another store with '
+                                           f'--secrets-dir or PI_LAB_SECRETS_DIR: chmod u+rwx {shlex.quote(str(path))}')
+    return SecretError(message)
+
+
+def _folder_without_search(fd: int) -> bool:
+    """Is the open store folder the user's own, yet closed to its owner for looking up a name in it?"""
+    info = os.fstat(fd)
+    return info.st_uid == os.getuid() and not info.st_mode & stat.S_IXUSR
 
 
 def _open_directory(directory: Path) -> int:
@@ -160,7 +189,7 @@ def read_value(name: str, store=None) -> str:
     except (FileNotFoundError, NotADirectoryError):
         return ''
     except OSError as exc:  # a folder of the store cannot be looked at: not "no key" (Path.exists() says False or raises, by version)
-        raise _unreadable(path, exc) from None
+        raise _unreadable(directory, exc, folder=True) from None
     try:
         try:
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
@@ -170,6 +199,8 @@ def read_value(name: str, store=None) -> str:
             _check_store(parent, directory)
             if exc.errno == errno.ELOOP:
                 raise SecretError(f'Secret file {path} is a symbolic link; store the key again with `secrets set {name}`') from None
+            if _folder_without_search(parent):  # the folder is the cause, not the file in it
+                raise _unreadable(directory, exc, folder=True) from None
             raise _unreadable(path, exc) from None
         with os.fdopen(fd, 'rb') as handle:
             _check_store(parent, directory)
@@ -190,13 +221,15 @@ def read_value(name: str, store=None) -> str:
         raise _unreadable(path, exc) from None
     finally:
         os.close(parent)
+    again = (f'Store the key again, which replaces the file: `python3 "$SKILL_DIR/scripts/pi_lab.py" secrets set {name}`; '
+             f'`secrets clear {name}` removes it.')
     if len(body) > MAX_LEN * 4:
-        raise SecretError(f'Secret file {path} is longer than {MAX_LEN} characters', 'invalid-secret')
+        raise SecretError(f'Secret file {path} is longer than {MAX_LEN} characters', 'invalid-secret', again)
     try:
         return clean_value(body.decode('utf-8'))
     except UnicodeDecodeError:
         raise SecretError(f'Secret file {path} is not UTF-8 text; store the key again with `secrets set {name}`',
-                          'invalid-secret') from None
+                          'invalid-secret', again) from None
 
 
 def read_secret(name: str, store=None) -> str:
@@ -204,43 +237,74 @@ def read_secret(name: str, store=None) -> str:
 
 
 def write_secret(name: str, value: str, store=None) -> Path:
-    """Write the key atomically and sync file and directory. An existing store keeps its mode: a wider one is refused."""
+    """Write the key atomically and sync file and directory. An existing store keeps its mode: a wider one is refused.
+
+    A store that cannot be made, opened or written to ends with a SecretError that names the folder and the command."""
     value = clean_value(value)
     path = secret_path(name, store)
     directory = path.parent
-    directory.parent.mkdir(parents=True, exist_ok=True)
     try:
-        os.mkdir(directory, 0o700)
-        created = True
-    except FileExistsError:
-        created = False
-    parent = _open_store(directory, created)
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.mkdir(directory, 0o700)
+            created = True
+        except FileExistsError:
+            created = False
+    except OSError as exc:
+        raise _cannot_change(directory, exc) from None
+    try:
+        parent = _open_store(directory, created)
+    except PermissionError as exc:
+        raise _unreadable(directory, exc, folder=True) from None
     tmp = f'.{name}.{os.getpid()}.tmp'
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        mode = stat.S_IMODE(os.fstat(parent).st_mode)
+        if not mode & stat.S_IWUSR:  # accepted for reading, but nothing can be stored in it: the person decides, nothing is changed
+            raise SecretError(f'The secret store {directory} cannot be written to by you (mode {mode:04o}); nothing was stored',
+                              remedy=f'Run: chmod u+w {shlex.quote(str(directory))}')
         try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-                handle.write(value)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
-            os.fsync(parent)
-        finally:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
             try:
-                os.unlink(tmp, dir_fd=parent)
-            except FileNotFoundError:
-                pass
+                with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                    handle.write(value)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
+                os.fsync(parent)
+            finally:
+                try:
+                    os.unlink(tmp, dir_fd=parent)
+                except FileNotFoundError:
+                    pass
+        except OSError as exc:
+            raise _cannot_change(directory, exc) from None
     finally:
         os.close(parent)
     return path
 
 
 def delete_secret(name: str, store=None) -> bool:
-    path = secret_path(name, store)
-    if path.exists() or path.is_symlink():
-        path.unlink()
+    """Remove the key file; True when it was there. A store that cannot be looked at or changed is an error, and
+    nothing is reported as removed: only a store or key that is certainly not there means False."""
+    directory = _store(store)
+    check_name(name)
+    try:
+        parent = _open_directory(directory)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise _unreadable(directory, exc, folder=True) from None
+    try:
+        try:
+            os.unlink(name, dir_fd=parent)
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise _cannot_change(directory, exc) from None
+        os.fsync(parent)
         return True
-    return False
+    finally:
+        os.close(parent)
 
 
 def has_terminal() -> bool:
@@ -295,6 +359,9 @@ def status(name: str, store=None) -> dict:
         value, source = (os.environ.get(name, '').strip(), 'env') if result['env_set'] else ('', '')
         result['store_ok'] = False
         result['store_error'] = str(exc)
+        result['store_reason'] = exc.reason
+        if exc.remedy:
+            result['store_remedy'] = exc.remedy
     result['active_source'] = source or 'missing'
     result['fingerprint'] = fingerprint(value) if value else None
     return result
