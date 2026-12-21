@@ -439,5 +439,49 @@ Changes to package or runner bytes require fresh archives and experiments; dated
 model evidence cannot be restated under a new runner identity.
 
 Preparing artifacts does not publish, push, tag or change global installations.
-**Needs a person:** a person publishes the release, including creating its tag
-and uploading its assets.
+**Needs a person:** a person publishes the release, which creates its tag; see
+[Publish](#publish).
+
+## Publish
+
+The workflow `.github/workflows/release.yml` drafts a release; the owner
+publishes it. It runs only when dispatched, with `ref` (the full SHA of a commit
+of `main`), `dry_run` (default true) and an optional `compare_tag`:
+
+1. `guard` runs `tools/release_guard.py`. It refuses, naming each unmet
+   condition, unless `ref` is an ancestor of `main`, `bump_version.py --check`
+   passes, the top changelog entry names the version in `skill/skill.json`, no
+   changelog fragment remains and the tag `v<version>` does not exist on the
+   remote. Try it locally before dispatching:
+
+   ```bash
+   git fetch origin
+   git ls-remote --tags origin > /tmp/remote-tags.txt
+   python3 tools/release_guard.py --ref "$(git rev-parse HEAD)" --tags /tmp/remote-tags.txt
+   ```
+
+2. `ci` runs the CI workflow on `ref`.
+3. `build` builds the seven assets (five skill archives, the source archive and
+   `SHA256SUMS`) on Ubuntu with `tools/build_release.py`, verifies them with
+   `tools/verify_release.py` and checks the checksums.
+4. `attest` records build provenance for the archives and `SHA256SUMS`.
+5. `draft`, which a dry run skips, creates the draft release `v<version>` that
+   targets `ref`, with the changelog entry of the version as its notes and the
+   seven assets, then downloads them again and checks the checksums. It is the
+   only job that may write to the repository. A draft creates no tag.
+
+With `compare_tag`, the job `compare` builds that published tag with the tag's
+own build tool and reports, for each asset, whether its checksum equals the
+published one. A difference is reported, not a failure.
+
+No job publishes a release or creates a tag. **Needs a person:** the owner reads
+the draft and publishes it, which creates the tag `v<version>` at `ref`. A
+published release is never replaced: its tag and assets stay as they are, and a
+correction ships as a new version. The workflow refuses a version whose tag or
+release exists.
+
+Attestations go to a public log that cannot be corrected, so a dry run attests
+only a prepared commit, which the guard enforces. A new release's dry runs
+happen in its release-candidate step, after its preparation is merged: dispatch
+with `dry_run` true and `compare_tag` set to the last published tag, check the
+results, then dispatch again with `dry_run` false.

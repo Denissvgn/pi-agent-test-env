@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -183,7 +184,8 @@ def docker_info() -> dict:
     except ValueError:
         raise LabError('docker info returned non-JSON output', 'docker-error', remedy('docker-error')) from None
     if info.get('ServerErrors'):
-        text = ' '.join(map(str, info['ServerErrors']))
+        # A lone surrogate in the JSON answer cannot be encoded: keep it visible as an escape instead.
+        text = ' '.join(map(str, info['ServerErrors'])).encode('utf-8', 'backslashreplace').decode('utf-8')
         raise docker_failure('Docker daemon is not usable', text, classify_docker_error(text))
     return info
 
@@ -805,12 +807,31 @@ def ensure_image(args) -> dict:
     return receipt
 
 
+# What to do when an input file is not there or cannot be opened: the option that names it, and the way out.
+INPUT_FILES = {'invalid-plan': ('--plan', 'plan', '`init-plan` writes a plan for a project and `validate-plan` checks one.'),
+               'invalid-endpoint': ('--endpoint', 'endpoint', 'Leave --endpoint out to use the saved environment (`env status` shows it).'),
+               'invalid-environment-file': ('--environment', 'environment', 'Leave --environment out to use the default project environment.')}
+
+
+def input_file_remedy(code: str, exc: OSError) -> str:
+    """The remedy of an input file that is missing or cannot be opened, '' for a code that names no such file."""
+    if code not in INPUT_FILES:
+        return ''
+    option, what, way = INPUT_FILES[code]
+    if isinstance(exc, PermissionError):
+        named = f' ({shlex.quote(str(exc.filename))})' if exc.filename else ''
+        return f'Give yourself read access to the {what} file{named} with chmod u+r, or pass another file with {option}. {way}'
+    return f'Pass the path of an existing {what} file with {option}. {way}'
+
+
 def read_input(loader, code, *arguments, **options):
-    """Run a loader of an input file; an unreadable, undecodable or malformed file becomes a blocker with `code`."""
+    """Run a loader of an input file; an unreadable, undecodable or malformed file becomes a blocker with `code`.
+
+    A file that is missing or cannot be opened gets the remedy of that cause, not the one for a field that is wrong."""
     try:
         return loader(*arguments, **options)
     except (OSError, ValueError) as exc:
-        raise LabError(str(exc), code) from exc
+        raise LabError(str(exc), code, input_file_remedy(code, exc) if isinstance(exc, OSError) else '') from exc
 
 
 def load_endpoint_document(path: Path) -> dict:
@@ -1976,14 +1997,17 @@ def endpoint_secret(endpoint: dict, args) -> str:
         value, source = secret_store.resolve_secret(name, store)
     except secret_store.SecretError as exc:
         if exc.reason == 'invalid-secret':
-            raise LabError(str(exc), 'invalid-secret', remedy('invalid-secret')) from None
-        raise LabError(str(exc), 'secret-store-insecure', remedy('secret-store-insecure')) from None
+            raise LabError(str(exc), 'invalid-secret', exc.remedy or remedy('invalid-secret')) from None
+        raise LabError(str(exc), 'secret-store-insecure', exc.remedy or remedy('secret-store-insecure')) from None
     if not value and getattr(args, 'prompt_secret', False):
         try:
             value = secret_store.prompt_secret(name)
         except secret_store.SecretError as exc:
             raise LabError(str(exc), 'missing-secret', remedy('missing-secret', name=name)) from None
-        path = secret_store.write_secret(name, value, store)
+        try:
+            path = secret_store.write_secret(name, value, store)
+        except secret_store.SecretError as exc:  # the key was typed and is not stored: the run stops, and says why
+            raise LabError(str(exc), 'secret-store-insecure', exc.remedy or remedy('secret-store-insecure')) from None
         note(f'Stored {name} in {path} (0600, {secret_store.fingerprint(value)}).')
         source = 'prompt'
     if not value:
@@ -2038,6 +2062,8 @@ def resolve_endpoint_path(args) -> Path:
                  'no-environment': 'Run the environment setup flow: `env discover`, user picks a model, `env save`.',
                  'needs-confirmation': 'Ask the user to confirm the saved environment, then run `env confirm --session ID`.',
                  'broken': 'Ask the user to fix the failing variable or set up a new environment (`env status` explains).'}
+        if exc.advice:  # a failure that names its own remedy and code is reported as it is
+            raise
         raise LabError(str(exc), ENVIRONMENT_STATE_CODES.get(exc.state, 'environment-broken'), steps.get(exc.state, '')) from None
 
 
@@ -2701,15 +2727,25 @@ def find_run_dir(args) -> Path:
     if getattr(args, 'run', None):
         return checked_path(Path(args.run))
     results = checked_path(Path(args.results_dir))
-    latest = results / 'latest'
-    if latest.exists():
+    try:
         try:
-            return latest.resolve()
-        except Exception:
+            return (results / 'latest').resolve(strict=True)
+        except (FileNotFoundError, NotADirectoryError, RuntimeError):  # no link, a link to nothing, or (before 3.13) a loop
             pass
-    # A hidden name is never a run: `runs prune` gives one to a run that it is removing.
-    runs = sorted([p for p in results.glob('*') if p.is_dir() and p.name != 'latest' and not p.name.startswith('.')],
-                  key=lambda p: p.stat().st_mtime)
+        except OSError as exc:
+            if exc.errno != errno.ELOOP:  # a link loop is not a run either; anything else is the folder that cannot be read
+                raise
+        # A hidden name is never a run: `runs prune` gives one to a run that it is removing.
+        with os.scandir(results) as entries:
+            runs = sorted([Path(entry.path) for entry in entries
+                           if entry.name != 'latest' and not entry.name.startswith('.') and entry.is_dir()],
+                          key=lambda p: p.stat().st_mtime)
+    except (FileNotFoundError, NotADirectoryError):
+        runs = []
+    except OSError as exc:  # not "no runs": the folder is there and cannot be looked at
+        raise LabError(f'The results directory cannot be read: {results}: {exc.strerror or type(exc).__name__}', 'run-not-found',
+                       'Give yourself access to the results directory: chmod u+rwx ' + shlex.quote(str(results))
+                       + ', or pass --results-dir with the directory that holds runs.') from None
     if runs:
         return runs[-1]
     raise LabError(f'No runs found in {results}', 'run-not-found')
@@ -3434,7 +3470,12 @@ def cmd_doctor(args) -> int:
         except LabError as exc:
             add('docker-context', 'fail', str(exc), 'docker-context-invalid')
         result = command(['docker', 'image', 'inspect', '--format', '{{.Architecture}}', args.image], required=False)
-        if result.returncode:
+        text = (getattr(result, 'stderr', '') or '') + '\n' + (getattr(result, 'stdout', '') or '') if result.returncode else ''
+        engine = classify_docker_error(text)
+        if result.returncode and 'no such image' not in text.lower() and engine in ENGINE_REASONS:
+            # The daemon went away or refused after `docker info` answered: the image is not known to be missing.
+            add('image', 'fail', f'{args.image} cannot be looked up: {first_line(text)}', engine)
+        elif result.returncode:
             add('image', 'fail', f'{args.image} not present locally', 'image-missing', image=args.image)
             checks[-1]['remedy'] += cli_defaults.image_hint(sys.modules[__name__], args.image)
         else:
@@ -3444,12 +3485,15 @@ def cmd_doctor(args) -> int:
 
     saved_endpoint_path = None
     home_unavailable = False
+    unreachable = None  # the saved environment is there or not there, but cannot be looked at
     if args.endpoint:
         endpoint_path = args.endpoint
     else:
         try:
             saved_endpoint_path = lab_env.endpoint_path()
-            endpoint_path = str(saved_endpoint_path) if saved_endpoint_path.exists() else None
+            endpoint_path = str(saved_endpoint_path) if lab_env.present(saved_endpoint_path) else None
+        except lab_env.EnvError as exc:
+            endpoint_path, unreachable = None, exc
         except (RuntimeError, OSError):
             endpoint_path = None
             home_unavailable = True
@@ -3457,7 +3501,10 @@ def cmd_doctor(args) -> int:
         session = args.session or os.environ.get('PI_LAB_SESSION')
         if home_unavailable:
             add('environment', 'warn', 'No home directory is available to inspect a saved model environment')
-        elif not saved_endpoint_path.exists():
+        elif unreachable is not None:
+            add('environment', 'fail', str(unreachable), unreachable.reason)
+            checks[-1]['remedy'] = unreachable.advice or checks[-1]['remedy']
+        elif endpoint_path is None:
             add('environment', 'fail', 'No saved model environment', 'environment-missing')
         elif not session:
             add('environment', 'warn', 'Saved environment found; pass --session ID to check confirmation')
@@ -3475,14 +3522,18 @@ def cmd_doctor(args) -> int:
             add('endpoint-file', 'ok', f'{endpoint_path}: {endpoint["model"]} at host {endpoint.get("host_base_url",endpoint["base_url"])}; child {endpoint["base_url"]}')
         except (LabError, controls.ControlError, ValueError, OSError) as exc:
             endpoint = None
-            add('endpoint-file', 'fail', f'{endpoint_path}: {exc}', exc.reason if isinstance(exc, LabError) else '')
+            add('endpoint-file', 'fail', f'{endpoint_path}: {exc}', exc.reason if isinstance(exc, LabError) else
+                'invalid-endpoint' if isinstance(exc, (OSError, ValueError)) else '')
+            if isinstance(exc, OSError) and input_file_remedy('invalid-endpoint', exc):
+                checks[-1]['remedy'] = input_file_remedy('invalid-endpoint', exc)
     else:
         add('endpoint-file', 'skip', 'No --endpoint given and no saved environment')
     if endpoint:
         name = endpoint['api_key_env']
         st = secret_store.status(name, getattr(args, 'secrets_dir', None))
         if st.get('store_ok') is False:
-            add('endpoint-key', 'fail', st.get('store_error', 'insecure secret file'), 'secret-store-insecure')
+            add('endpoint-key', 'fail', st.get('store_error', 'insecure secret file'), st.get('store_reason', 'secret-store-insecure'))
+            checks[-1]['remedy'] = st.get('store_remedy') or checks[-1]['remedy']
         elif st['active_source'] == 'missing':
             add('endpoint-key', 'fail', f'{name} not in environment or {st["store_path"]}', 'missing-secret', name=name)
         else:
@@ -3592,7 +3643,7 @@ def cmd_secrets(args) -> int:
                         for r in report) else EXIT_NEEDS_SECRET
     except secret_store.SecretError as exc:
         if exc.reason == 'secret-store-insecure':
-            raise LabError(str(exc), 'secret-store-insecure', remedy('secret-store-insecure')) from None
+            raise LabError(str(exc), 'secret-store-insecure', exc.remedy or remedy('secret-store-insecure')) from None
         raise LabError(str(exc), 'missing-secret', remedy('missing-secret', name=getattr(args, 'name', 'KEY_NAME'))) from None
     return 0
 

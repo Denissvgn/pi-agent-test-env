@@ -12,7 +12,7 @@ The platform is the one of the Docker daemon, not the one `--platform` selects: 
 | Verified in CI with a scripted model | Native AMD64 (`linux/amd64`), core profile | Pi, its image and the runner are shown to work together, against a scripted model. It says nothing about a real model and is not a qualification. |
 | Not supported | Native Windows, remote Docker daemons, a root host user, Podman | Refused at the start; see below. |
 
-The AMD64 check runs weekly, on request, and on a pull request that changes files under `skill/docker` or `skill/runtime`. It builds the core image and runs one scripted pass and one wrong tool sequence. The browser profile and the `fd` build are not covered on AMD64. The Linux container checks also run on an AMD64 runner in CI; that job does not block a merge.
+The AMD64 check runs weekly, on request, and on a pull request that changes files under `skill/docker` or `skill/runtime`, or in `.github/workflows/amd64-smoke.yml`, `tools/ci/scripted_smoke.py` or `tools/qualification/service.py`. It builds the core image and runs one scripted pass and one wrong tool sequence. The browser profile and the `fd` build are not covered on AMD64. The Linux container checks also run on an AMD64 runner in CI; that job does not block a merge.
 
 ### Not supported
 
@@ -32,6 +32,9 @@ A daemon that is not native `linux/arm64` refuses these with `feature-requires-a
 - a compiled application plan
 - native tool budgets with indexed inference
 - the chromium-userns browser sandbox policy
+
+The Operation SDK and the owner-cleanup helpers are experimental and have their own platform limits, which
+[EXPERIMENTAL.md](EXPERIMENTAL.md) states. They are not in this list.
 
 ## Pi releases
 

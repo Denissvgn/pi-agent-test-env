@@ -67,7 +67,7 @@ RAISE_SITES = {'LabError': 1, 'EnvError': 2, 'AdmissionError': 0, 'IndexedError'
 # Raise sites whose code is computed, by the exact expression: another computed code in the same function is
 # not covered. Each is checked at runtime by test_the_computed_reasons_are_listed_codes or validates the code itself.
 COMPUTED = {('egress.py', '_blocker', 'reason'), ('lab_env.py', 'discover', 'reason'),
-            ('delegate.py', 'not_ready', "report.get('reason', '')"), ('lab_env.py', 'require_ready', "report.get('reason', '')"), ('lab_env.py', 'health_check', 'reason'),
+            ('delegate.py', 'not_ready', "report.get('reason', '')"), ('lab_env.py', '_must_be_ready', "report.get('reason', '')"), ('lab_env.py', 'health_check', 'reason'),
             ('lab_env.py', 'health_check', "'chat-failed' if reason == 'endpoint-unreachable' else reason"),
             ('parallel_dispatch.py', 'call', "reply['reason']"), ('pi_lab.py', 'docker_failure', 'reason'),
             ('pi_lab.py', 'read_input', 'code'),

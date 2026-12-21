@@ -266,7 +266,7 @@ class DispatchTests(unittest.TestCase):
         self.build();args,attempt=self.attempt();args._explicit_options={'--image'}
         with self.assertRaises(lab.LabError):dispatch.prepare(args,attempt,lab)
         args,attempt=self.attempt();plan=Path(args.compiled_plan);plan.chmod(0o600);plan.write_bytes(plan.read_bytes()+b' ')
-        with self.assertRaises(ValueError):dispatch.prepare(args,attempt,lab)
+        with self.assertRaises(lab.LabError):dispatch.prepare(args,attempt,lab)  # refused with a code and a remedy, not a bare ValueError
         self.host.assert_not_called();self.probe.assert_not_called();self.assertEqual(self.calls,[])
 
     def test_user_group_and_host_gateway_overrides_are_not_compiled_runtime_inputs(self):

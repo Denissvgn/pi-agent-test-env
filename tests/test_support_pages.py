@@ -157,8 +157,10 @@ class SupportPage(unittest.TestCase):
         text = self.text()
         self.assertEqual(re.search(r'newest reviewed Pi release is (\d+\.\d+\.\d+)', text).group(1), newest)
         self.assertRegex(squash(read(ROOT / 'QUALIFICATION.md')), rf'Qualified support covers Pi {re.escape(newest)} only')
-        for release in release_contracts.RELEASES[:-1]:
-            self.assertIn(release, text)
+        # Both ways: the earlier releases the page names are exactly the reviewed ones that the code keeps.
+        earlier = re.search(r'Earlier reviewed releases \(([^)]*)\)', text)
+        self.assertIsNotNone(earlier)
+        self.assertEqual(set(re.findall(r'\d+\.\d+\.\d+', earlier.group(1))), set(release_contracts.RELEASES[:-1]))
         self.assertIn('no removal is scheduled', text)
 
     def test_the_platforms_of_the_gate_are_the_two_the_page_names(self):
@@ -228,6 +230,12 @@ class SupportPage(unittest.TestCase):
         self.assertIn('runs weekly', text)
         self.assertIn('core profile', text)
         self.assertNotRegex(text, r'(?i)AMD64[^|]*\bqualified with a real model')
+        # Every path that triggers the workflow is named on the page.
+        triggers = re.findall(r"^\s+- '([^']+)'", workflow.split('pull_request:', 1)[1].split('\npermissions:', 1)[0], re.M)
+        self.assertTrue(triggers)
+        for path in triggers:
+            with self.subTest(trigger=path):
+                self.assertIn(path.removesuffix('/**'), text)
         main = read(REPOSITORY / '.github' / 'workflows' / 'ci.yml')
         self.assertRegex(main, r"continue-on-error:\s*\$\{\{\s*matrix\.runner == 'ubuntu-24\.04'\s*\}\}")
         self.assertIn('that job does not block a merge', text)
