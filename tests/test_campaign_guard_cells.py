@@ -106,7 +106,11 @@ def expected_record(kind):
                'evidence': {'completion_verified': True, 'agent_invocation_verified': True, 'successful_tools': {'read': 1}}}
     agent = {'name': 'diagnostic', 'logs': 'agent-1-diagnostic', 'process': process}
     record = outcomes.initial()
-    record.update(agents=[agent], checks=[], protected_inputs={'status': 'unchanged'})
+    # The runner runs the checks after every launched stage (pi_lab.py score_artifacts), also after a failed one.
+    check = {'name': 'independent', 'logs': 'check-1-independent',
+             'process': {'exit_code': 0, 'termination_reason': 'completed', 'cleanup_confirmed': True},
+             'scorer': {'schema': 1, 'scorer_id': 'qualification', 'status': 'completed', 'reason': None, 'task_status': 'pass', 'score': 1}}
+    record.update(agents=[agent], checks=[check], protected_inputs={'status': 'unchanged'})
     record['infrastructure'].update(status='ready', phase='finished')
     record['invocation'].update(status='verified', attempted_stages=1)
     record['termination'].update(reason='completed', process_exit_code=0)
@@ -253,6 +257,80 @@ class OracleTests(unittest.TestCase):
         record = expected_record('retry-exhausted')
         record['agents'][0]['process']['segments'][0]['evidence']['policy_errors'] = ['No successful final assistant/process completion']
         self.assertRejected('retry-exhausted', record)
+
+    def test_exhausted_retries_reject_a_wrong_termination_reason(self):
+        # Pi in JSON mode exits 0 after an error stop (pi-0.87.1.examples.json, PI-1.2.0.md); the supervisor seals `completed`.
+        for reason in ('timeout', 'turn_limit', 'process_error', 'repeated_tool_call', 'token_limit'):
+            with self.subTest(reason=reason):
+                record = expected_record('retry-exhausted')
+                record['termination']['reason'] = reason
+                record['agents'][0]['process']['termination_reason'] = reason
+                self.assertRejected('retry-exhausted', sealed(record))
+                record = expected_record('retry-exhausted')
+                record['agents'][0]['process']['termination_reason'] = reason
+                self.assertRejected('retry-exhausted', record)
+
+    def test_exhausted_retries_reject_a_wrong_scoring_state(self):
+        for field, value in (('scoring', 'skipped'), ('scoring', 'error'), ('scoring', 'not_started'),
+                             ('task_result', 'fail'), ('task_result', 'unknown')):
+            with self.subTest(field=field, value=value):
+                record = expected_record('retry-exhausted')
+                record[field]['status'] = value
+                self.assertRejected('retry-exhausted', sealed(record))
+
+    def test_exhausted_retries_reject_another_verdict(self):
+        record = expected_record('retry-exhausted')
+        self.assertEqual((record['termination']['reason'], record['scoring']['status'], record['task_result']['status'],
+                          record['verdict']['outcome']), ('completed', 'completed', 'pass', 'endpoint_error'))
+        for outcome in ('agent_incomplete', 'infrastructure_fault', 'pass'):
+            with self.subTest(outcome=outcome):
+                changed = copy.deepcopy(record); changed['verdict']['outcome'] = outcome
+                self.assertRejected('retry-exhausted', changed)
+        # Without an unabsorbed provider error the runner would name another outcome.
+        changed = copy.deepcopy(record)
+        changed['agents'][0]['process']['segments'][0]['evidence']['unsuccessful_messages'] = ['error']
+        self.assertRejected('retry-exhausted', sealed(changed))
+
+    def test_changing_results_rejects_a_provider_retry(self):
+        for budget in ({'allowed': 1, 'attempts': 1}, {'allowed': 0, 'attempts': 1}, {'allowed': 1, 'attempts': 0}):
+            with self.subTest(budget=budget):
+                record = expected_record('changing-results')
+                record['agents'][0]['process']['segments'][0]['evidence']['provider_retries'].update(budget)
+                self.assertRejected('changing-results', record)
+        record = expected_record('changing-results')
+        record['agents'][0]['provider_retries'] = 1
+        self.assertRejected('changing-results', record)
+        record = expected_record('repeated-tool-call')
+        record['agents'][0]['process']['segments'][0]['evidence']['provider_retries'].update(allowed=1, attempts=1)
+        self.assertRejected('repeated-tool-call', record)
+
+    def test_every_cell_rejects_unconfirmed_check_cleanup(self):
+        for kind in RUNS:
+            for change in ('unconfirmed', 'missing', 'none'):
+                with self.subTest(kind=kind, change=change):
+                    record = expected_record(kind)
+                    if change == 'unconfirmed':
+                        record['checks'][0]['process']['cleanup_confirmed'] = False
+                        record = sealed(record)
+                    elif change == 'missing': del record['checks'][0]['process']['cleanup_confirmed']
+                    else: record['checks'] = []
+                    self.assertRejected(kind, record)
+
+    def test_retry_counts_must_be_integers(self):
+        for kind in indexed.RETRY_CELLS:
+            for place in ('agent', 'attempts', 'allowed', 'dropped'):
+                with self.subTest(kind=kind, place=place):
+                    record = expected_record(kind); observation = dict(OBSERVED[kind])
+                    budget = record['agents'][0]['process']['segments'][0]['evidence']['provider_retries']
+                    if place == 'agent': record['agents'][0]['provider_retries'] = True
+                    elif place == 'attempts': budget['attempts'] = True
+                    elif place == 'allowed': budget['allowed'] = True
+                    elif kind == 'retry-recovered': observation['dropped_streams'] = True
+                    else: observation['dropped_streams'] = 2.0
+                    self.assertRejected(kind, record, observation)
+        record = expected_record('changing-results')
+        record['agents'][0]['process']['segments'][0]['evidence']['provider_retries']['attempts'] = False
+        self.assertRejected('changing-results', record)
 
     def test_every_oracle_rejects_unconfirmed_cleanup_and_an_incoherent_seal(self):
         for kind in RUNS:

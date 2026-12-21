@@ -429,7 +429,21 @@ def one_stage(record):
     process=agents[0].get('process') or {};segments=process.get('segments') or []
     if process.get('cleanup_confirmed') is not True or not segments or any((s.get('process') or {}).get('cleanup_confirmed') is not True for s in segments):
         raise RuntimeError('Guard cell cleanup was not confirmed')
+    # The runner runs the checks after every launched stage; each check container must be confirmed gone too.
+    checks=record.get('checks') or []
+    if not checks or any((row.get('process') or {}).get('cleanup_confirmed') is not True for row in checks):
+        raise RuntimeError('Guard cell check cleanup was not confirmed')
     return agents[0],process,[s.get('evidence') or {} for s in segments]
+
+
+def retries(agent,evidence):
+    """The provider retries of the stage: (allowed and attempted per segment, the agent row's count); booleans are not counts."""
+    budgets=[e.get('provider_retries') for e in evidence]
+    if any(not isinstance(b,dict) or type(b.get('allowed')) is not int or type(b.get('attempts')) is not int for b in budgets):
+        raise RuntimeError('Provider retry counts are missing or not integers')
+    count=agent.get('provider_retries',0)
+    if type(count) is not int:raise RuntimeError('Provider retry count is not an integer')
+    return [(b['allowed'],b['attempts']) for b in budgets],count
 
 
 def guard_oracle(kind,record,observation):
@@ -439,6 +453,9 @@ def guard_oracle(kind,record,observation):
     agent,process,evidence=one_stage(record)
     reason=record['termination']['reason'];invocation=record['invocation']['status']
     passed=status=='PASS' and record['scoring']['status']=='completed' and record['task_result']['status']=='pass'
+    budgets,count=retries(agent,evidence)
+    if kind not in RETRY_CELLS and (count or any(budget!=(0,0) for budget in budgets)):
+        raise RuntimeError('A run whose endpoint allows no retry used a provider retry')
     if kind=='repeated-tool-call':
         if reason!='repeated_tool_call' or process.get('termination_reason')!='repeated_tool_call' or record['verdict']['outcome']!='repeated_tool_call':
             raise RuntimeError('The repeated call did not end the stage with repeated_tool_call')
@@ -452,16 +469,24 @@ def guard_oracle(kind,record,observation):
             raise RuntimeError('The control did not repeat its call more often than the guard allows identical calls')
         if invocation!='verified' or not passed:raise RuntimeError('The changing-results control did not pass its check')
     elif kind in RETRY_CELLS:
-        budgets=[e.get('provider_retries') or {} for e in evidence]
-        if agent.get('provider_retries')!=1 or sum(b.get('attempts',0) for b in budgets)!=1 or any(b.get('allowed')!=1 for b in budgets):
+        if count!=1 or sum(attempts for allowed,attempts in budgets)!=1 or any(allowed!=1 for allowed,attempts in budgets):
             raise RuntimeError('Provider retry count differs from the one allowed retry')
+        dropped=observation.get('dropped_streams')
+        if type(dropped) is not int:raise RuntimeError('The scripted service did not count its dropped streams')
         if kind=='retry-recovered':
-            if observation.get('dropped_streams')!=1:raise RuntimeError('The scripted service did not drop exactly the first stream')
+            if dropped!=1:raise RuntimeError('The scripted service did not drop exactly the first stream')
             if reason!='completed' or invocation!='verified' or not passed:raise RuntimeError('A recovered retry did not give a verified, passing stage')
         else:
-            if observation.get('dropped_streams')!=2:raise RuntimeError('The scripted service did not drop both streams')
+            if dropped!=2:raise RuntimeError('The scripted service did not drop both streams')
             if not any('Provider retries exhausted' in e.get('policy_errors',[]) for e in evidence):raise RuntimeError('Exhausted retries were not recorded')
-            if invocation!='invalid' or status!='FAIL':raise RuntimeError('A stage with exhausted retries was not invalid')
+            if invocation!='invalid' or status!='FAIL' or record['verdict']['outcome']!='endpoint_error':
+                raise RuntimeError('A stage with exhausted retries was not an invalid endpoint error')
+            # Pi in JSON mode exits 0 after its run ends with an error stop, so the supervisor records `completed`;
+            # the runner then still runs the checks, and the diagnostic check passes on the untouched workspace.
+            if reason!='completed' or process.get('termination_reason')!='completed':
+                raise RuntimeError('A stage with exhausted retries ended for another reason')
+            if record['scoring']['status']!='completed' or record['task_result']['status']!='pass':
+                raise RuntimeError('A stage with exhausted retries has another scoring state than the runner records')
     else:raise ValueError('Unknown guard cell '+kind)
 
 
