@@ -10,11 +10,18 @@ from pathlib import Path
 HERE=Path(__file__).resolve().parent;REPO=HERE.parents[1];SKILL=REPO/'skill'
 sys.path[:0]=[str(SKILL/'scripts'),str(SKILL/'runtime'),str(HERE)]
 import application_credentials,experiments,fixtures,indexed_contract,indexed_experiments
-import inference_catalog,parallel as predecessor,pi_lab as lab,pi_release,provenance
-import release_contracts,resources,secret_store,stage_control as controls
+import inference_catalog,parallel as predecessor,pi_contract,pi_lab as lab,pi_release,provenance
+import release_contracts,resources,secret_store,service,stage_control as controls
+from tool_repetition import REPEATED_TOOL_CALL_LIMIT
 
 WORKER=predecessor.WORKER
 CONCURRENCY={**copy.deepcopy(predecessor.CONCURRENCY),'scheduler':'parallel-trials-v2','host_generation':2}
+# Scripted cells of the repeated-tool-call guard and of direct-endpoint transient retries. Each but the
+# last is one direct run against a mode of service.py; an indexed profile carrying the field launches nothing.
+GUARD_CELLS=('repeated-tool-call','changing-results','retry-recovered','retry-exhausted','indexed-retries-refused')
+RETRY_CELLS=('retry-recovered','retry-exhausted')
+SERVICE_MODES={'repeated-tool-call':'repeated-tool-call','changing-results':'changing-results',
+               'retry-recovered':'drop-first-stream','retry-exhausted':'drop-two-streams'}
 
 
 def selected_releases(value=None):
@@ -39,6 +46,11 @@ def browser_gates(manifest):
     return [('dom-'+release,manifest['images']['browser-'+release]['id']) for release in manifest_releases(manifest)]
 
 
+def guard_cells(release):
+    """The guard and retry cells of one release; a Pi release without reviewed retries has no retry runs."""
+    return [kind for kind in GUARD_CELLS if kind not in RETRY_CELLS or release in pi_contract.TRANSIENT_RETRY_RELEASES]
+
+
 def matrix(releases=None):
     rows=[];releases=selected_releases(releases)
     for release in releases:
@@ -52,6 +64,9 @@ def matrix(releases=None):
         for kind in predecessor.FAULTS:
             rows.append({'id':'b-'+release+'-'+kind,'collection':'B','release':release,'lane':kind,'kind':kind,
                 'cells':4,'segments_ceiling':8 if kind=='recovery' else 4,'real_model':False,'repetitions':1})
+        for kind in guard_cells(release):
+            rows.append({'id':'b-'+release+'-'+kind,'collection':'B','release':release,'lane':kind,'kind':kind,
+                'cells':1,'segments_ceiling':0 if kind=='indexed-retries-refused' else 1,'real_model':False,'repetitions':1})
     return rows
 
 
@@ -67,14 +82,20 @@ def launch_derivation(rows=None):
     continuations are counted from the full segment ceiling, including halted
     cells that normally stay pending. Serial indexed trials own one helper/network;
     parallel batches share a helper. Every experiment execution also has a
-    parent image-admission probe before its trial loop.
+    parent image-admission probe before its trial loop. A guard or retry cell is
+    one direct run, and collection B starts one scripted service for those runs.
     """
     count=len({row['release'] for row in rows or matrix()})
     infrastructure={'image_admission':2*count,'dom_image_probes':count,'dom_workers':count,'overlap_fifo_workers':3,'cancel_workers':2,'owner_loss_workers':2,'routing_authority':1,'routing_broker':1}
-    totals={'infrastructure':{'containers':sum(infrastructure.values()),'networks':0},'A':{'containers':1,'networks':0},'B':{'containers':1,'networks':0}}
+    scripted=1 if any(row['lane'] in SERVICE_MODES for row in rows or matrix()) else 0
+    totals={'infrastructure':{'containers':sum(infrastructure.values()),'networks':0},'A':{'containers':1,'networks':0},'B':{'containers':1+scripted,'networks':0}}
     details=[]
     for row in rows or matrix():
         if row['lane']=='admission':details.append({'id':row['id'],'containers':0,'networks':0});continue
+        if row['lane'] in GUARD_CELLS:
+            containers=row['cells']*4+row['segments_ceiling'] if row['lane'] in SERVICE_MODES else 0
+            totals[row['collection']]['containers']+=containers
+            details.append({'id':row['id'],'containers':containers,'networks':0,'broker_mode':'legacy-direct'});continue
         stages=3 if row['kind']=='credentials' else 2 if row['kind']=='coding' else 1
         parallel=row['collection']=='B' or row['lane']=='legacy-parallel'
         indexed=row['lane'] not in ('legacy-saved','legacy-explicit','legacy-serial','legacy-parallel')
@@ -101,7 +122,7 @@ def campaign_counts(rows):
     """Cells, segment ceilings/expectations and coding pipelines for exactly these rows."""
     real=[r for r in rows if r['real_model']];scripted=[r for r in rows if not r['real_model']]
     expected_real=sum(r['segments_ceiling'] for r in real)
-    expected_scripted=sum(predecessor.expected_fault_segments(r['lane']) for r in scripted)
+    expected_scripted=sum(r['segments_ceiling'] if r['lane'] in GUARD_CELLS else predecessor.expected_fault_segments(r['lane']) for r in scripted)
     return {'planned_cells':sum(r['cells'] for r in rows),'segments_ceiling':sum(r['segments_ceiling'] for r in rows),
             'expected_segments':expected_real+expected_scripted,'expected_real_segments':expected_real,
             'expected_scripted_segments':expected_scripted,
@@ -384,6 +405,133 @@ def admission_oracles(root,batch,manifest):
     return {'id':batch['id'],'passed':True,'planned':6,'attempted':6,'segments':0,'real_model':False}
 
 
+class ScriptedService(predecessor.AuthorityOwner):
+    """service.py in an owned container published on loopback; its modes drive the guard and retry runs."""
+    SERVICE=('/qualification/service.py','--control','/private/config.json','--observations','/observations/observations.json')
+    def mode(self,value):
+        import urllib.request
+        self.config['mode']=value;self.write()
+        request=urllib.request.Request(self.host+'/reset',data=b'{}',headers={'X-Qualification-Observer':self.observer,'Content-Type':'application/json'})
+        with urllib.request.urlopen(request,timeout=3) as reply:json.load(reply)
+
+
+def guard_endpoint(kind,child,host):
+    """The direct endpoint of a guard or retry run; only the retry cells opt into one transient retry."""
+    endpoint={'base_url':child+'/v1','host_base_url':host+'/v1','model':'qualification-diagnostic','api_key_env':'QUALIFICATION_INFERENCE_API_KEY',
+              'context_window':32768,'max_tokens':1024,'reasoning':False}
+    if kind in RETRY_CELLS:endpoint['transient_retries']=1
+    return endpoint
+
+
+def one_stage(record):
+    agents=record.get('agents') or []
+    if len(agents)!=1:raise RuntimeError('A guard cell has exactly one agent stage')
+    process=agents[0].get('process') or {};segments=process.get('segments') or []
+    if process.get('cleanup_confirmed') is not True or not segments or any((s.get('process') or {}).get('cleanup_confirmed') is not True for s in segments):
+        raise RuntimeError('Guard cell cleanup was not confirmed')
+    # The runner runs the checks after every launched stage; each check container must be confirmed gone too.
+    checks=record.get('checks') or []
+    if not checks or any((row.get('process') or {}).get('cleanup_confirmed') is not True for row in checks):
+        raise RuntimeError('Guard cell check cleanup was not confirmed')
+    return agents[0],process,[s.get('evidence') or {} for s in segments]
+
+
+def retries(agent,evidence):
+    """The provider retries of the stage: (allowed and attempted per segment, the agent row's count); booleans are not counts."""
+    budgets=[e.get('provider_retries') for e in evidence]
+    if any(not isinstance(b,dict) or type(b.get('allowed')) is not int or type(b.get('attempts')) is not int for b in budgets):
+        raise RuntimeError('Provider retry counts are missing or not integers')
+    count=agent.get('provider_retries',0)
+    if type(count) is not int:raise RuntimeError('Provider retry count is not an integer')
+    return [(b['allowed'],b['attempts']) for b in budgets],count
+
+
+def guard_oracle(kind,record,observation):
+    """Accept the sealed record of a guard or retry run only with its designed outcome; raise otherwise."""
+    status=record.get('status')
+    if record.get('exit_code')!={'PASS':0,'FAIL':1}.get(status,-1):raise RuntimeError('Guard cell sealed status and exit code disagree')
+    agent,process,evidence=one_stage(record)
+    reason=record['termination']['reason'];invocation=record['invocation']['status']
+    passed=status=='PASS' and record['scoring']['status']=='completed' and record['task_result']['status']=='pass'
+    budgets,count=retries(agent,evidence)
+    if kind not in RETRY_CELLS and (count or any(budget!=(0,0) for budget in budgets)):
+        raise RuntimeError('A run whose endpoint allows no retry used a provider retry')
+    if kind=='repeated-tool-call':
+        if reason!='repeated_tool_call' or process.get('termination_reason')!='repeated_tool_call' or record['verdict']['outcome']!='repeated_tool_call':
+            raise RuntimeError('The repeated call did not end the stage with repeated_tool_call')
+        run=(process.get('observed_budget_counts') or {}).get('longest_identical_tool_run')
+        if type(run) is not int or run<=REPEATED_TOOL_CALL_LIMIT:raise RuntimeError('The loop stop does not record the observed identical run')
+        if status!='FAIL' or invocation=='verified':raise RuntimeError('A loop stop was scored as a passing run')
+    elif kind=='changing-results':
+        longest=max((e.get('tool_repetition') or {}).get('longest_identical_run',0) for e in evidence)
+        if reason!='completed' or longest>REPEATED_TOOL_CALL_LIMIT:raise RuntimeError('Polling with changing results was stopped early')
+        if (process.get('evidence') or {}).get('successful_tools',{}).get('bash')!=service.POLLS:
+            raise RuntimeError('The control did not repeat its call more often than the guard allows identical calls')
+        if invocation!='verified' or not passed:raise RuntimeError('The changing-results control did not pass its check')
+    elif kind in RETRY_CELLS:
+        if count!=1 or sum(attempts for allowed,attempts in budgets)!=1 or any(allowed!=1 for allowed,attempts in budgets):
+            raise RuntimeError('Provider retry count differs from the one allowed retry')
+        dropped=observation.get('dropped_streams')
+        if type(dropped) is not int:raise RuntimeError('The scripted service did not count its dropped streams')
+        if kind=='retry-recovered':
+            if dropped!=1:raise RuntimeError('The scripted service did not drop exactly the first stream')
+            if reason!='completed' or invocation!='verified' or not passed:raise RuntimeError('A recovered retry did not give a verified, passing stage')
+        else:
+            if dropped!=2:raise RuntimeError('The scripted service did not drop both streams')
+            if not any('Provider retries exhausted' in e.get('policy_errors',[]) for e in evidence):raise RuntimeError('Exhausted retries were not recorded')
+            if invocation!='invalid' or status!='FAIL' or record['verdict']['outcome']!='endpoint_error':
+                raise RuntimeError('A stage with exhausted retries was not an invalid endpoint error')
+            # Pi in JSON mode exits 0 after its run ends with an error stop, so the supervisor records `completed`;
+            # the runner then still runs the checks, and the diagnostic check passes on the untouched workspace.
+            if reason!='completed' or process.get('termination_reason')!='completed':
+                raise RuntimeError('A stage with exhausted retries ended for another reason')
+            if record['scoring']['status']!='completed' or record['task_result']['status']!='pass':
+                raise RuntimeError('A stage with exhausted retries has another scoring state than the runner records')
+    else:raise ValueError('Unknown guard cell '+kind)
+
+
+def refusal_oracle(record):
+    """Accept the refusal of an indexed profile carrying transient_retries only for that reason and with nothing launched."""
+    if record.get('reason')!='transient-retries-unsupported':raise RuntimeError('The indexed profile with transient_retries was not refused for that reason')
+    if record.get('launches')!=0:raise RuntimeError('Something was launched before the refusal')
+
+
+def retries_refusal(root,batch,manifest,folder):
+    import unittest.mock as mock
+    configuration=copy.deepcopy(manifest['profiles']['a']['configuration'])
+    configuration['endpoint'].pop('api_key_env',None);configuration['endpoint']['transient_retries']=1
+    catalog=inference_catalog.Catalog(lab.normalize_endpoint,Path(manifest['private_root'])/('retries-'+batch['release']),manifest['store'])
+    def launched():return sum(sum(counts.values()) for counts in experiments.read_json(root/'budget.json')['counts'].values())
+    before=launched();reason=None
+    with mock.patch.object(lab,'command',side_effect=AssertionError('No Docker/network dispatch permitted')):
+        try:catalog.register('retrying',configuration)
+        except indexed_contract.IndexedError as exc:reason=exc.reason
+    record={'reason':reason,'launches':launched()-before};controls.atomic(folder/'refusal.json',record)
+    refusal_oracle(record)
+    return {'id':batch['id'],'passed':True,'real_model':False,'planned':1,'attempted':1,'segments':0,'statuses':['refused']}
+
+
+def guard_cell(root,batch,manifest,scripted,deadline):
+    """One guard or retry cell: a direct run against its service mode, held to guard_oracle."""
+    kind=batch['kind'];folder=root/'batches'/batch['id'];folder.mkdir(parents=True)
+    if kind not in SERVICE_MODES:return retries_refusal(root,batch,manifest,folder)
+    if time.monotonic()>=deadline:raise TimeoutError('Collection B deadline')
+    scripted.mode(SERVICE_MODES[kind])
+    controls.atomic(folder/'endpoint.json',guard_endpoint(kind,scripted.child,scripted.host))
+    project,plan=fixtures.prepare(folder/'fixture',kind,uuid.uuid4().hex)
+    argv=['run','--image',manifest['images']['core-'+batch['release']]['id'],'--platform','linux/arm64','--resources',str(root/'worker.json'),
+          '--project',str(project),'--plan',str(plan),'--endpoint',str(folder/'endpoint.json'),'--secrets-dir',str(scripted.store),
+          '--results-dir',str(folder/'runs')]
+    invoked=predecessor.invoke(root,batch['id'],argv,min(600,deadline-time.monotonic()),qualification_environment(root,manifest,'B'))
+    run,record=pi_release.run_result(folder)
+    observation=scripted.snapshot();controls.atomic(folder/'service-observation.json',observation)
+    if invoked['exit_code']!=record['exit_code']:raise RuntimeError('Guard cell controller exit and sealed outcome disagree')
+    guard_oracle(kind,record,observation)
+    segments=len(list((run/'stages').glob('*/segments/*.json')))
+    if segments!=batch['segments_ceiling']:raise RuntimeError('Guard cell segment accounting mismatch')
+    return {'id':batch['id'],'passed':True,'real_model':False,'planned':1,'attempted':1,'segments':segments,'statuses':[record['status']]}
+
+
 def authority_owner(root,manifest):
     owner=predecessor.AuthorityOwner(root,predecessor.primary_core_image(manifest),manifest['profiles']['a']['configuration']['endpoint'],read_model_key=False)
     owner.store=Path(manifest['store']);owner.second_inference=secrets.token_hex(32)
@@ -612,7 +760,7 @@ def collect_phase(root,collection):
     root,manifest,state=verify(root);expected='infrastructure_qualified' if collection=='A' else 'A_qualified'
     if state['phase']!=expected:raise ValueError('Fixed order or no-retry gate')
     enter_phase(root,manifest,collection,manifest[collection+'_seconds']);deadline=experiments.read_json(root/'budget.json')['phase_deadline']
-    folder=root/('authority-'+collection);folder.mkdir();authority=authority_owner(folder,manifest)
+    folder=root/('authority-'+collection);folder.mkdir();authority=authority_owner(folder,manifest);scripted=None
     state['phase']=collection+'_collecting';state.setdefault('cell_outcomes',[]);controls.atomic(root/'state.json',state)
     try:
         authority.start()
@@ -620,6 +768,11 @@ def collect_phase(root,collection):
             verify(root);state['active_batch']=batch['id'];state['attempted_batches'].append(batch['id']);controls.atomic(root/'state.json',state)
             if batch['lane'] in ('indexed-single','legacy-saved','legacy-explicit','standalone-roles'):
                 result=run_standalone(root,batch,manifest,authority,deadline)
+            elif batch['lane'] in GUARD_CELLS:
+                if scripted is None and batch['lane'] in SERVICE_MODES:
+                    (root/('scripted-'+collection)).mkdir()
+                    scripted=ScriptedService(root/('scripted-'+collection),predecessor.primary_core_image(manifest),{},read_model_key=False);scripted.start()
+                result=guard_cell(root,batch,manifest,scripted,deadline)
             elif collection=='A':
                 batchfolder,exp=builder(root,batch,manifest,authority)
                 invocation=predecessor.invoke(root,batch['id'],['experiment-run','--experiment',str(exp),'--session',manifest['session']],min(3600,deadline-time.monotonic()),qualification_environment(root,manifest,collection))
@@ -644,7 +797,10 @@ def collect_phase(root,collection):
         begin_cleanup(root,manifest)
         try:state[collection+'_cleanup']=verify_cleanup(root,manifest,authority)
         except BaseException as exc:state.update(phase='blocked',cleanup_error=type(exc).__name__)
-        redactor=application_credentials.Redactor([*authority.issued,authority.inference,authority.second_inference,*[inference_catalog.Catalog(lab.normalize_endpoint,manifest['catalog'],manifest['store']).admit(b,manifest['session']) for b in manifest['profiles'].values()]])
+        if scripted is not None:
+            try:scripted.close()
+            except BaseException as exc:state.update(phase='blocked',cleanup_error=type(exc).__name__)
+        redactor=application_credentials.Redactor([*authority.issued,authority.inference,authority.second_inference,*([scripted.inference] if scripted else []),*[inference_catalog.Catalog(lab.normalize_endpoint,manifest['catalog'],manifest['store']).admit(b,manifest['session']) for b in manifest['profiles'].values()]])
         if any(redactor.contains(p.read_bytes()) for p in root.rglob('*') if p.is_file() and not p.is_symlink()):state.update(phase='blocked',privacy_error=True)
         counter=experiments.read_json(root/'budget.json');state['observed_segments']=sum(counts.get('segments',0) for counts in counter['counts'].values())
         state['unrun_oracles']=[{**o,'status':'not_run_blocked'} for o in manifest['cell_oracles'] if o['id'] not in {c['id'] for c in state.get('cell_outcomes',[])} and o['batch'] not in state['attempted_batches']]

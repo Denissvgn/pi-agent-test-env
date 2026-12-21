@@ -292,6 +292,8 @@ def infrastructure_overlap(root,manifest):
 
 
 class AuthorityOwner:
+    # The scripted service this owner runs, with its control and observation files.
+    SERVICE=('/qualification/parallel_service.py','--config','/private/config.json','--output','/observations/observations.json')
     def __init__(self,root,image,endpoint,read_model_key=True):
         self.root=root;self.image=pi_release.native(image);self.endpoint=endpoint
         self.private=Path(tempfile.mkdtemp(prefix='pi-parallel-authority-')).resolve()
@@ -315,8 +317,7 @@ class AuthorityOwner:
               '--publish','127.0.0.1::8080','--env','PYTHONDONTWRITEBYTECODE=1','--entrypoint','python3',
               '--mount',f'type=bind,src={self.control},dst=/private,readonly',
               '--mount',f'type=bind,src={self.output},dst=/observations',
-              '--mount',f'type=bind,src={HERE},dst=/qualification,readonly',self.image,
-              '/qualification/parallel_service.py','--config','/private/config.json','--output','/observations/observations.json']
+              '--mount',f'type=bind,src={HERE},dst=/qualification,readonly',self.image,*self.SERVICE]
         controls.atomic(self.root/'authority-intent.json',{'argv':argv,'image':self.image,'cpu_millis':250,'memory_mib':128,'pids_limit':64})
         command(argv);data=json.loads(command(['docker','container','inspect',self.name]).stdout)[0]
         h=data['HostConfig']

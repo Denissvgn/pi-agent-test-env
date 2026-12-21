@@ -53,7 +53,7 @@ class IntentTests(unittest.TestCase):
         return result,manifest
     def test_matrix_and_launch_envelope_exactly_match_ordered_plan(self):
         rows=indexed.matrix(CHARACTERIZED)
-        self.assertEqual([(sum(r['cells'] for r in rows if r['collection']==p),sum(r['segments_ceiling'] for r in rows if r['collection']==p)) for p in ('A','B')],[(84,108),(136,204)])
+        self.assertEqual([(sum(r['cells'] for r in rows if r['collection']==p),sum(r['segments_ceiling'] for r in rows if r['collection']==p)) for p in ('A','B')],[(84,108),(144,210)])
         self.assertEqual([r['collection'] for r in rows],sorted(r['collection'] for r in rows))
         derivation=indexed.launch_derivation(rows);self.assertLessEqual(derivation['whole']['containers'],1600);self.assertLessEqual(derivation['whole']['networks'],256)
         self.assertEqual(derivation['whole']['containers'],sum(derivation[p]['containers'] for p in ('infrastructure','A','B')))
@@ -63,7 +63,7 @@ class IntentTests(unittest.TestCase):
         self.assertEqual(paths['b-0.87.1-crash'],24)
         self.assertEqual(paths['b-0.87.1-discovery'],26)
         self.assertEqual(derivation['A']['containers'],527)
-        self.assertEqual(derivation['whole']['containers'],1437)
+        self.assertEqual(derivation['whole']['containers'],1468)
         for release in CHARACTERIZED:
             self.assertEqual(paths['a-'+release+'-indexed-serial'],37)
             self.assertEqual(paths['a-'+release+'-legacy-serial'],31)
@@ -79,7 +79,7 @@ class IntentTests(unittest.TestCase):
         def lease(*args,**kwargs):yield fake
         with patch.dict(os.environ),patch.object(indexed.shutil,'which',return_value='/synthetic/docker'),patch.object(indexed.resources,'admission_lock',lease),patch.object(indexed.predecessor,'registry_records',return_value=[]),patch.object(indexed.lab,'command',side_effect=AssertionError('No Docker/model calls')),patch.object(indexed.pi_release,'native',side_effect=AssertionError('No native gate')):
             with self.assertRaises(type(capacity)):indexed.infrastructure(root)
-        fake.require_capacity.assert_called_once_with(1437+196)
+        fake.require_capacity.assert_called_once_with(1468+196)
         state=experiments.read_json(root/'state.json');self.assertEqual(state['phase'],'blocked')
         budget=experiments.read_json(root/'budget.json');self.assertTrue(all(not any(value.values()) for value in budget['counts'].values()))
         self.assertFalse((root/'live-health.json').exists());self.assertFalse((root/'core-0.87.1.json').exists())
@@ -134,14 +134,14 @@ class IntentTests(unittest.TestCase):
     def test_corrected_phase_and_whole_caps_still_charge_before_launch(self):
         self.frozen();root=self.root/'intent';now=time.monotonic()
         counts={p:{'containers':0,'networks':0,'segments':0} for p in ('infrastructure','A','B')}
-        counts['infrastructure']['containers']=17;counts['A']['containers']=526;counts['B']['containers']=893
+        counts['infrastructure']['containers']=17;counts['A']['containers']=526;counts['B']['containers']=924
         indexed.controls.atomic(root/'budget.json',{'phase':'A','whole_deadline':now+100,'phase_deadline':now+50,'docker':'/synthetic/docker','counts':counts})
         indexed_budget.charge(root,'A',['run','--platform','linux/arm64'])
         with self.assertRaises(ValueError):indexed_budget.charge(root,'A',['run','--platform','linux/arm64'])
         current=experiments.read_json(root/'budget.json');self.assertEqual(current['counts']['A']['containers'],527)
-        self.assertEqual(sum(x['containers'] for x in current['counts'].values()),1437)
+        self.assertEqual(sum(x['containers'] for x in current['counts'].values()),1468)
     def test_freeze_is_offline_private_and_tamper_rejects(self):
-        result,manifest=self.frozen();self.assertEqual(result['planned_cells'],220);self.assertEqual(len({c['id'] for c in manifest['cell_oracles']}),220)
+        result,manifest=self.frozen();self.assertEqual(result['planned_cells'],228);self.assertEqual(len({c['id'] for c in manifest['cell_oracles']}),228)
         text=(self.root/'intent/manifest.json').read_text();self.assertNotIn('synthetic-qualification-a',text);self.assertNotIn('synthetic-qualification-b',text)
         indexed.verify(self.root/'intent')
         path=self.root/'intent/worker.json';path.chmod(0o600);path.write_text('{}')
@@ -185,11 +185,11 @@ class IntentTests(unittest.TestCase):
     def test_release_selection_derives_matrix_totals_and_infrastructure_paths(self):
         both=indexed.campaign_counts(indexed.matrix(CHARACTERIZED))
         self.assertEqual((both['planned_cells'],both['segments_ceiling'],both['expected_segments'],
-                          both['expected_real_segments'],both['expected_scripted_segments'],both['coding_pipelines']),(220,312,292,240,52,36))
+                          both['expected_real_segments'],both['expected_scripted_segments'],both['coding_pipelines']),(228,318,298,240,58,36))
         rows=indexed.matrix(['1.2.0']);self.assertEqual({r['release'] for r in rows},{'1.2.0'})
         one=indexed.campaign_counts(rows)
-        self.assertEqual((one['planned_cells'],one['segments_ceiling'],one['expected_segments'],one['coding_pipelines']),(110,156,146,18))
-        self.assertEqual(one['expected_scripted_segments'],sum(indexed.predecessor.expected_fault_segments(k) for k in indexed.predecessor.FAULTS))
+        self.assertEqual((one['planned_cells'],one['segments_ceiling'],one['expected_segments'],one['coding_pipelines']),(115,160,150,18))
+        self.assertEqual(one['expected_scripted_segments'],sum(indexed.predecessor.expected_fault_segments(k) for k in indexed.predecessor.FAULTS)+4)
         paths=indexed.launch_derivation(rows)['infrastructure_paths']
         self.assertEqual((paths['image_admission'],paths['dom_image_probes'],paths['dom_workers']),(2,1,1))
         self.assertEqual(indexed.matrix(['1.2.0','0.87.1']),indexed.matrix(CHARACTERIZED))
@@ -208,10 +208,10 @@ class IntentTests(unittest.TestCase):
         with patch.object(secret_store,'default_store',return_value=self.store),patch.object(indexed.lab,'command',side_effect=AssertionError('No Docker permitted')),patch.object(indexed.pi_release,'native',side_effect=AssertionError('No native execution permitted')):
             result=indexed.freeze(self.root/'intent',self.root/'profiles.json',self.root/'images.json','fixture',releases=['1.2.0'])
         manifest=experiments.read_json(self.root/'intent/manifest.json');self.addCleanup(shutil.rmtree,manifest['private_root'],ignore_errors=True)
-        self.assertEqual((result['releases'],result['planned_cells'],result['segments_ceiling']),(['1.2.0'],110,156))
+        self.assertEqual((result['releases'],result['planned_cells'],result['segments_ceiling']),(['1.2.0'],115,160))
         self.assertEqual(manifest['releases'],['1.2.0']);self.assertEqual(set(manifest['images']),{'core-1.2.0','browser-1.2.0'})
-        self.assertEqual((manifest['planned_cells'],manifest['expected_segments']),(110,146))
-        self.assertEqual(manifest['registry_capacity']['new_records_ceiling'],724+98)
+        self.assertEqual((manifest['planned_cells'],manifest['expected_segments']),(115,150))
+        self.assertEqual(manifest['registry_capacity']['new_records_ceiling'],745+98)
         indexed.verify(self.root/'intent')
         self.assertEqual(indexed.predecessor.primary_core_image(manifest),'sha256:'+'b'*64)
         self.assertEqual(indexed.manifest_releases(manifest),('1.2.0',))
@@ -268,7 +268,7 @@ class IntentTests(unittest.TestCase):
             target=root/('implementation-'+str(number)+'.py');target.write_text('synthetic_fixture=True\n')
             reviewer=root/('reviewer-'+str(number)+'.txt');reviewer.write_text('Synthetic fixture inspection only.\n')
             targets.append({'run_id':str(number),'implementation_sha256':indexed.hashlib.sha256(target.read_bytes()).hexdigest(),'reviewer_sha256':indexed.hashlib.sha256(reviewer.read_bytes()).hexdigest()})
-        indexed.controls.atomic(root/'state.json',{'phase':'B_qualified','remaining_not_run':[],'segments':292,'observed_segments':292})
+        indexed.controls.atomic(root/'state.json',{'phase':'B_qualified','remaining_not_run':[],'segments':298,'observed_segments':298})
         indexed.controls.atomic(root/'budget.json',{'whole_deadline':now+100})
         inspection=self.write('inspection.json',[{**target,'reviewed':True} for target in targets])
         with patch.object(indexed,'inspection_targets',return_value=targets):
@@ -296,6 +296,7 @@ class IntentTests(unittest.TestCase):
                 return refs
         authority=Authority()
         for batch in indexed.matrix(CHARACTERIZED):
+            if batch['lane'] in indexed.GUARD_CELLS:continue # direct runs or a refusal, not built from a definition
             with self.subTest(batch=batch['id']):
                 folder,prepared=indexed.builder(root,batch,manifest,authority)
                 if prepared.name=='standalone':

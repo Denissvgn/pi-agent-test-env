@@ -130,11 +130,14 @@ def prepare(directory, kind, nonce, *, child_service=None, references=None):
     else:
         expected['kind'] = {'discovery': 'sentinel', 'recovery': 'recovery', 'boundary': 'boundary'}.get(kind, 'diagnostic')
         tools = ['read', 'write', 'edit', 'bash'] if kind == 'boundary' else ['read', 'bash']
-        required = ['read', 'write', 'bash'] if kind == 'boundary' else (['read', 'bash'] if kind in {'timeout','contamination','recovery','crash','discovery'} else [])
+        required = ['read', 'write', 'bash'] if kind == 'boundary' else (['read', 'bash'] if kind in {'timeout','contamination','recovery','crash','discovery','repeated-tool-call','changing-results'}
+                    else ['read'] if kind in {'retry-recovered', 'retry-exhausted'} else [])
         stages = [agent('diagnostic', 'Execute the fixed diagnostic tool sequence and report actual outcomes.',
                         diagnostic=True, tools=tools, credentials=(references or {}).get('A'))]
         stages[0]['require_tools'] = required
         if kind == 'timeout': stages[0]['timeout_seconds'] = 5
+        # The loop modes need more turns than the guard allows identical calls, so the turn limit cannot end them first.
+        if kind in ('repeated-tool-call', 'changing-results'): stages[0]['max_turns'] = CORE_BUDGET['max_turns']
         if kind == 'contamination':
             stages.append(agent('forbidden-successor', 'Read TASK.md then use bash to create forbidden-successor.txt.',
                                 diagnostic=True, credentials=references['B']))

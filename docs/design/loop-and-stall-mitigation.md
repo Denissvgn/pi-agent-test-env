@@ -109,9 +109,10 @@ errors across 948 replacements.
 ## Qualification
 
 These changes alter the campaign source identity: runtime, scripts and
-evidence. A release that ships them needs its own native campaign. That campaign
-should add scripted oracles alongside the existing abort, timeout, crash and
-provider-fatal cells:
+evidence. A release that ships them needs its own native campaign. The indexed
+campaign (`tools/qualification/indexed.py`) plans these scripted cells in
+collection B, alongside the existing abort, timeout, crash and provider-fatal
+cells, each held to an oracle over its sealed record:
 
 1. A scripted agent that repeats one tool call: expect `repeated_tool_call`,
    the observed run in `observed_budget_counts`, confirmed cleanup, and no
@@ -123,6 +124,10 @@ provider-fatal cells:
 4. The same endpoint failing twice: expect `Provider retries exhausted` and an
    invalid stage.
 5. An indexed profile carrying the field: expect rejection before any launch.
+
+The four runs are direct runs against modes of the scripted service
+(`tools/qualification/service.py`). A Pi release without reviewed retries plans
+no retry run.
 
 Campaign profiles themselves should keep the default (no retries) unless that
 release deliberately qualifies the retry path.
