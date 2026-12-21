@@ -32,6 +32,8 @@ import pi_lab as lab
 import quickstart
 import run_changes
 import runs_command
+import fake_docker
+import test_dry_run_matches_launches as dry
 import test_json_output as sibling
 
 FAILURE_FIELDS = {'status', 'reason', 'phase', 'message', 'remedy', 'exit_code'}
@@ -213,7 +215,7 @@ class UsageErrorTests(Isolated):
         self.assertEqual((code, out), (2, ''))
         self.assertTrue(err.startswith('usage: '), err)
 
-    def test_an_ambiguous_abbreviation_is_a_usage_error_in_the_text_format(self):
+    def test_an_ambiguous_abbreviation_is_a_usage_error_under_json(self):
         code, out, err = self.invoke(['doctor', '--pro', 'x', '--format', 'json'])
         self.assertEqual((code, self.failure_object(err, 2)['reason']), (2, 'invalid-arguments'))
 
@@ -433,6 +435,67 @@ sys.exit(pi_lab.cli(sys.argv[1:]))
                 contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(lab.cli(['doctor']), 130)
         self.assertEqual((out.getvalue(), err.getvalue()), ('', 'INTERRUPTED\n'))
+
+
+class RunInterruptTests(unittest.TestCase):
+    """A run that has started is sealed INTERRUPTED: exit 2, one document, no failure object (not 130 and `interrupted`).
+
+    A real signal goes to a child process that this test starts, while the launch of its agent stage is under way
+    (the fake docker of tests/fake_docker.py; no container, no model)."""
+
+    PRELUDE = '''
+import os, signal, sys, time
+sys.path.insert(0, {scripts!r})
+import pi_lab, resources
+resources.install_interrupt_handlers()
+signal.alarm(120)  # no handler: the default action ends a hung child
+real = pi_lab.stream_run
+def stall(argv, *arguments, **options):
+    if '/opt/pi-lab/worker.py' in argv and argv[argv.index('/opt/pi-lab/worker.py') + 1:][:1] == ['agent']:
+        open(os.environ['READY_FILE'], 'w').write('ready')
+        time.sleep(100)
+    return real(argv, *arguments, **options)
+pi_lab.stream_run = stall
+'''
+
+    def test_a_signal_during_the_agent_stage_leaves_one_interrupted_document_and_exit_code_2(self):
+        for sent in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=sent.name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                for name in ('home', 'project', 'secrets'):
+                    (root / name).mkdir()
+                (root / 'secrets').chmod(0o700)
+                (root / 'project' / 'SPEC.md').write_text('specification')
+                (root / 'plan.json').write_text(json.dumps(dry.PLAN))
+                (root / 'endpoint.json').write_text(json.dumps(dry.ENDPOINT))
+                _, state, environment = fake_docker.install(root)
+                env = {key: value for key, value in os.environ.items()
+                       if not key.startswith(('PI_APP_', 'PI_LAB_', 'XDG_')) and key not in ('PI_API_KEY', 'DOCKER_HOST', 'PATH')}
+                env.update(PYTHONPATH=str(SCRIPTS), PYTHONDONTWRITEBYTECODE='1', HOME=str(root / 'home'),
+                           FIXTURE_ENDPOINT_API_KEY='fixture-key-0123456789abcdef', READY_FILE=str(root / 'ready'), **environment)
+                program = self.PRELUDE.format(scripts=str(SCRIPTS)) + fake_docker.WRAPPER.format(scripts=str(SCRIPTS))
+                argv = ['run', '--project', str(root / 'project'), '--plan', str(root / 'plan.json'), '--endpoint',
+                        str(root / 'endpoint.json'), '--results-dir', str(root / 'results'), '--lock-file', str(root / 'lease'),
+                        '--secrets-dir', str(root / 'secrets'), '--format', 'json']
+                with (root / 'out').open('w') as out, (root / 'err').open('w') as err:
+                    child = subprocess.Popen([sys.executable, '-c', program, *argv], env=env, stdin=subprocess.DEVNULL,
+                                             stdout=out, stderr=err)
+                    try:
+                        deadline = time.monotonic() + 60
+                        while not (root / 'ready').exists() and child.poll() is None and time.monotonic() < deadline:
+                            time.sleep(0.05)
+                        self.assertTrue((root / 'ready').exists(), (root / 'err').read_text())
+                        child.send_signal(sent)
+                        code = child.wait(timeout=60)
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                            child.wait()
+                self.assertEqual(code, 2, (root / 'err').read_text())
+                document = json.loads((root / 'out').read_text())
+                self.assertEqual((document['document_type'], document['status'], document['exit_code'], document['sealed']),
+                                 ('run_result', 'INTERRUPTED', 2, True))
+                self.assertEqual((root / 'err').read_text(), '')
 
 
 class ModuleErrorTests(Isolated):

@@ -68,11 +68,16 @@ whose report is its one document with its `status` and every failed check with i
 remedy, and every `env` command, whose document carries `state` and `reason` and whose exit
 codes are 2, 10, 11 and 12; `env new-session` and `env path` print one bare value) or on stderr
 only (`status`). A usage error adds a document on stdout only for `doctor`, `ensure-image`,
-`preflight`, `smoke`, `run` and `delegate`. A command that a signal stops (SIGINT, SIGTERM, SIGHUP, SIGQUIT) under `--format json` prints the failure
-object with status `INTERRUPTED`, reason `interrupted` and exit code 130, and, for the commands
-that have a document on a usage error, `diff`, `apply` and `runs`, that document (unless it printed it
-already) with the same status and reason; `env`, `status`, `quickstart` and `defaults show`
-leave the object only.
+`preflight`, `smoke`, `run` and `delegate`.
+A signal (SIGINT, SIGTERM, SIGHUP, SIGQUIT) that stops a command under `--format json` ends it with exit
+code 130, the failure object with status `INTERRUPTED`, reason `interrupted` and exit code 130 on stderr, and,
+for the commands that have a document on a usage error, `diff`, `apply` and `runs`, that document (unless it
+printed it already) with the same status and reason; `env`, `status`, `quickstart` and `defaults show` leave
+the object only. This holds for every command except a run that has started: `run`, `smoke` and `delegate`
+seal it as `INTERRUPTED`, exit with code 2 and print one document and no failure object, as the run
+documents say. The `run_result` of an interrupted run has therefore two shapes: sealed, `INTERRUPTED` with
+exit code 2, for a run that had started; unsealed, `INTERRUPTED` with exit code 130, reason `interrupted` and
+`persistence` `unavailable`, for a signal that came before the run had made its evidence directory.
 `status` of a run directory that does not exist is blocked with reason `run-not-found` and
 exit code 2, with or without `--watch`. A command module that cannot be loaded, or whose
 `register` is not callable or fails, is blocked with exit code 2 and names the module and the
