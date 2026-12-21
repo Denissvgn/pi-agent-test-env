@@ -88,7 +88,7 @@ this first delivery. Each requires a separate reviewed contract and qualificatio
 | Schema-3 experiment with explicit stage maps | The variant owns the complete case → stage map. A case plan's inline environment map conflicts and rejects; use a plan with external bindings. Do not silently override it. |
 | Indexed parallel execution | Explicit successor scheduler, `parallel-trials-v2`, plus reviewed indexed broker/host contracts. Schema-3 parallel admission stays disabled until its phase gate passes. |
 
-Finalize exact JSON field names and examples in phase 1. There must be only one
+Finalize exact JSON field names and examples in [phase 1](#1-freeze-schemas-root-workflow-and-acceptance). There must be only one
 selection owner for each stage. Missing/extra stages, duplicate names, unsupported
 selectors and contradictory defaults reject before any credential resolution or
 Docker launch. Catalog `default_id` is a discovery convenience: root resolves it
@@ -347,7 +347,7 @@ Every actual launch consumes its phase and whole counters.
 Gate: offline fake-boundary harness tests prove complete cells/segments/launch
 accounting, real-versus-scripted separation, strict source/config/oracle freeze,
 timed-out/failed/not-run states and independently verified cleanup. Harness
-implementation is complete before the final-source verification in phase 11.
+implementation is complete before the final-source verification in [phase 11](#11-final-offlinepackage-verification-frozen-intent-and-approval).
 
 ### 11. Final offline/package verification, frozen intent and approval
 
@@ -355,7 +355,7 @@ Run the full maintainer suite, including all existing 546 baseline tests plus ne
 regressions; required tests may not be skipped to produce a pass. Build fresh
 archives and run `tools/verify_release.py` against extracted bytes, five layouts,
 manifests, examples and pinned official standards. Include final harness/tests
-from phase 10. Fix supported findings and rebuild/reverify after executable edits;
+from [phase 10](#10-implement-the-native-harness-and-dry-execution-intent). Fix supported findings and rebuild/reverify after executable edits;
 no later harness/source change can reuse this gate silently.
 
 Independent forward tests must exercise actual CLI/storage/loopback/subprocess
