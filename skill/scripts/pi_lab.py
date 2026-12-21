@@ -3496,6 +3496,8 @@ def cmd_secrets(args) -> int:
         return 0 if all(r['active_source'] != 'missing' and r.get('store_ok') is not False and 'refused' not in r
                         for r in report) else EXIT_NEEDS_SECRET
     except secret_store.SecretError as exc:
+        if exc.reason == 'secret-store-insecure':
+            raise LabError(str(exc), 'secret-store-insecure', remedy('secret-store-insecure')) from None
         raise LabError(str(exc), 'missing-secret', remedy('missing-secret', name=getattr(args, 'name', 'KEY_NAME'))) from None
     return 0
 
@@ -3939,6 +3941,20 @@ def main(argv=None):
         else:
             if json_output() and (document:=cli_defaults.failure_document(args,classify_failure(exc))) is not None:emit_document(document)
             raise
+    return execute(args)
+
+
+def command_args(tokens):
+    """The arguments of a command line as main() makes them: parsed, with the defaults of files and the environment applied."""
+    tokens = list(tokens)
+    args = parser().parse_args(tokens)
+    args._explicit_options = {value.split('=', 1)[0] for value in tokens if value.startswith('--')}
+    cli_defaults.apply(sys.modules[__name__], args, parser, tokens)
+    return args
+
+
+def execute(args):
+    """Run a parsed command whose defaults are applied; returns its exit code. main() and quickstart come here."""
     import resources;resources.describe_holder(op=args.op)
     handler = getattr(args, 'handler', None)
     if handler is not None:

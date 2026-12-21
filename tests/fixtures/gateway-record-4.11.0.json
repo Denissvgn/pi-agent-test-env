@@ -1,0 +1,131 @@
+{
+ "release": "v4.11.0",
+ "record": {
+  "schema": 1,
+  "launch_id": "{launch}",
+  "generation": "b11ae889-9994-4110-88ac-6494ca2eeb02",
+  "registry": "{registry}",
+  "status": "intent",
+  "container": "pi-lab-gateway-6bf250524d14",
+  "image": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "mounts": [
+   {
+    "source": "{tmp}/{private}/workspace",
+    "target": "/workspace",
+    "rw": true
+   },
+   {
+    "source": "{runtime}",
+    "target": "/opt/pi-lab",
+    "rw": false
+   },
+   {
+    "source": "{tmp}/{private}/control",
+    "target": "/opt/pi-control",
+    "rw": false
+   },
+   {
+    "source": "{tmp}/{private}/control/outbox",
+    "target": "/opt/pi-control/outbox",
+    "rw": true
+   },
+   {
+    "source": "{tmp}/{private}/state/.pi-lab/0898ba93-0219-4e0c-a620-d3c5e4b335f4",
+    "target": "/pi-state",
+    "rw": true
+   }
+  ],
+  "binding": {},
+  "runroot": "{runroot}",
+  "created_at": "2026-12-21T09:22:49.759822+00:00",
+  "owner_pid": 37963,
+  "daemon": null,
+  "gateway_state": "{tmp}/{private}/control/outbox/gateway-state.json",
+  "private_store": "{tmp}/{private}",
+  "gateway_ready": true
+ },
+ "private_store": [
+  {
+   "path": "control",
+   "kind": "directory",
+   "mode": "0755"
+  },
+  {
+   "path": "control/inbox",
+   "kind": "directory",
+   "mode": "0755"
+  },
+  {
+   "path": "control/inference.json",
+   "kind": "file",
+   "mode": "0600",
+   "text": "{\n  \"endpoint\": {\n    \"base_url\": \"http://synthetic.invalid/v1\",\n    \"model\": \"fixture\"\n  },\n  \"upstream_key\": \"synthetic-upstream-key-0123456789\",\n  \"tokens\": {\n    \"synthetic-surrogate-token\": \"fixture-trial\"\n  },\n  \"limits\": {\n    \"resources\": {\n      \"cpu_millis\": 250,\n      \"memory_mib\": 128,\n      \"pids_limit\": 64\n    },\n    \"max_inflight\": 1,\n    \"max_pending\": 4,\n    \"queue_wait_seconds\": 180,\n    \"request_timeout_seconds\": 180\n  },\n  \"launch_id\": \"{launch}\"\n}\n"
+  },
+  {
+   "path": "control/outbox",
+   "kind": "directory",
+   "mode": "0777"
+  },
+  {
+   "path": "control/outbox/gateway-state.json",
+   "kind": "file",
+   "mode": "0600",
+   "text": "{\n  \"launch_id\": \"{launch}\",\n  \"inflight\": 0,\n  \"pending\": 0,\n  \"uncertain\": false\n}\n"
+  },
+  {
+   "path": "state",
+   "kind": "directory",
+   "mode": "0755"
+  },
+  {
+   "path": "state/.pi-lab",
+   "kind": "directory",
+   "mode": "0755"
+  },
+  {
+   "path": "state/.pi-lab/0898ba93-0219-4e0c-a620-d3c5e4b335f4",
+   "kind": "directory",
+   "mode": "0777"
+  },
+  {
+   "path": "state/.pi-lab/0898ba93-0219-4e0c-a620-d3c5e4b335f4/agent",
+   "kind": "directory",
+   "mode": "0777"
+  },
+  {
+   "path": "state/.pi-lab/0898ba93-0219-4e0c-a620-d3c5e4b335f4/cache",
+   "kind": "directory",
+   "mode": "0777"
+  },
+  {
+   "path": "state/.pi-lab/0898ba93-0219-4e0c-a620-d3c5e4b335f4/config",
+   "kind": "directory",
+   "mode": "0777"
+  },
+  {
+   "path": "state/.pi-lab/0898ba93-0219-4e0c-a620-d3c5e4b335f4/home",
+   "kind": "directory",
+   "mode": "0777"
+  },
+  {
+   "path": "state/.pi-lab/0898ba93-0219-4e0c-a620-d3c5e4b335f4/run",
+   "kind": "directory",
+   "mode": "0777"
+  },
+  {
+   "path": "state/.pi-lab/0898ba93-0219-4e0c-a620-d3c5e4b335f4/sessions",
+   "kind": "directory",
+   "mode": "0777"
+  },
+  {
+   "path": "state/.pi-lab/0898ba93-0219-4e0c-a620-d3c5e4b335f4/tmp",
+   "kind": "directory",
+   "mode": "0777"
+  },
+  {
+   "path": "workspace",
+   "kind": "directory",
+   "mode": "0755"
+  }
+ ]
+}

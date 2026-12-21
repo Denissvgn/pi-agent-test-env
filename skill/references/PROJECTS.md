@@ -73,6 +73,41 @@ custom file only uses them if it explicitly declares/handles them. Do not assume
 a custom builder inherits the stock Dockerfile's packages or secret exclusions.
 Verify the actual required versions.
 
+## One-command first run
+
+`quickstart` goes from a clone to a first run of the bundled Python demo, or of
+`--project DIR --plan FILE`:
+
+```bash
+python3 "$SKILL_DIR/scripts/pi_lab.py" quickstart --base-url http://host.docker.internal:8000/v1 [--model ID] [--no-auth]
+```
+
+It prints seven steps as `n/7 name: result` (one JSON document with `--format json`):
+host (the Docker version and platform gates), environment (`env discover`, `env save`,
+`env confirm`), key, image (`ensure-image --policy auto` for the newest reviewed Pi
+release, profile core, the native platform and `assets/resources/low-impact.json`),
+preflight, smoke and run. Each step runs the existing command in the same process. The
+first step that fails ends the command with that step's exit code, reason and remedy: 10
+with no saved environment and no `--base-url`, 2 when the server lists several models and
+`--model` is missing, 3 when the key is neither exported nor stored (store it with
+`secrets set`; `--no-auth` for a keyless server), 11 when the endpoint is not confirmed.
+
+Confirming the endpoint is the user's decision. On a terminal quickstart shows the
+endpoint and the model and asks once. Without a terminal it exits 11 before Docker or the
+model server is asked and prints the confirm command: `env confirm --session ID` for the
+saved environment, or the same quickstart command with `--yes` for a new one. A parent
+agent passes `--yes` only when the user named that endpoint.
+
+A second invocation skips what the real state shows to be done. The saved environment is
+reused when `--base-url`, `--host-base-url` and `--model` are left out or equal to it; it is
+done when it is also confirmed for this session (`PI_LAB_SESSION`), and one that is only
+saved is confirmed again, never saved again. The image is done when `ensure-image` admits
+it for the newest reviewed release on the native platform; an image of another release or
+platform is built. Preflight, smoke and the run always run. On success quickstart merges
+`image`, `resources` and `host_gateway` into the user `defaults.json` (every other key
+stays; a damaged file is refused with its path and left as it is) and prints the line that
+exports `PI_LAB_SESSION`, the run directory and the next commands.
+
 ## Generating a plan
 
 `init-plan` writes a validated plan for a project instead of editing a copied

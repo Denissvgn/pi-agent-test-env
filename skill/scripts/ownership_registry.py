@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import tempfile
 import threading
 import uuid
 
@@ -35,6 +36,9 @@ ARCHIVE_NAME='released-archive.jsonl'
 COMPACT_ABOVE=MAX_RECORDS//2
 WARN_FROM=MAX_RECORDS*3//4
 MAX_ARCHIVE_LINE=2*1024*1024
+# The name tempfile.mkdtemp gives the private directory of a gateway.
+GATEWAY_PREFIX='pi-parallel-gateway-'
+GATEWAY_NAME=re.compile(re.escape(GATEWAY_PREFIX)+r'[a-z0-9_]{8}')
 _UUID=re.compile(r'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}')
 _QUALIFICATION_KEYS=('qualification_role','qualification_service_cleanup','qualification_preworker_cleanup')
 
@@ -85,6 +89,37 @@ def read_private(path,decode=True):
             return json.loads(body)
         finally:os.close(fd)
     raise RegistryError('Registry record changed during bounded observation', condition='unsafe_record')
+
+
+def gateway_parent():
+    """gateway/ in the state directory of this user: where every gateway keeps its private directory."""
+    import lab_env
+    return lab_env.state_dir().absolute()/'gateway'
+
+
+def gateway_private_store(record):
+    """The private directory of a gateway record if it may be deleted, None if it is gone.
+
+    Accepted are exactly two parents: the recorded one, which must be gateway/ of this state directory, and for a
+    record of an earlier version (no recorded parent) the system temporary directory. The path has no link in any
+    component, ends in the name the gateway gives it, and the directory belongs to the user alone."""
+    path=Path(record['private_store'])
+    if 'private_parent' in record:
+        accepted=gateway_parent().resolve()
+        if record['private_parent']!=str(accepted):
+            raise RegistryError(f"A gateway's private directory is recorded under {record['private_parent']}, not under "
+                                f'{accepted}; recover with the state directory (PI_LAB_STATE_DIR) of the run that made it',
+                                condition='unsafe_path')
+    else:
+        accepted=Path(tempfile.gettempdir()).resolve()
+    if (not path.is_absolute() or path.parent!=accepted or not GATEWAY_NAME.fullmatch(path.name)
+            or path.resolve()!=path):
+        raise RegistryError('Unsafe gateway private-store cleanup path',condition='unsafe_path')
+    try:info=path.lstat()
+    except FileNotFoundError:return None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)&0o077:
+        raise RegistryError('Unsafe gateway private-store cleanup path',condition='unsafe_path')
+    return path
 
 
 def with_launch_labels(argv,launch_id,registry_id):
@@ -887,10 +922,8 @@ class Registry:
             with diagnostics.phase('private_store_cleanup'):
                 if record.get('private_store'):
                     import shutil
-                    path=Path(record['private_store'])
-                    if path.is_symlink() or path.parent.resolve()!=Path(__import__('tempfile').gettempdir()).resolve() or not path.name.startswith('pi-parallel-gateway-'):
-                        raise RegistryError('Unsafe gateway private-store cleanup path',condition='unsafe_path')
-                    if path.exists():
+                    path=gateway_private_store(record)
+                    if path is not None:
                         with diagnostics.operation('purge',mutating=True):shutil.rmtree(path)
             with diagnostics.phase('persist_release'):
                 record['status']='released';self.write(record)

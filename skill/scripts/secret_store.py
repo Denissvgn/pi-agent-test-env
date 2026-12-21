@@ -8,11 +8,13 @@ only a short SHA-256 fingerprint so a user can confirm which key is active.
 from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
+import errno
 import getpass
 import hashlib
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import sys
 
@@ -104,45 +106,132 @@ def fingerprint(value: str) -> str:
     return 'sha256:' + hashlib.sha256(value.encode()).hexdigest()[:10]
 
 
-def _check_file(path: Path) -> None:
-    st = path.lstat()
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-        raise SecretError(f'Secret file must be a regular file, not a symlink: {path}')
-    if hasattr(os, 'getuid') and st.st_uid != os.getuid():
-        raise SecretError(f'Secret file is owned by another user: {path}')
-    if stat.S_IMODE(st.st_mode) & 0o077:
-        raise SecretError(f'Secret file is readable by group/others; run: chmod 600 {path}')
+def _unreadable(path: Path, exc: OSError) -> SecretError:
+    return SecretError(f'Secret store cannot be read: {path}: {exc.strerror or type(exc).__name__}')
 
 
-def read_secret(name: str, store=None) -> str:
-    path = secret_path(name, store)
+def _open_directory(directory: Path) -> int:
+    """The store directory, opened without following a link."""
     try:
-        os.lstat(path)
+        return os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno in (errno.ENOTDIR, errno.ELOOP) and os.path.islink(directory):
+            raise SecretError(f'The secret store {directory} is a symbolic link; pass the directory it points to with '
+                              '--secrets-dir or PI_LAB_SECRETS_DIR') from None
+        raise
+
+
+def _check_store(fd: int, directory: Path) -> None:
+    """On the descriptor: the store belongs to the user and is open to nobody else."""
+    info = os.fstat(fd)
+    if info.st_uid != os.getuid():
+        raise SecretError(f'The secret store {directory} belongs to another user; use a directory of your own '
+                          'with --secrets-dir or PI_LAB_SECRETS_DIR')
+    mode = stat.S_IMODE(info.st_mode)
+    if mode & 0o077:
+        raise SecretError(f'The secret store {directory} is open to other users (mode {mode:04o}); run: '
+                          f'chmod 700 {shlex.quote(str(directory))}')
+
+
+def _open_store(directory: Path, created: bool = False) -> int:
+    """The checked store directory for a write. Only a directory that this process has just created gets its mode set."""
+    fd = _open_directory(directory)
+    try:
+        if created:
+            os.fchmod(fd, 0o700)
+        _check_store(fd, directory)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def read_value(name: str, store=None) -> str:
+    """The one reader of a stored key: '' when the store or the key is not there, else the checked value.
+
+    Store and file are opened without following a link. On the open descriptors, both must belong to the current
+    user and be open to nobody else, and the file must be a regular file with one link. Anything else raises
+    SecretError with the path and the command that fixes it; the value is never part of a message. A store without
+    the key is not looked at further: nothing is read from it."""
+    directory = _store(store)
+    path = directory / check_name(name)
+    try:
+        parent = _open_directory(directory)
     except (FileNotFoundError, NotADirectoryError):
         return ''
     except OSError as exc:  # a folder of the store cannot be looked at: not "no key" (Path.exists() says False or raises, by version)
-        raise SecretError(f'Secret store cannot be read: {path}: {exc.strerror or type(exc).__name__}') from None
-    _check_file(path)
-    return clean_value(path.read_text(encoding='utf-8'))
+        raise _unreadable(path, exc) from None
+    try:
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        except FileNotFoundError:
+            return ''
+        except OSError as exc:
+            _check_store(parent, directory)
+            if exc.errno == errno.ELOOP:
+                raise SecretError(f'Secret file {path} is a symbolic link; store the key again with `secrets set {name}`') from None
+            raise _unreadable(path, exc) from None
+        with os.fdopen(fd, 'rb') as handle:
+            _check_store(parent, directory)
+            info = os.fstat(handle.fileno())
+            mode = stat.S_IMODE(info.st_mode)
+            if not stat.S_ISREG(info.st_mode):
+                raise SecretError(f'Secret file {path} is not a regular file; store the key again with `secrets set {name}`')
+            if info.st_uid != os.getuid():
+                raise SecretError(f'Secret file {path} belongs to another user; store the key again with `secrets set {name}`')
+            if mode & 0o077:
+                raise SecretError(f'Secret file {path} is open to other users (mode {mode:04o}); run: '
+                                  f'chmod 600 {shlex.quote(str(path))}')
+            if info.st_nlink != 1:
+                raise SecretError(f'Secret file {path} has {info.st_nlink} names (hard links); store the key again '
+                                  f'with `secrets set {name}`')
+            body = handle.read(MAX_LEN * 4 + 1)
+    except OSError as exc:
+        raise _unreadable(path, exc) from None
+    finally:
+        os.close(parent)
+    if len(body) > MAX_LEN * 4:
+        raise SecretError(f'Secret file {path} is longer than {MAX_LEN} characters', 'invalid-secret')
+    try:
+        return clean_value(body.decode('utf-8'))
+    except UnicodeDecodeError:
+        raise SecretError(f'Secret file {path} is not UTF-8 text; store the key again with `secrets set {name}`',
+                          'invalid-secret') from None
+
+
+def read_secret(name: str, store=None) -> str:
+    return read_value(name, store)
 
 
 def write_secret(name: str, value: str, store=None) -> Path:
+    """Write the key atomically and sync file and directory. An existing store keeps its mode: a wider one is refused."""
     value = clean_value(value)
     path = secret_path(name, store)
     directory = path.parent
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if directory.is_symlink():
-        raise SecretError(f'Refusing symlinked secret directory: {directory}')
-    os.chmod(directory, 0o700)
-    tmp = directory / f'.{name}.{os.getpid()}.tmp'
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    directory.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-            handle.write(value)
-        os.replace(tmp, path)
+        os.mkdir(directory, 0o700)
+        created = True
+    except FileExistsError:
+        created = False
+    parent = _open_store(directory, created)
+    tmp = f'.{name}.{os.getpid()}.tmp'
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                handle.write(value)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
+            os.fsync(parent)
+        finally:
+            try:
+                os.unlink(tmp, dir_fd=parent)
+            except FileNotFoundError:
+                pass
     finally:
-        if tmp.exists():
-            tmp.unlink()
+        os.close(parent)
     return path
 
 

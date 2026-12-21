@@ -21,6 +21,8 @@ import stage_control as controls
 class BrokerTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
+        # The private directory of the gateway goes to gateway/ in the state directory: never the caller's own.
+        state=patch.dict('os.environ',{'PI_LAB_STATE_DIR':str(self.root/'state')});state.start();self.addCleanup(state.stop)
         self.records=[];self.absent=True;self.uncertain=False;self.config=None;self.calls=[]
         self.args=SimpleNamespace(platform='linux/arm64',uid=1)
         self.weight={'cpu_millis':1000,'memory_mib':1536,'pids_limit':512}
