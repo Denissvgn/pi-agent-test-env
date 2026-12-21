@@ -1,0 +1,2 @@
+kind: added
+Three new reference pages: `references/TROUBLESHOOTING.md` maps each blocked reason code and the environment gate's exit codes to what to do, `references/GLOSSARY.md` defines the terms used across the pages, and `references/CLEANUP.md` lists every location the tool writes to with the command that empties it. The reason-code table in the troubleshooting page is generated: `tools/render_reasons.py` keeps it current, so contributors run it after adding a reason code.
