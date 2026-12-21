@@ -99,6 +99,15 @@ server has its own separate resource budget. Read the
 
 ## First run: the Python demo
 
+With Docker and a model server running, one command does the steps below and stops at the
+first one that needs you (see the
+[one-command first run](skill/references/PROJECTS.md#one-command-first-run)); the steps
+below do the same one at a time:
+
+```bash
+python3 skill/scripts/pi_lab.py quickstart --base-url http://host.docker.internal:8000/v1
+```
+
 ### 1. Get the code and inspect the plan
 
 ```bash
