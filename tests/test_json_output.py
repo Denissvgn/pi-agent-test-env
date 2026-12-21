@@ -220,7 +220,7 @@ class FailureObjectTests(unittest.TestCase):
     def test_unexpected_exception_in_json_is_internal_with_its_code(self):
         with mock.patch.object(lab, 'status_view', side_effect=RuntimeError('first line\nsecond line')):
             with contextlib.redirect_stderr(io.StringIO()) as err:
-                self.assertEqual(lab.cli(['status', '--format', 'json']), 70)
+                self.assertEqual(lab.cli(['status', '--run', str(self.root), '--format', 'json']), 70)
         failure = json.loads(err.getvalue())
         self.assertEqual(set(failure), FAILURE_FIELDS)
         self.assertEqual(failure['status'], 'INTERNAL')
@@ -373,7 +373,8 @@ class UsageErrorTests(unittest.TestCase):
                 self.assertEqual(set(failure), FAILURE_FIELDS)
                 self.assertEqual((failure['reason'], failure['exit_code'], failure['phase']),
                                  ('invalid-arguments', 2, None))
-                self.assertEqual(failure['remedy'], reasons.remedy('invalid-arguments'))
+                words = 'env save' if argv[0] == 'env' else argv[0]
+                self.assertEqual(failure['remedy'], reasons.remedy('invalid-arguments', command=words))
                 self.assertNotIn('usage:', err)
                 self.assertNotIn('usage:', failure['message'])
 
@@ -774,12 +775,32 @@ class WatchRunPathTests(unittest.TestCase):
             self.assertEqual(lab.cmd_status(args), 0)
         self.assertEqual(count['n'], 2)
 
-    def test_plain_status_on_a_missing_path_is_unchanged(self):
+    def test_plain_status_on_a_missing_path_is_blocked_with_exit_code_2(self):
+        # It used to print UNKNOWN and exit 0, which a program cannot tell from a run it has not seen yet.
         args = lab.parser().parse_args(['status', '--run', str(self.root / 'missing')])
-        out = io.StringIO()
         with mock.patch.object(lab.time, 'sleep', side_effect=AssertionError('no polling without --watch')), \
-                contextlib.redirect_stdout(out):
-            self.assertEqual(lab.cmd_status(args), 0)
+                contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(lab.LabError) as caught:
+            lab.cmd_status(args)
+        self.assertEqual((caught.exception.reason, out.getvalue()), ('run-not-found', ''))
+        for argv, fmt in ((['status', '--run', str(self.root / 'missing')], 'text'),
+                          (['status', '--run', str(self.root / 'missing'), '--format', 'json'], 'json')):
+            with self.subTest(format=fmt):
+                err = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(err):
+                    self.assertEqual(lab.cli(argv), 2)
+                self.assertEqual(out.getvalue(), '')
+                if fmt == 'json':
+                    self.assertEqual((json.loads(err.getvalue())['reason'], json.loads(err.getvalue())['exit_code']),
+                                     ('run-not-found', 2))
+                else:
+                    self.assertIn('BLOCKED [run-not-found]', err.getvalue())
+
+    def test_a_directory_that_has_no_summary_yet_is_still_shown(self):
+        run = self.root / 'starting'
+        run.mkdir()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(lab.cmd_status(lab.parser().parse_args(['status', '--run', str(run)])), 0)
         self.assertIn('Overall Status: UNKNOWN', out.getvalue())
 
 

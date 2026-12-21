@@ -2882,10 +2882,11 @@ def print_status(view: dict, lines: list[str], args) -> None:
 
 
 def require_run_directory(args):
-    """A watch needs a run directory. A path that is not one (a mistyped path, or a directory removed mid-watch)
-    fails now, rather than waiting for a seal that cannot come. A directory without a summary yet is watched."""
+    """`status` needs a run directory. A path that is not one (a mistyped path, or a directory removed mid-watch)
+    fails with exit code 2, rather than printing UNKNOWN or waiting for a seal that cannot come. A directory
+    without a summary yet is shown, and watched."""
     if not find_run_dir(args).is_dir():
-        raise LabError('No run directory to watch: pass the run directory status printed', 'run-not-found')
+        raise LabError('No run directory at that path: pass the run directory that `run` printed', 'run-not-found')
 
 
 def cmd_status(args):
@@ -2893,8 +2894,7 @@ def cmd_status(args):
 
     The exit code of a watch is the sealed run's exit code, or 2 if the seal does not record one."""
     watch = getattr(args, 'watch', False)
-    if watch:
-        require_run_directory(args)
+    require_run_directory(args)
     view, lines = status_view(args)
     print_status(view, lines, args)
     while watch and not view['sealed']:
@@ -3650,18 +3650,41 @@ def positive_seconds(text: str) -> float:
     return value
 
 
-class ArgumentParser(argparse.ArgumentParser):
-    """argparse, with one change: under --format json a rejected command line is one failure object on stderr.
+def typed_name(token: str) -> str | None:
+    """The name of an option in a typed token, if it is a short plain one; never the value after `=`."""
+    name = token.partition('=')[0]
+    return name if re.fullmatch(r'--?[a-z][a-z-]{0,22}', name) else None
 
-    Text format keeps argparse's usage text exactly as it was."""
+
+def usage_text(message: str) -> str:
+    """The message of argparse without what the person typed: an argument that does not exist, or a value, may be a key."""
+    def unrecognized(match):
+        tokens = match.group(1).split(' ')
+        shown = [name for name in map(typed_name, tokens) if name]
+        hidden = len(tokens) - len(shown)
+        return 'unrecognized arguments: ' + ' '.join(shown + ([f'({hidden} not shown)'] if hidden else []))
+    message = re.sub(r'unrecognized arguments: (.*)\Z', unrecognized, message, flags=re.S)
+    message = re.sub(r'ambiguous option: (\S+) could match',
+                     lambda match: f'ambiguous option: {typed_name(match.group(1)) or "(not shown)"} could match', message)
+    message = re.sub(r'invalid choice: .*? \(choose from', 'invalid choice: (not shown) (choose from', message, flags=re.S)
+    message = re.sub(r'(invalid \S+ value): .*\Z', r'\1', message, flags=re.S)
+    return re.sub(r'(ignored explicit argument).*\Z', r'\1', message, flags=re.S)
+
+
+class ArgumentParser(argparse.ArgumentParser):
+    """argparse, with two changes: a rejected command line never prints what was typed after an unknown option,
+    and under --format json it is one failure object on stderr.
+
+    Text format keeps argparse's usage text."""
 
     def error(self, message):
+        message = usage_text(message)
         if OUTPUT['format'] != 'json':
             return super().error(message)
         redactor = application_credentials.Redactor(secret_store.diagnostic_secrets())
         failure = {'status': 'BLOCKED', 'reason': 'invalid-arguments', 'phase': None,
                    'message': ' '.join(failure_text(message, redactor).splitlines()),
-                   'remedy': reasons.remedy('invalid-arguments'), 'exit_code': 2}
+                   'remedy': fit_command(reasons.remedy('invalid-arguments')), 'exit_code': 2}
         print(json.dumps(redactor.value(failure), ensure_ascii=False), file=sys.stderr)
         if OUTPUT['op'] and not OUTPUT['document']:
             document = failure_document(OUTPUT['op'], failure)
@@ -3670,20 +3693,52 @@ class ArgumentParser(argparse.ArgumentParser):
         sys.exit(2)
 
 
-def command_line(tokens: list[str]) -> tuple[str, str | None]:
-    """The format and the command named on a command line, read before argparse has judged it."""
-    fmt, op, skip = 'text', None, False
+def fit_command(text: str) -> str:
+    """A remedy that points to `<command> --help`, with the command that was typed in place of the placeholder."""
+    words = ' '.join(OUTPUT.get('command') or ())
+    return text.replace('<command>', words) if words else text
+
+
+def subcommands(root) -> dict:
+    """The subparsers of a parser by name; empty for a command that has none."""
+    for action in root._actions if root is not None else ():
+        if isinstance(action, argparse._SubParsersAction):
+            return action.choices
+    return {}
+
+
+def format_option(name: str, current) -> bool:
+    """Whether the typed option name is --format: exactly, or as an abbreviation that argparse takes for it."""
+    if name == '--format':
+        return True
+    options = [option for action in current._actions for option in action.option_strings if option.startswith('--')] \
+        if current is not None else []
+    return name not in options and [option for option in options if option.startswith(name)] == ['--format']
+
+
+def command_line(tokens: list[str], root=None) -> tuple[str, str | None, list[str]]:
+    """The format, the command and the words of the command named on a command line, read before argparse has judged it.
+
+    With `root`, the parser, an abbreviated --format (`--form json`) is found as argparse reads it."""
+    fmt, op, words, skip, current = 'text', None, [], False, root
     for index, token in enumerate(tokens):
         if skip:
             skip = False
-        elif token == '--format':
-            fmt = 'json' if index + 1 < len(tokens) and tokens[index + 1] == 'json' else fmt
-            skip = True
-        elif token == '--format=json':
-            fmt = 'json'
-        elif not token.startswith('-') and op is None:
-            op = token
-    return fmt, op
+        elif token == '--':
+            break
+        elif token.startswith('--'):
+            name, equals, value = token.partition('=')
+            if format_option(name, current):
+                given = value if equals else (tokens[index + 1] if index + 1 < len(tokens) else None)
+                fmt = 'json' if given == 'json' else fmt
+                skip = not equals
+        elif not token.startswith('-'):
+            op = op or token
+            children = subcommands(current)
+            if token in children:
+                words.append(token)
+                current = children[token]
+    return fmt, op, words
 
 
 def parser():
@@ -3992,22 +4047,29 @@ class _VersionAction(argparse.Action):
 def register_command_modules(sub):
     """Let every module named in COMMAND_MODULES add its own subcommands.
 
-    A module that cannot be imported, or that has no register function, stops the
-    program with its name; a command is never dropped silently. A register that
-    exists but is not callable is a blocked run (exit code 2) that names the module.
+    A module that cannot be imported, that has no register function, whose register is not
+    callable or fails stops the program as a blocked run (exit code 2) that names the module and
+    the class of the error; a command is never dropped silently.
     """
     import importlib
     import command_modules
+
+    def cause(exc):  # an error without text still says what it is
+        return type(exc).__name__ + (f': {exc}' if str(exc) else '')
+
     for name in command_modules.COMMAND_MODULES:
         try:
             module = importlib.import_module(name)
             register = module.register
         except Exception as exc:
-            raise SystemExit(f'command module {name!r} cannot be loaded: {exc}') from exc
+            raise LabError(f'command module {name!r} cannot be loaded: {cause(exc)}', 'internal-error') from exc
         if not callable(register):
             raise LabError(f'command module {name!r} cannot be registered: its register is a '
                            f'{type(register).__name__}, not a function taking the subparsers', 'internal-error')
-        register(sub)
+        try:
+            register(sub)
+        except Exception as exc:
+            raise LabError(f'command module {name!r} cannot be registered: {cause(exc)}', 'internal-error') from exc
 
 
 def warn_platform_features(features) -> None:
@@ -4025,8 +4087,10 @@ def validate_run_args(args):
 
 def main(argv=None):
     tokens = sys.argv[1:] if argv is None else list(argv)
-    OUTPUT.update(zip(('format', 'op'), command_line(tokens)), document=False)
-    args = parser().parse_args(argv)
+    OUTPUT.update(zip(('format', 'op', 'command'), command_line(tokens)), document=False)
+    root = parser()  # a command module that cannot be loaded fails here, with the format read from the exact words
+    OUTPUT.update(zip(('format', 'op', 'command'), command_line(tokens, root)))
+    args = root.parse_args(argv)
     OUTPUT.update(format=getattr(args, 'format', 'text'), op=args.op, document=False)
     args._explicit_options={value.split('=',1)[0] for value in (sys.argv[1:] if argv is None else argv) if value.startswith('--')}
     try:cli_defaults.apply(sys.modules[__name__],args,parser,sys.argv[1:] if argv is None else argv)
@@ -4231,7 +4295,7 @@ def classify_failure(exc, phase=None) -> dict:
                 'exit_code': EXIT_NEEDS_SECRET if code == 'missing-secret' else 2,
                 'reason': code, 'phase': phase,
                 'message': diagnostic.get('message', code) if diagnostic is not None else str(exc),
-                'remedy': fields.get('remedy') or None,
+                'remedy': fit_command(fields['remedy']) if fields.get('remedy') else None,
                 # An exception the runner did not map to a cause keeps its class name on the terminal.
                 'unmapped': code == reasons.INTERNAL_ERROR and not isinstance(exc, (LabError, controls.ControlError))}
     # An unexpected exception keeps its class name on the terminal; the saved record keeps a code.
@@ -4239,16 +4303,20 @@ def classify_failure(exc, phase=None) -> dict:
             'message': str(exc), 'remedy': reasons.remedy(reasons.INTERNAL_ERROR), 'class': type(exc).__name__}
 
 
-def emit_failure(exc, *, phase=None, held_by=''):
+def emit_failure(exc, *, phase=None, held_by='', outcome=None, exit_code=None):
     """Print a redacted command failure and return its process exit code.
 
-    Text: the BLOCKED or INTERNAL line and its remedy on stderr. JSON: one object on stderr."""
+    Text: the BLOCKED or INTERNAL line and its remedy on stderr. JSON: one object on stderr.
+    A note about a command that ends otherwise gives `outcome` and `exit_code`, the status and the exit code
+    the command ends with: the line and the object carry them in place of the failure's own."""
     redactor = application_credentials.Redactor(secret_store.diagnostic_secrets())
 
     def sanitize(text):
         return failure_text(text, redactor)
 
     failure = classify_failure(exc, phase)
+    if exit_code is not None:
+        failure = {**failure, 'status': outcome or failure['status'], 'exit_code': exit_code}
     if json_output():
         if failure['kind'] == 'admission':
             held_by = _busy_holder({**failure['diagnostic'], 'error_digest': outcomes.error_digest(exc)}, exc)
@@ -4314,15 +4382,24 @@ def cli_failure(exc, phase=None):
     return code
 
 
+def interruption() -> dict:
+    """The classified failure of a command that an interrupt or a termination signal stopped."""
+    return {'kind': 'interrupted', 'status': 'INTERRUPTED', 'exit_code': 130, 'reason': 'interrupted', 'phase': None,
+            'message': 'Interrupted', 'remedy': reasons.remedy('interrupted')}
+
+
 @secret_store.diagnostic_scope()
 def cli(argv=None):
-    OUTPUT.update(format='text', op=None, document=False, short_key=False)
+    OUTPUT.update(format='text', op=None, command=(), document=False, short_key=False)
     try:
         return main(argv)
     except KeyboardInterrupt:
         if json_output():
-            print(json.dumps({'status': 'INTERRUPTED', 'reason': None, 'phase': None, 'message': 'Interrupted',
-                              'remedy': None, 'exit_code': 130}), file=sys.stderr)
+            failure = interruption()
+            print(json.dumps({key: failure[key] for key in ('status', 'reason', 'phase', 'message', 'remedy', 'exit_code')}),
+                  file=sys.stderr)
+            if OUTPUT['op'] and not OUTPUT['document'] and (document := failure_document(OUTPUT['op'], failure)) is not None:
+                emit_document(document)
         else:
             print('INTERRUPTED', file=sys.stderr)
         return 130

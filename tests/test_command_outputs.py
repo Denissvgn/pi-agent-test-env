@@ -1,0 +1,585 @@
+"""Every command with --format json ends in one document or one failure object, whatever the ending.
+
+The commands come from the parser, so a command that is added needs a row here before the suite passes. Each
+row says where the command documents a refusal, a usage error and an interrupt: `both` (one document on stdout
+and the failure object on stderr), `stdout` (the document only) or `stderr` (the failure object only). Most
+checks run in this process with an empty PATH (no Docker), a private HOME and private XDG_*, PI_LAB_* variables;
+the real signals go to a child process that this module starts and ends. No container, no model endpoint.
+"""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+TESTS = Path(__file__).resolve().parent
+ROOT = TESTS.parent
+SCRIPTS = ROOT / 'skill' / 'scripts'
+for _path in (str(SCRIPTS), str(ROOT / 'skill' / 'runtime'), str(TESTS)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import command_modules
+import delegate
+import pi_lab as lab
+import quickstart
+import run_changes
+import runs_command
+import fake_docker
+import test_dry_run_matches_launches as dry
+import test_json_output as sibling
+
+FAILURE_FIELDS = {'status', 'reason', 'phase', 'message', 'remedy', 'exit_code'}
+# A value that looks like a key. It is made here and belongs to nothing.
+INVENTED = ('sk-' + 'invented-', 'a1b2c3d4e5f60718')
+KEYS = [INVENTED[0] + INVENTED[1] + str(index) for index in range(5)]
+# The commands whose document is printed on stdout when the command line is rejected.
+DOCUMENT_ON_USAGE_ERROR = ('doctor', 'ensure-image', 'preflight', 'smoke', 'run', 'delegate')
+
+# (where a refusal is documented, argument words of a command line that is refused, exit code, where an interrupt is
+# documented). A refusal needs no Docker, no model and no file that this module does not make.
+MISSING = '{root}/missing'
+ROWS = {
+    ('env', 'new-session'): (None, [], None, 'stderr'),
+    ('env', 'status'): ('stdout', [], 2, 'stderr'),
+    ('env', 'confirm'): ('stdout', [], 2, 'stderr'),
+    ('env', 'discover'): ('stdout', ['--base-url', 'ftp://nowhere/v1'], 2, 'stderr'),
+    ('env', 'save'): ('stdout', ['--base-url', 'http://127.0.0.1:1/v1', '--model', 'm', '--context-window', '1000',
+                                 '--max-tokens', '100'], 2, 'stderr'),
+    ('env', 'check'): ('stdout', [], 10, 'stderr'),
+    ('env', 'clear'): (None, [], None, 'stderr'),
+    ('env', 'path'): (None, [], None, 'stderr'),
+    ('env', 'list'): ('stdout', ['--catalog-dir', '{root}/afile'], 2, 'stderr'),
+    ('env', 'inspect'): ('stdout', ['--id', 'nosuch'], 2, 'stderr'),
+    ('env', 'register'): ('stdout', ['--id', 'x', '--config', MISSING + '.json'], 2, 'stderr'),
+    ('env', 'update'): ('stdout', ['--id', 'x', '--config', MISSING + '.json', '--expected-revision', '1'], 2, 'stderr'),
+    ('env', 'revoke'): ('stdout', ['--id', 'x', '--expected-revision', '1'], 2, 'stderr'),
+    ('env', 'delete'): ('stdout', ['--id', 'x', '--expected-revision', '1'], 2, 'stderr'),
+    ('doctor',): ('stdout', ['--skip-network'], 2, 'both'),
+    ('ensure-image',): ('both', [], 2, 'both'),
+    ('preflight',): ('both', [], 2, 'both'),
+    ('smoke',): ('both', [], 2, 'both'),
+    ('run',): ('both', [], 2, 'both'),
+    ('status',): ('stderr', ['--run', MISSING], 2, 'stderr'),
+    ('defaults', 'show'): ('both', ['--config', MISSING + '.json'], 2, 'stderr'),
+    ('delegate',): ('both', ['--project', '{root}/project', '--task', 'x', '--check', 'true'], 2, 'both'),
+    ('quickstart',): ('both', [], 2, 'stderr'),
+    ('diff',): ('both', ['--run', MISSING], 2, 'both'),
+    ('apply',): ('both', ['--project', '{root}/project', '--run', MISSING], 2, 'both'),
+    ('runs', 'list'): (None, [], None, 'both'),
+    ('runs', 'show'): ('both', ['nosuch'], 2, 'both'),
+    ('runs', 'prune'): ('both', [], 2, 'both'),
+}
+# Commands whose success needs no Docker and no model: their command line, and what stdout then holds.
+SUCCESS = {
+    ('env', 'new-session'): ([], 'bare'),
+    ('env', 'path'): ([], 'bare'),
+    ('env', 'list'): ([], 'document'),
+    ('env', 'clear'): ([], 'document'),
+    ('defaults', 'show'): ([], 'document'),
+    ('runs', 'list'): ([], 'document'),
+    ('runs', 'prune'): (['--keep', '1'], 'document'),
+    ('status',): (['--run', '{root}/results/run-fixture'], 'document'),
+}
+# The success of the others needs Docker or a project run: the test of this suite that proves it (file, test).
+SUCCESS_EVIDENCE = {
+    ('doctor',): ('test_json_output', 'test_doctor_document_carries_schema_type_and_v411_fields'),
+    ('ensure-image',): ('test_json_output', 'test_ensure_image_reuse_prints_receipt_document_on_stdout'),
+    ('preflight',): ('test_json_output', 'test_success_path_has_the_v411_fields_and_schema'),
+    ('smoke',): ('test_json_output', 'test_smoke_prints_one_run_result_with_v411_fields'),
+    ('run',): ('test_run_validation', 'test_a_dry_run_through_the_command_line_needs_no_docker'),
+    ('delegate',): ('test_delegate', 'test_a_passing_run_prints_the_document_and_leaves_report_and_patch'),
+    ('quickstart',): ('test_quickstart', 'test_one_document_with_the_seven_steps_and_their_results'),
+    ('diff',): ('test_run_changes', 'test_json_document_and_failed_run'),
+    ('apply',): ('test_run_changes', 'test_the_command_line_finds_the_latest_run'),
+    ('runs', 'show'): ('test_runs_command', 'test_show_prints_the_status_view_of_a_run_by_id_latest_or_directory'),
+}
+# The commands of the saved environment and of the catalog, which succeed on files of this module's temporary home.
+ENVIRONMENT_COMMANDS = {('env', 'save'), ('env', 'status'), ('env', 'confirm'), ('env', 'check'), ('env', 'discover'),
+                        ('env', 'inspect'), ('env', 'register'), ('env', 'update'), ('env', 'revoke'), ('env', 'delete')}
+PROFILE = ROOT / 'skill' / 'assets' / 'inference-profile.example.json'
+
+
+def json_commands():
+    """The words of every command whose parser has --format, read from the parser."""
+    found = []
+
+    def walk(parser, words):
+        children = lab.subcommands(parser)
+        for name, child in children.items():
+            walk(child, words + (name,))
+        if not children and any('--format' in action.option_strings for action in parser._actions):
+            found.append(words)
+    walk(lab.parser(), ())
+    return found
+
+
+class Isolated(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        for name in ('home', 'empty', 'project'):
+            (self.root / name).mkdir()
+        (self.root / 'afile').write_text('x')
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith(('PI_APP_', 'PI_LAB_', 'XDG_')) and key not in ('PI_API_KEY', 'DOCKER_HOST', 'PATH')}
+        env.update(HOME=str(self.root / 'home'), PATH=str(self.root / 'empty'),
+                   XDG_CONFIG_HOME=str(self.root / 'xdg-config'), XDG_STATE_HOME=str(self.root / 'xdg-state'),
+                   XDG_DATA_HOME=str(self.root / 'xdg-data'), PI_LAB_SECRETS_DIR=str(self.root / 'secrets'),
+                   PI_LAB_RESULTS_DIR=str(self.root / 'results'), PI_LAB_LOCK_FILE=str(self.root / 'lease'))
+        patch = mock.patch.dict(os.environ, env, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def fill(self, words):
+        return [word.format(root=self.root) for word in words]
+
+    def invoke(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(lab.OUTPUT), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                mock.patch.object(lab.secret_store, 'has_terminal', return_value=False):
+            try:
+                code = lab.cli(argv)
+            except SystemExit as stop:
+                code = stop.code
+        return code, out.getvalue(), err.getvalue()
+
+    def one(self, text, what):
+        """The one JSON object that a stream holds: two documents in a row, or text around one, do not parse."""
+        try:
+            value = json.loads(text)
+        except ValueError:
+            self.fail(f'{what} is not exactly one JSON document: {text[:300]!r}')
+        self.assertIsInstance(value, dict, what)
+        return value
+
+    def failure_object(self, text, code):
+        failure = self.one(text, 'stderr')
+        self.assertEqual(set(failure), FAILURE_FIELDS)
+        self.assertEqual(failure['exit_code'], code)
+        return failure
+
+
+class TableCoversTheParserTests(unittest.TestCase):
+    def test_every_command_with_a_format_option_has_a_row_and_success_evidence(self):
+        commands = set(json_commands())
+        self.assertEqual(commands, set(ROWS), 'a command was added or removed: give it a row')
+        self.assertEqual(commands, set(SUCCESS) | set(SUCCESS_EVIDENCE) | ENVIRONMENT_COMMANDS)
+        self.assertFalse(set(SUCCESS) & set(SUCCESS_EVIDENCE))
+
+    def test_the_success_evidence_names_tests_that_exist(self):
+        for words, (module, name) in sorted(SUCCESS_EVIDENCE.items()):
+            with self.subTest(command=' '.join(words)):
+                text = (TESTS / f'{module}.py').read_text(encoding='utf-8')
+                self.assertIn(f'    def {name}(self', text)
+
+
+class UsageErrorTests(Isolated):
+    FORMS = (['--format', 'json'], ['--format=json'], ['--form', 'json'], ['--fo=json'], ['--f', 'json'])
+
+    def test_a_usage_error_is_one_failure_object_also_when_format_is_abbreviated(self):
+        for words in json_commands():
+            for form in self.FORMS:
+                argv = [*words, *form, '--no-such-option']
+                with self.subTest(argv=' '.join(argv)):
+                    code, out, err = self.invoke(argv)
+                    self.assertEqual(code, 2)
+                    failure = self.failure_object(err, 2)
+                    self.assertEqual((failure['reason'], failure['phase']), ('invalid-arguments', None))
+                    self.assertNotIn('usage:', err)
+                    if words[0] in DOCUMENT_ON_USAGE_ERROR:
+                        self.assertEqual(self.one(out, 'stdout').get('exit_code'), 2)
+                    else:
+                        self.assertEqual(out, '')
+
+    def test_the_remedy_of_a_usage_error_names_the_command_that_was_typed(self):
+        for words in json_commands():
+            with self.subTest(command=' '.join(words)):
+                _, _, err = self.invoke([*words, '--form', 'json', '--no-such-option'])
+                remedy = json.loads(err)['remedy']
+                self.assertIn(f'pi_lab.py" {" ".join(words)} --help', remedy)
+                self.assertNotIn('--project', remedy)
+                self.assertNotIn('--plan', remedy)
+
+    def test_an_option_that_is_not_the_format_is_not_taken_for_it(self):
+        # `--for` fits only --format here, but a value that is not json leaves the text format in place.
+        code, out, err = self.invoke(['status', '--form', 'text', '--no-such-option'])
+        self.assertEqual((code, out), (2, ''))
+        self.assertTrue(err.startswith('usage: '), err)
+
+    def test_an_ambiguous_abbreviation_is_a_usage_error_under_json(self):
+        code, out, err = self.invoke(['doctor', '--pro', 'x', '--format', 'json'])
+        self.assertEqual((code, self.failure_object(err, 2)['reason']), (2, 'invalid-arguments'))
+
+    def test_the_text_format_keeps_the_usage_text(self):
+        for argv in (['status', '--no-such-option'], ['doctor', '--no-such-option']):
+            with self.subTest(argv=argv):
+                code, out, err = self.invoke(argv)
+                self.assertEqual((code, out), (2, ''))
+                self.assertTrue(err.startswith('usage: '), err)
+                self.assertIn('error: unrecognized arguments: --no-such-option', err)
+
+
+class UnknownArgumentTests(Isolated):
+    """A key that was pasted into an unknown argument is not echoed by the usage error."""
+
+    def lines(self, words):
+        key, other, third, fourth, fifth = KEYS
+        return [
+            [*words, '--no-such-option', f'--api-key={key}', other],
+            [*words, '--api-key', key, third],
+            [*words, other],
+            [*words, f'--{third}', fourth],
+            [*words, f'--format={fifth}'],
+            [*words, '--format', fifth],
+            [*words, f'--no-such-flag={key}'],
+        ]
+
+    def test_no_unknown_argument_is_printed_in_either_format_for_any_command(self):
+        for words in json_commands():
+            for extra in ([], ['--format', 'json'], ['--form=json']):
+                for argv in self.lines(words):
+                    with self.subTest(argv=' '.join(argv).replace(KEYS[0], 'KEY0')):
+                        code, out, err = self.invoke([*argv[:len(words)], *extra, *argv[len(words):]])
+                        self.assertEqual(code, 2)
+                        for key in KEYS:
+                            self.assertNotIn(key, out + err)
+                        self.assertNotIn(INVENTED[1], out + err)
+
+    def test_the_values_of_known_options_that_argparse_rejects_are_not_printed(self):
+        key = KEYS[0]
+        for argv in (['doctor', '--lock-wait-seconds', key], ['doctor', f'--skip-network={key}'],
+                     ['doctor', f'--pro={key}'], [key], ['status', '--interval', key, '--watch']):
+            for extra in ([], ['--format', 'json']):
+                with self.subTest(argv=[word.replace(key, 'KEY') for word in argv], extra=extra):
+                    code, out, err = self.invoke([*argv, *extra])
+                    self.assertEqual(code, 2)
+                    self.assertNotIn(key, out + err)
+
+    def test_what_stays_is_the_name_of_the_unknown_option_and_the_count_of_the_rest(self):
+        _, _, err = self.invoke(['status', '--format', 'json', '--no-such-option', f'--api-key={KEYS[0]}', KEYS[1]])
+        message = json.loads(err)['message']
+        self.assertEqual(message, 'unrecognized arguments: --no-such-option --api-key (1 not shown)')
+
+
+class OutcomeTableTests(Isolated):
+    def test_a_refusal_is_documented_where_the_table_says(self):
+        for words, (channel, argv, code, _) in sorted(ROWS.items()):
+            if channel is None:
+                continue
+            with self.subTest(command=' '.join(words)):
+                got, out, err = self.invoke([*words, '--format', 'json', *self.fill(argv)])
+                self.assertEqual(got, code)
+                if channel in ('stdout', 'both'):
+                    self.assertEqual(self.one(out, 'stdout').get('exit_code', got), got)
+                else:
+                    self.assertEqual(out, '')
+                if channel in ('stderr', 'both'):
+                    self.failure_object(err, got)
+                else:
+                    self.assertEqual(err, '')
+
+    def test_a_refusal_with_an_abbreviated_format_is_the_same_as_with_the_whole_word(self):
+        for words, (channel, argv, code, _) in sorted(ROWS.items()):
+            if channel is None:
+                continue
+            with self.subTest(command=' '.join(words)):
+                whole = self.invoke([*words, '--format', 'json', *self.fill(argv)])
+                short = self.invoke([*words, '--fo=json', *self.fill(argv)])
+                self.assertEqual(whole[0], short[0])
+                self.assertEqual((whole[1] == '', whole[2] == ''), (short[1] == '', short[2] == ''))
+
+    def test_a_command_that_can_succeed_offline_prints_one_document_or_one_bare_value(self):
+        sibling.sealed_run(self.root)
+        for words, (argv, kind) in sorted(SUCCESS.items()):
+            with self.subTest(command=' '.join(words)):
+                code, out, err = self.invoke([*words, '--format', 'json', *self.fill(argv)])
+                self.assertEqual((code, err), (0, ''))
+                if kind == 'document':
+                    self.one(out, 'stdout')
+                else:
+                    self.assertEqual(len(out.splitlines()), 1)
+                    self.assertRaises(ValueError, json.loads, out)
+
+    def test_the_commands_of_the_environment_and_the_catalog_print_one_document_when_they_succeed(self):
+        catalog = ['--catalog-dir', str(self.root / 'catalog')]
+        save = ['--no-verify', '--base-url', 'http://host.docker.internal:1/v1', '--model', 'm', '--context-window', '1000',
+                '--max-tokens', '100', '--session', 's1']
+        steps = [(('env', 'save'), save), (('env', 'status'), ['--session', 's1', '--no-check']),
+                 (('env', 'confirm'), ['--session', 's2']), (('env', 'check'), []), (('env', 'discover'), ['--base-url', 'http://127.0.0.1:1/v1']),
+                 (('env', 'register'), ['--id', 'one', '--config', str(PROFILE), *catalog]),
+                 (('env', 'inspect'), ['--id', 'one', *catalog]),
+                 (('env', 'update'), ['--id', 'one', '--expected-revision', '1', '--config', str(PROFILE), *catalog]),
+                 (('env', 'revoke'), ['--id', 'one', '--expected-revision', '2', *catalog]),
+                 (('env', 'register'), ['--id', 'two', '--config', str(PROFILE), *catalog]),
+                 (('env', 'delete'), ['--id', 'two', '--expected-revision', '1', *catalog])]
+        self.assertEqual({words for words, _ in steps}, ENVIRONMENT_COMMANDS)
+        with mock.patch.dict(os.environ, {'PI_API_KEY': 'invented-test-value'}), \
+                mock.patch.object(lab.lab_env, 'health_check', return_value={'models': 1}), \
+                mock.patch.object(lab.lab_env, 'discover', return_value={'models': []}):
+            repeatable = {('env', 'status'), ('env', 'confirm'), ('env', 'check'), ('env', 'discover')}
+            runs = [(step, ['--format', 'json']) for step in steps]
+            runs += [(step, ['--fo=json']) for step in steps if step[0] in repeatable]
+            for (words, argv), form in runs:
+                with self.subTest(command=' '.join(words), form=form):
+                    code, out, err = self.invoke([*words, *form, *argv])
+                    self.assertEqual((code, err), (0, ''), out)
+                    self.one(out, 'stdout')
+
+    def test_an_interrupt_is_documented_where_the_table_says(self):
+        for words, (_, argv, _, channel) in sorted(ROWS.items()):
+            with self.subTest(command=' '.join(words)), contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(lab, 'execute', side_effect=KeyboardInterrupt))
+                code, out, err = self.invoke([*words, '--format', 'json', *self.fill(argv)])
+                self.assertEqual(code, 130)
+                failure = self.failure_object(err, 130)
+                self.assertEqual((failure['status'], failure['reason']), ('INTERRUPTED', 'interrupted'))
+                self.assertTrue(failure['remedy'])
+                if words[0] in DOCUMENT_ON_USAGE_ERROR:
+                    document = self.one(out, 'stdout')
+                    self.assertEqual(document.get('exit_code'), 130)
+                    self.assertIn('INTERRUPTED', (document.get('status'), document.get('outcome')))
+                else:
+                    self.assertEqual(out, '')
+
+    def test_a_command_that_makes_its_own_document_makes_it_once_when_it_is_interrupted(self):
+        seams = {('delegate',): (delegate, 'delegate'), ('diff',): (run_changes, 'show'),
+                 ('apply',): (run_changes, 'apply_run'), ('runs', 'list'): (runs_command, 'list_runs'),
+                 ('runs', 'show'): (runs_command, 'show_run'), ('runs', 'prune'): (runs_command, 'prune_runs')}
+        for words, (module, name) in sorted(seams.items()):
+            _, argv, _, channel = ROWS[words]
+            with self.subTest(command=' '.join(words)), mock.patch.object(module, name, side_effect=KeyboardInterrupt):
+                code, out, err = self.invoke([*words, '--fo=json', *self.fill(argv)])
+                self.assertEqual(code, 130)
+                self.failure_object(err, 130)
+                document = self.one(out, 'stdout')
+                self.assertEqual(document['exit_code'], 130)
+                self.assertIn('INTERRUPTED', (document.get('status'), document.get('outcome')))
+                if 'reason' in document:
+                    self.assertEqual(document['reason'], 'interrupted')
+
+    def test_quickstart_and_the_defaults_report_leave_the_failure_object_only_when_interrupted(self):
+        with mock.patch.object(quickstart.Quickstart, '__call__', side_effect=KeyboardInterrupt):
+            code, out, err = self.invoke(['quickstart', '--format', 'json'])
+        self.assertEqual((code, out), (130, ''))
+        self.failure_object(err, 130)
+
+
+class ChildSignalTests(unittest.TestCase):
+    """Real signals, sent to a child process that this test started: its own process id and no other."""
+
+    DRIVER = '''
+import os, signal, sys, time
+signal.alarm(60)  # no handler: the default action ends a hung child
+sys.path.insert(0, {scripts!r})
+import pi_lab, resources
+def wait(*arguments, **options):
+    open(os.environ['READY_FILE'], 'w').write('ready')
+    time.sleep(50)
+    raise SystemExit('the signal never came')
+setattr(pi_lab, {seam!r}, wait)
+resources.install_interrupt_handlers()
+sys.exit(pi_lab.cli(sys.argv[1:]))
+'''
+    COMMANDS = (('doctor', 'cmd_doctor', 'doctor_report'), ('preflight', 'preflight_only', 'preflight_report'),
+                ('ensure-image', 'ensure_image', 'image_receipt'))
+
+    def test_a_signal_during_doctor_preflight_and_ensure_image_leaves_one_document_and_one_object(self):
+        for command, seam, kind in self.COMMANDS:
+            for sent in (signal.SIGINT, signal.SIGTERM):
+                with self.subTest(command=command, signal=sent.name), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory).resolve()
+                    (root / 'home').mkdir()
+                    (root / 'empty').mkdir()
+                    env = {key: value for key, value in os.environ.items()
+                           if not key.startswith(('PI_APP_', 'PI_LAB_', 'XDG_')) and key not in ('PI_API_KEY', 'DOCKER_HOST', 'PATH')}
+                    env.update(HOME=str(root / 'home'), PATH=str(root / 'empty'), XDG_CONFIG_HOME=str(root / 'c'),
+                               XDG_STATE_HOME=str(root / 's'), XDG_DATA_HOME=str(root / 'd'), PYTHONDONTWRITEBYTECODE='1',
+                               PI_LAB_SECRETS_DIR=str(root / 'secrets'), PI_LAB_RESULTS_DIR=str(root / 'results'),
+                               PI_LAB_LOCK_FILE=str(root / 'lease'), READY_FILE=str(root / 'ready'),
+                               PYTHONPATH=str(SCRIPTS))
+                    program = self.DRIVER.format(scripts=str(SCRIPTS), seam=seam)
+                    with (root / 'out').open('w') as out, (root / 'err').open('w') as err:
+                        child = subprocess.Popen([sys.executable, '-c', program, command, '--format', 'json'], env=env,
+                                                 stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+                        try:
+                            deadline = time.monotonic() + 40
+                            while not (root / 'ready').exists() and child.poll() is None and time.monotonic() < deadline:
+                                time.sleep(0.05)
+                            self.assertTrue((root / 'ready').exists(), (root / 'err').read_text())
+                            child.send_signal(sent)
+                            code = child.wait(timeout=40)
+                        finally:
+                            if child.poll() is None:
+                                child.kill()
+                                child.wait()
+                    self.assertEqual(code, 130, (root / 'err').read_text())
+                    document = json.loads((root / 'out').read_text())
+                    self.assertEqual((document['document_type'], document['status'], document['reason'], document['exit_code']),
+                                     (kind, 'INTERRUPTED', 'interrupted', 130))
+                    failure = json.loads((root / 'err').read_text())
+                    self.assertEqual(set(failure), FAILURE_FIELDS)
+                    self.assertEqual((failure['status'], failure['reason'], failure['exit_code']), ('INTERRUPTED', 'interrupted', 130))
+
+    def test_the_text_format_prints_the_word_and_no_document(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {'HOME': directory}), \
+                mock.patch.object(lab, 'execute', side_effect=KeyboardInterrupt), mock.patch.dict(lab.OUTPUT), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(lab.cli(['doctor']), 130)
+        self.assertEqual((out.getvalue(), err.getvalue()), ('', 'INTERRUPTED\n'))
+
+
+class RunInterruptTests(unittest.TestCase):
+    """A run that has started is sealed INTERRUPTED: exit 2, one document, no failure object (not 130 and `interrupted`).
+
+    A real signal goes to a child process that this test starts, while the launch of its agent stage is under way
+    (the fake docker of tests/fake_docker.py; no container, no model)."""
+
+    PRELUDE = '''
+import os, signal, sys, time
+sys.path.insert(0, {scripts!r})
+import pi_lab, resources
+resources.install_interrupt_handlers()
+signal.alarm(120)  # no handler: the default action ends a hung child
+real = pi_lab.stream_run
+def stall(argv, *arguments, **options):
+    if '/opt/pi-lab/worker.py' in argv and argv[argv.index('/opt/pi-lab/worker.py') + 1:][:1] == ['agent']:
+        open(os.environ['READY_FILE'], 'w').write('ready')
+        time.sleep(100)
+    return real(argv, *arguments, **options)
+pi_lab.stream_run = stall
+'''
+
+    def test_a_signal_during_the_agent_stage_leaves_one_interrupted_document_and_exit_code_2(self):
+        for sent in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=sent.name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                for name in ('home', 'project', 'secrets'):
+                    (root / name).mkdir()
+                (root / 'secrets').chmod(0o700)
+                (root / 'project' / 'SPEC.md').write_text('specification')
+                (root / 'plan.json').write_text(json.dumps(dry.PLAN))
+                (root / 'endpoint.json').write_text(json.dumps(dry.ENDPOINT))
+                _, state, environment = fake_docker.install(root)
+                env = {key: value for key, value in os.environ.items()
+                       if not key.startswith(('PI_APP_', 'PI_LAB_', 'XDG_')) and key not in ('PI_API_KEY', 'DOCKER_HOST', 'PATH')}
+                env.update(PYTHONPATH=str(SCRIPTS), PYTHONDONTWRITEBYTECODE='1', HOME=str(root / 'home'),
+                           FIXTURE_ENDPOINT_API_KEY='fixture-key-0123456789abcdef', READY_FILE=str(root / 'ready'), **environment)
+                program = self.PRELUDE.format(scripts=str(SCRIPTS)) + fake_docker.WRAPPER.format(scripts=str(SCRIPTS))
+                argv = ['run', '--project', str(root / 'project'), '--plan', str(root / 'plan.json'), '--endpoint',
+                        str(root / 'endpoint.json'), '--results-dir', str(root / 'results'), '--lock-file', str(root / 'lease'),
+                        '--secrets-dir', str(root / 'secrets'), '--format', 'json']
+                with (root / 'out').open('w') as out, (root / 'err').open('w') as err:
+                    child = subprocess.Popen([sys.executable, '-c', program, *argv], env=env, stdin=subprocess.DEVNULL,
+                                             stdout=out, stderr=err)
+                    try:
+                        deadline = time.monotonic() + 60
+                        while not (root / 'ready').exists() and child.poll() is None and time.monotonic() < deadline:
+                            time.sleep(0.05)
+                        self.assertTrue((root / 'ready').exists(), (root / 'err').read_text())
+                        child.send_signal(sent)
+                        code = child.wait(timeout=60)
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                            child.wait()
+                self.assertEqual(code, 2, (root / 'err').read_text())
+                document = json.loads((root / 'out').read_text())
+                self.assertEqual((document['document_type'], document['status'], document['exit_code'], document['sealed']),
+                                 ('run_result', 'INTERRUPTED', 2, True))
+                self.assertEqual((root / 'err').read_text(), '')
+
+
+class ModuleErrorTests(Isolated):
+    """A command module that cannot be loaded is a blocked run (exit code 2) that names the module."""
+
+    def with_module(self, name, source):
+        directory = self.root / 'modules'
+        directory.mkdir(exist_ok=True)
+        (directory / f'{name}.py').write_text(source, encoding='utf-8')
+        patches = (mock.patch.object(sys, 'path', [str(directory), *sys.path]),
+                   mock.patch.object(command_modules, 'COMMAND_MODULES', (name,)),
+                   mock.patch.dict(sys.modules))
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        sys.modules.pop(name, None)
+
+    def blocked(self, argv, name, *words):
+        code, out, err = self.invoke(argv)
+        self.assertEqual(code, 2, err)
+        self.assertTrue(err.startswith('BLOCKED [internal-error]'), err)
+        self.assertNotIn('Traceback', err)
+        self.assertIn(repr(name), err)
+        for word in words:
+            self.assertIn(word, err)
+        return out, err
+
+    def test_a_module_that_is_not_there_exits_2_and_names_itself(self):
+        with mock.patch.object(command_modules, 'COMMAND_MODULES', ('module_that_is_not_there',)):
+            self.blocked(['status'], 'module_that_is_not_there', 'ModuleNotFoundError')
+
+    def test_an_import_error_without_text_still_says_what_it_is(self):
+        self.with_module('silent_import_error', 'raise ImportError()\n')
+        self.blocked(['status'], 'silent_import_error', 'ImportError')
+
+    def test_a_module_whose_register_takes_no_argument_exits_2_and_names_itself(self):
+        self.with_module('register_without_argument', 'def register():\n    pass\n')
+        self.blocked(['status'], 'register_without_argument', 'TypeError')
+
+    def test_a_module_whose_register_fails_exits_2_and_names_itself(self):
+        self.with_module('register_that_fails', 'def register(subparsers):\n    raise KeyError("boom")\n')
+        self.blocked(['status'], 'register_that_fails', 'KeyError', 'boom')
+
+    def test_a_module_that_is_not_callable_still_exits_2(self):
+        self.with_module('register_that_is_a_number', 'register = 5\n')
+        self.blocked(['status'], 'register_that_is_a_number', 'int')
+
+    def test_the_failure_is_one_object_under_json_and_the_command_keeps_its_document(self):
+        self.with_module('register_without_argument', 'def register():\n    pass\n')
+        code, out, err = self.invoke(['doctor', '--format', 'json'])
+        self.assertEqual(code, 2)
+        failure = self.failure_object(err, 2)
+        self.assertEqual(failure['reason'], 'internal-error')
+        self.assertIn("'register_without_argument'", failure['message'])
+        self.assertEqual(self.one(out, 'stdout')['document_type'], 'doctor_report')
+
+    def test_the_process_exits_with_2(self):
+        directory = self.root / 'modules'
+        directory.mkdir()
+        (directory / 'register_without_argument.py').write_text('def register():\n    pass\n', encoding='utf-8')
+        program = ("import sys, command_modules\n"
+                   "command_modules.COMMAND_MODULES = ('register_without_argument',)\n"
+                   "import pi_lab\n"
+                   "sys.exit(pi_lab.cli(['status']))\n")
+        env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': os.pathsep.join((str(directory), str(SCRIPTS)))}
+        done = subprocess.run([sys.executable, '-c', program], env=env, capture_output=True, text=True, timeout=60,
+                              stdin=subprocess.DEVNULL)
+        self.assertEqual((done.returncode, done.stdout), (2, ''), done.stderr)
+        self.assertIn("command module 'register_without_argument'", done.stderr)
+
+
+class StatusOfAMissingRunTests(Isolated):
+    def test_a_directory_that_does_not_exist_is_blocked_with_exit_code_2_in_both_formats(self):
+        for extra in ([], ['--format', 'json'], ['--watch', '--interval', '0.01']):
+            with self.subTest(extra=extra):
+                code, out, err = self.invoke(['status', '--run', str(self.root / 'missing'), *extra])
+                self.assertEqual((code, out), (2, ''))
+                self.assertIn('run-not-found', err)
+
+    def test_a_file_in_place_of_the_directory_is_blocked_too(self):
+        code, out, err = self.invoke(['status', '--run', str(self.root / 'afile'), '--format', 'json'])
+        self.assertEqual((code, out), (2, ''))
+        self.assertEqual(self.failure_object(err, 2)['reason'], 'run-not-found')
+
+
+if __name__ == '__main__':
+    unittest.main()
