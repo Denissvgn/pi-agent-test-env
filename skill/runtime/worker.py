@@ -730,7 +730,7 @@ def acknowledge_steering(outbox_dir, steer_id, status='active'):
 
 
 def agent_pi_arguments(config,task,home,thinking_args,profile_context=None):
-    selected = release_contracts.contract(task.get('pi_release', '0.87.1'))
+    selected = release_contracts.contract(task['pi_release'])
     boundary_ext = '/opt/pi-lab/workspace-boundary.mjs'
     base_args = ['pi', '--provider', 'local-lab', '--model', config['model'],
                  '--mode', 'json', '--print', '--offline',
@@ -891,9 +891,6 @@ def agent(config, task):
                 limited = True
             if limited and p.poll() is None:
                 os.killpg(p.pid, signal.SIGKILL)
-
-            # Check dynamic limits
-            sync_dynamic_limits(inbox_dir, task)
 
             # Update heartbeat periodically (~1s)
             if now_mono - last_hb_time >= 1.0:

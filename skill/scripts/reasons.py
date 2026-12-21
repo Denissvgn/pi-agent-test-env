@@ -681,7 +681,10 @@ TABLE = (
     Reason('state-directory-earlier-name', CONFIGURATION,
            'A per-user state or configuration directory has the earlier name, or both names exist.',
            ('Follow the remedy of the doctor row for your case. Never rename, move or delete either directory or create '
-            'the current-name one by hand. Details: references/HARNESSES.md, "Earlier and current names".')),
+            'the current-name one by hand. Details: references/HARNESSES.md, "Earlier and current names".')),    Reason('gateway-python-unsupported', INFRASTRUCTURE,
+           'The Python of the image lacks private http.client members that the inference gateway uses.',
+           ('Rebuild the image from the bundled Dockerfile so that it ships a supported Python, then run '
+            '`ensure-image` again. The message names the missing members and the Python version.')),
 )
 
 
