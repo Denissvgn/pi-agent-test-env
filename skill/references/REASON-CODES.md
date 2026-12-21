@@ -76,7 +76,7 @@ printed it already) with the same status and reason; `env`, `status`, `quickstar
 the object only. This holds for every command except a run that has started: `run`, `smoke` and `delegate`
 seal it as `INTERRUPTED`, exit with code 2 and print one document and no failure object, as the run
 documents say. The `run_result` of an interrupted run has therefore two shapes: sealed, `INTERRUPTED` with
-exit code 2, for a run that had started; unsealed, `INTERRUPTED` with exit code 130, reason `interrupted` and
+exit code 2, for a run that had started; unsealed, `INTERRUPTED` with exit code 130, `infrastructure.reason` `interrupted` and
 `persistence` `unavailable`, for a signal that came before the run had made its evidence directory.
 `status` of a run directory that does not exist is blocked with reason `run-not-found` and
 exit code 2, with or without `--watch`. A command module that cannot be loaded, or whose
