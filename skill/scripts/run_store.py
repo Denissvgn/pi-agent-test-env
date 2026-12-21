@@ -4,8 +4,9 @@ Everything here works on open directory descriptors and never follows a link: a 
 or removed as a link, and a name that turns into a link between two steps is refused. A removal first
 renames the run directory to a hidden name and removes its seal (result.json, identity.json); only then does
 it empty the tree. A run that is only half removed therefore has neither a run name nor a seal, and the next
-prune finishes it. Nothing in this module takes a lease or reads a clock for the caller: `Context` holds
-what the caller observed.
+prune finishes it. Before the rename a marker beside the hidden name records which directory prune hid, and it
+goes last: a directory that only has such a name is never touched. Nothing in this module takes a lease or
+reads a clock for the caller: `Context` holds what the caller observed.
 
 `disk_bytes` is the space the tree occupies: the blocks that lstat reports (512 bytes each) for every
 directory, file and link below and including the directory, a file with several names counted once. It
@@ -30,6 +31,7 @@ OPEN_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 RECORD_LIMIT = 8 * 1024 * 1024
 MAX_DEPTH = 200
 HUSK = re.compile(r'\.pruning-[0-9a-f]{32}')
+MARKER = re.compile(r'\.pruning-[0-9a-f]{32}\.json')  # beside a hidden run: prune hid that directory itself
 TOLERANCE = 300  # seconds that two timestamps of one run may disagree before the host clock is not trusted
 
 # Why a run is never removed, as the report words it. A run with any of these is "protected".
@@ -288,7 +290,10 @@ def drop_score_copy(args, attempt, name, note=None):
         record['failed'].append({'name': name, 'error': cause})
         keep_score_copy(attempt, name, 'removal-failed')
         if note:
-            if cause in ('too-deep', 'unreadable', 'other-device', 'changed'):
+            if proof_binds(attempt.root) is not False:
+                advice = (f'leave {name} and the rest of the run directory as they are: later runs under the same '
+                          'lease check its files and refuse to start when one of them changed')
+            elif cause in ('too-deep', 'unreadable', 'other-device', 'changed'):
                 advice = (f'remove {name} from the run directory yourself: `runs prune` leaves a run whose tree '
                           'it cannot read in full')
             else:
@@ -385,6 +390,38 @@ def _read_registry(lease):
         return 'ok', [json.dumps(record) for record in records if _holds(record)]
     except Exception as exc:  # whatever fails while the registry is read: its records are not known
         return 'unknown', type(exc).__name__
+
+
+def proof_binds(root):
+    """Whether an owner proof covers the run directory `root`: True, False, or None when that cannot be told.
+
+    Such a proof records every file of the directory, and every later run under its lease refuses to start
+    once one of them was added, changed or removed. It belongs to an application-helper record of the
+    registry of a lease that a stage of the run names. Nothing is created or changed."""
+    try:
+        fd = os.open(os.path.realpath(root), os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return None
+    try:
+        found, known = read_stages(fd)
+    finally:
+        os.close(fd)
+    if not known:
+        return None
+    import ownership_registry
+    here = os.path.realpath(root)
+    for lease in sorted({os.path.realpath(value['admission_lock_file']) for value in found}):
+        registry = Path(lease + '.registry')
+        if not _present(registry):
+            continue
+        try:
+            records = ownership_registry.Registry(registry, create=False).load(observe=True)
+        except Exception:  # whatever fails while the registry is read: its records are not known
+            return None
+        if any(record.get('application_helper') is True and isinstance(record.get('runroot'), str)
+               and os.path.realpath(record['runroot']) == here for record in records):
+            return True
+    return False
 
 
 def _holds(record):
@@ -789,8 +826,11 @@ def listing(context, measure=True):
     for name in sorted(os.listdir(context.results_fd)):
         if name == 'latest':
             continue
-        if HUSK.fullmatch(name):
-            partial.append(name)
+        if HUSK.fullmatch(name) or MARKER.fullmatch(name):
+            if HUSK.fullmatch(name) and _ours(context, name):
+                partial.append(name)
+            elif not MARKER.fullmatch(name) or _marker(context, name[:-5])[0] not in ('ours', 'empty'):
+                other += 1  # not hidden by prune: left alone like every other entry
             continue
         run = examine(name, context, measure)
         if run is None:
@@ -817,6 +857,78 @@ def _restore(context, husk, name):
     return True
 
 
+def _marker(context, husk):
+    """(state, identity) of the marker beside `husk`: absent, empty, foreign, or ours with (device, inode)."""
+    try:
+        fd = os.open(husk + '.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=context.results_fd)
+    except FileNotFoundError:
+        return 'absent', None
+    except OSError:
+        return 'foreign', None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+            return 'foreign', None
+        data = os.read(fd, 4097)
+    finally:
+        os.close(fd)
+    if not data:
+        return 'empty', None  # a prune that was killed while it wrote it: it hid nothing yet
+    try:
+        value = json.loads(data)
+    except (ValueError, RecursionError):
+        return 'foreign', None
+    if (isinstance(value, dict) and set(value) == {'schema', 'document_type', 'hidden_as', 'device', 'inode'}
+            and value['schema'] == 1 and value['document_type'] == 'run_prune_marker' and value['hidden_as'] == husk
+            and type(value['device']) is int and type(value['inode']) is int):
+        return 'ours', (value['device'], value['inode'])
+    return 'foreign', None
+
+
+def _mark(context, husk, ident):
+    """Before a run is hidden as `husk`: the marker that says prune hid the directory `ident` (device, inode)."""
+    body = json.dumps({'schema': 1, 'document_type': 'run_prune_marker', 'hidden_as': husk,
+                       'device': ident[0], 'inode': ident[1]}).encode()
+    fd = os.open(husk + '.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=context.results_fd)
+    try:
+        os.write(fd, body)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _unmark(context, husk):
+    """Remove the marker of `husk` once nothing is hidden under that name; one that stays goes with the next prune."""
+    try:
+        os.unlink(husk + '.json', dir_fd=context.results_fd)
+    except OSError:
+        pass
+
+
+def _ours(context, husk):
+    """Whether prune hid the directory that is `husk` now: its marker names this very directory."""
+    state, ident = _marker(context, husk)
+    try:
+        info = os.stat(husk, dir_fd=context.results_fd, follow_symlinks=False)
+    except OSError:
+        return False
+    return state == 'ours' and stat.S_ISDIR(info.st_mode) and (info.st_dev, info.st_ino) == ident
+
+
+def hidden(context):
+    """The hidden names that a prune left to finish: its own hidden directories, and markers left without one."""
+    names = set()
+    for name in os.listdir(context.results_fd):
+        if HUSK.fullmatch(name) and _ours(context, name):
+            names.add(name)
+        elif MARKER.fullmatch(name) and _marker(context, name[:-5])[0] in ('ours', 'empty'):
+            try:
+                os.stat(name[:-5], dir_fd=context.results_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                names.add(name[:-5])
+    return sorted(names)
+
+
 def _hidden(message, husk):
     error = StoreError(message, 'partial')
     error.partial = husk
@@ -826,24 +938,25 @@ def _hidden(message, husk):
 def finish_partial(context, names, removed, restored):
     """Finish the removals that were cut short, or give back a run that was hidden but is whole.
 
-    A hidden directory that still has its result.json lost nothing: it gets its run name back (its
-    identity.json names it), and the rules decide again whether it goes. Every other one is emptied and
-    removed. Returns the failures, one row each: whatever is wrong with one of them never stops the others."""
+    Only a directory that prune hid itself is touched: its marker names that very directory. Anything else
+    with such a name is left alone, and a marker whose directory is gone is removed. A hidden directory that
+    still has its result.json lost nothing: it gets its run name back (its identity.json names it), and the
+    rules decide again whether it goes. Every other one is emptied and removed. Returns the failures, one row
+    each: whatever is wrong with one of them never stops the others."""
     failed = []
 
     def refuse(name, error, message):
         failed.append({'id': name, 'error': error, 'message': message, 'left': name})
     for name in names:
         try:
-            info = os.stat(name, dir_fd=context.results_fd, follow_symlinks=False)
-            if stat.S_ISLNK(info.st_mode):
-                refuse(name, 'link', f'{name} is a link and not a run that was hidden: remove the link yourself '
-                                     '(`rm` on its name, without a slash at the end); what it points to stays')
+            try:
+                info = os.stat(name, dir_fd=context.results_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                if _marker(context, name)[0] in ('ours', 'empty'):
+                    _unmark(context, name)  # killed before the rename or after the removal: nothing is hidden
                 continue
-            if not stat.S_ISDIR(info.st_mode) or info.st_uid != context.uid or info.st_dev != context.device:
-                refuse(name, 'not-ours', f'{name} is no directory of this user on this file system, so it is '
-                                         'not touched: remove it yourself if it is yours to remove')
-                continue
+            if not _ours(context, name):
+                continue  # not hidden by prune
             child = _open_child(context.results_fd, name, info)
             try:
                 try:
@@ -862,6 +975,7 @@ def finish_partial(context, names, removed, restored):
                 with resources.deferred_interrupts():
                     if _restore(context, name, run_id):
                         restored.append(run_id)
+                        _unmark(context, name)
                     else:
                         refuse(name, 'whole-run-hidden', f'{name} is the whole run {run_id}, which cannot be given its '
                                                          'name back: something else has the name, or the rename failed')
@@ -869,6 +983,7 @@ def finish_partial(context, names, removed, restored):
             with resources.deferred_interrupts():
                 remove_entry(context.results_fd, name)
                 removed.append(name)  # inside: a signal that was held is raised only after this line
+                _unmark(context, name)
         except Exception as exc:
             cause = exc.reason if isinstance(exc, StoreError) else error_name(exc)
             refuse(name, cause, f'{name} could not be finished or given back ({cause})')
@@ -915,9 +1030,19 @@ def _remove_run(context, chosen, done):
             raise StoreError(f'{chosen.name} changed since it was looked at: {exc}', 'changed') from None
         with resources.deferred_interrupts():
             husk = '.pruning-' + uuid.uuid4().hex
+            # The marker first: a prune that is killed after the rename finds what it hid by the marker, never
+            # by a name alone, and leaves a directory that someone else gave such a name alone.
+            try:
+                _mark(context, husk, chosen.ident)
+            except OSError as exc:
+                if not isinstance(exc, FileExistsError):  # not ours to remove
+                    _unmark(context, husk)
+                raise StoreError(f'{chosen.name} cannot be marked for removal, so it is left whole ({error_name(exc)})',
+                                 error_name(exc)) from None
             try:
                 os.rename(chosen.name, husk, src_dir_fd=context.results_fd, dst_dir_fd=context.results_fd)
             except OSError as exc:
+                _unmark(context, husk)
                 raise StoreError(f'{chosen.name} cannot be renamed, so it is left whole ({error_name(exc)})',
                                  error_name(exc)) from None
             # From here the run has a hidden name and still its seal.
@@ -930,6 +1055,7 @@ def _remove_run(context, chosen, done):
             if not same:
                 # Another object had the name, or the check failed: put the object back and touch nothing.
                 if _restore(context, husk, chosen.name):
+                    _unmark(context, husk)
                     raise StoreError(f'{chosen.name} was replaced while it was removed', 'changed')
                 raise _hidden(f'{chosen.name} could not be put back and is left whole, hidden as {husk}', husk)
             begun = Run(name=chosen.name, path='')
@@ -937,6 +1063,7 @@ def _remove_run(context, chosen, done):
             if begun.protected:
                 # An apply began after the look and could not be kept out by a lock: give the name back.
                 if _restore(context, husk, chosen.name):
+                    _unmark(context, husk)
                     raise StoreError(f'an apply of {chosen.name} has begun: it is left whole', 'changed')
                 raise _hidden(f'an apply of {chosen.name} has begun and the run could not be put back: it is whole, '
                               f'hidden as {husk}; the next prune gives it its name back', husk)
@@ -944,6 +1071,7 @@ def _remove_run(context, chosen, done):
                 os.unlink('result.json', dir_fd=fd)
             except OSError as exc:
                 if _restore(context, husk, chosen.name):  # still sealed and whole: give it its name back
+                    _unmark(context, husk)
                     raise StoreError(f'the seal of {chosen.name} cannot be removed ({error_name(exc)})',
                                      error_name(exc)) from None
                 raise _hidden(f'the seal of {chosen.name} cannot be removed ({error_name(exc)}) and the run could '
@@ -962,6 +1090,7 @@ def _remove_run(context, chosen, done):
             except OSError as exc:
                 raise _hidden(f'{chosen.name} is only partly removed ({error_name(exc)}); it is hidden as {husk}',
                               husk) from None
+            _unmark(context, husk)
             done.append(chosen)
     finally:
         if fd is not None:

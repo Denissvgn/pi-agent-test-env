@@ -363,7 +363,9 @@ the run directory with its reason: `keep-score-copies`, `cleanup-unconfirmed`,
 `cancelled-cleanup-unconfirmed` or `removal-failed`. A copy that cannot be removed never changes how
 the run ends; it stays and is named on stderr with what to do: remove it yourself, or fix the cause
 and let `runs prune` remove it with the run (a run whose tree `runs prune` cannot read in full is not
-removed by it).
+removed by it). When an owner proof covers the run directory (a run with an application helper, such as
+native tool budgets), the note says to leave the copy and the run as they are instead: later runs under
+the same lease check every file of that directory and refuse to start when one of them changed.
 
 `result.json` carries `disk_bytes`, the space the run directory took when it was sealed: the blocks
 (512 bytes each, as `lstat` reports them) of every directory, file and link below and including the
@@ -536,6 +538,7 @@ and writes nothing, not even `apply.json`:
 | Reason | Refused |
 | --- | --- |
 | `run-not-sealed`, `run-not-applicable` | a run that has not ended; an in-place, smoke or compiled run, or one without a change record |
+| `run-owner-proof` | a run whose directory an owner proof covers, or one for which that cannot be told: `apply.json` would stop later runs under its lease. Take the change with `diff --patch FILE` instead |
 | `run-not-passed` | any status but `PASS` (also `ASSISTED` and `RECOVERED`), unless `--allow-failed` is given |
 | `change-record-invalid` | a record that is missing, damaged or contradicts the sealed result |
 | `workspace-changed` | a copy that differs from the record, for example edited after the run; also a file that the run could not read and so recorded as deleted |
@@ -654,7 +657,8 @@ A removal goes through open directory descriptors below the results directory an
 link inside a run is removed as a link, a directory that is replaced by a link or another directory
 while it is read is refused, and a mount point inside a run is refused before anything is changed. Before
 the first rename nothing of the run is changed, not even a permission. Then it renames the directory to
-a hidden name (`.pruning-` and 32 hex digits), removes `result.json` and `identity.json`, and only then
+a hidden name (`.pruning-` and 32 hex digits), after a marker beside it (the same name with `.json`)
+that records which directory it hides, removes `result.json` and `identity.json`, and only then
 repairs the permissions of the tree that it condemned, empties it and removes the directory. Signals are
 held until the run in hand is gone, so an interrupt leaves whole runs, or none.
 
@@ -668,7 +672,9 @@ and `runs prune` say that the runs were not read: in JSON what is counted by rea
 `RUNNING`.
 
 A process that is killed outright can leave one hidden directory that has no seal and is no run; `runs
-list` names it and the next `runs prune --yes` finishes it. A step that the system refuses (a results
+list` names it and the next `runs prune --yes` finishes it, whatever step the kill came at. Prune knows
+such a directory by its marker, which names that very directory; a directory that only has such a name
+is another entry and is never touched. A step that the system refuses (a results
 directory without write permission, a file of another user, an input/output error) fails that run only:
 it is one row under `failed` with the errno name (`EACCES`, `EIO`, ...) or `partial`, the command goes on
 with the other selected runs, and ends with exit code 2 and `prune-incomplete` (on stderr `INCOMPLETE
@@ -677,7 +683,7 @@ it was read, or that another command works on, is not a failure: it is listed un
 code 0. After the first rename the run is given its name back if a step fails; if even that is refused, it
 stays whole, with its seal, under its hidden name (`left` in the row), and the next `runs prune --yes`
 gives it its name back (`partial_restored`) instead of removing it. A hidden directory that can be neither
-finished nor given back (its `identity.json` is damaged, its name is taken, it is a link) is one row under `failed`, with
+finished nor given back (its `identity.json` is damaged, its name is taken) is one row under `failed`, with
 its name under `left`, and never stops the other runs. Hard links lose only their name in the
 run.
 

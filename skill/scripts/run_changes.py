@@ -27,6 +27,7 @@ import change_diff
 from diagnostics import LabError
 import provenance
 import resources
+import run_store
 import workspace_patch
 
 RECORD_LIMIT = 256 * 1024 * 1024
@@ -772,6 +773,7 @@ def apply_run(lab, args, report):
 
 def _apply_run(lab, args, report):
     run = load_run(lab, args)
+    check_unbound(run)
     project = project_path(lab, args, run)
     report.update(run_id=run.result.get('run_id'), run_dir=str(run.root), run_status=run.result.get('status'),
                   project=str(project), omitted=run.omitted)
@@ -802,6 +804,15 @@ def _apply_run(lab, args, report):
             workspace.listings.clear()
             check_all(lab, run, project, tree, workspace)
         write_changes(lab, run, project, tree, workspace, steps, report)
+
+
+def check_unbound(run: Run):
+    """apply.json goes into the run directory: never into one that an owner proof covers, as later runs check it."""
+    bound = run_store.proof_binds(run.root)
+    if bound is not False:
+        raise LabError('An owner proof covers every file of this run directory, so apply writes nothing there: later '
+                       'runs under its lease would refuse to start' if bound else 'Whether an owner proof covers '
+                       'this run directory cannot be told, so apply writes nothing there', 'run-owner-proof')
 
 
 def count_text(counts: dict) -> str:

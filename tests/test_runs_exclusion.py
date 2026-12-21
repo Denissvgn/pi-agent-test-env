@@ -34,6 +34,16 @@ def child_environment():
             'PYTHONDONTWRITEBYTECODE': '1'}
 
 
+def mark(husk):
+    """The marker that prune writes before it hides a run, for a directory that a test hides by hand."""
+    fd = os.open(husk.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        info = os.stat(husk, follow_symlinks=False)
+        run_store._mark(argparse.Namespace(results_fd=fd), husk.name, (info.st_dev, info.st_ino))
+    finally:
+        os.close(fd)
+
+
 def prune_process(store, *options, fmt='json', timeout=120):
     """A real `runs prune` in a child process."""
     return subprocess.run([sys.executable, str(fixtures.ROOT / 'scripts' / 'pi_lab.py'), 'runs', 'prune', *options,
@@ -166,6 +176,7 @@ class ReportTests(Case):
         husk = self.store.results / ('.pruning-' + 'a' * 32)
         husk.mkdir()
         (husk / 'x').write_text('x')
+        mark(husk)
         real = run_store.remove_entry
 
         def signalled(parent_fd, name):
@@ -244,6 +255,7 @@ class ReportTests(Case):
         self.sealed_store()
         husk = self.store.results / ('.pruning-' + 'c' * 32)
         husk.mkdir()
+        mark(husk)
         with mock.patch.object(run_store, 'listing', side_effect=KeyboardInterrupt):
             code, out, err = self.store.cli('runs', 'prune', '--keep', '0', '--yes', '--lock-file', str(self.store.lease))
         self.assertEqual(code, 130)
@@ -255,8 +267,11 @@ class HiddenDirectoryTests(Case):
     def test_the_failure_line_of_an_incomplete_prune_says_incomplete_as_the_report_does(self):
         runs = self.sealed(3, start=20)
         self.store.latest(runs[-1])
-        hidden = self.store.results / ('.pruning-' + 'd' * 32)
-        os.symlink(self.top, hidden)
+        hidden = self.store.results / ('.pruning-' + 'd' * 32)  # whole, but no run id: it cannot be given back
+        hidden.mkdir()
+        (hidden / 'result.json').write_text('{}')
+        (hidden / 'identity.json').write_text('{}')
+        mark(hidden)
         code, out, err = self.store.cli('runs', 'prune', '--keep', '1', '--yes', '--lock-file', str(self.store.lease))
         self.assertEqual(code, 2)
         self.assertIn('Removed ' + runs[0].name, out)
@@ -267,7 +282,7 @@ class HiddenDirectoryTests(Case):
             code, document, out, err = self.store.prune('--keep', '1', '--yes')
         self.assertEqual((document['status'], json.loads(err)['status']), ('BLOCKED', 'BLOCKED'))
 
-    def test_a_hidden_name_that_is_a_link_is_named_with_the_way_out_and_never_followed(self):
+    def test_a_hidden_name_that_is_a_link_is_left_alone_and_never_followed(self):
         runs = self.sealed(2, start=20)
         self.store.latest(runs[-1])
         outside = self.top / 'outside'
@@ -275,13 +290,15 @@ class HiddenDirectoryTests(Case):
         (outside / 'precious').write_text('mine')
         hidden = self.store.results / ('.pruning-' + 'e' * 32)
         os.symlink(outside, hidden)
+        info = os.stat(outside)  # a marker that names what the link points to does not make it prune's
+        fd = os.open(self.store.results, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        run_store._mark(argparse.Namespace(results_fd=fd), hidden.name, (info.st_dev, info.st_ino))
         code, out, err = self.store.cli('runs', 'prune', '--keep', '0', '--yes', '--lock-file', str(self.store.lease))
-        self.assertEqual(code, 2)
-        self.assertRegex(out, f'Not removed {hidden.name}: .*remove the link yourself')
+        self.assertEqual(code, 0, out + err)
+        self.assertIn('Removed ' + runs[0].name, out)
         self.assertEqual((outside / 'precious').read_text(), 'mine')
-        hidden.unlink()  # what the row says
-        code, document, out, err = self.store.prune('--keep', '0', '--yes')
-        self.assertEqual((code, document['status']), (0, 'PRUNED'))
+        self.assertTrue(hidden.is_symlink())
 
     def test_without_a_latest_link_a_hidden_directory_is_never_the_run_of_another_command(self):
         runs = self.sealed(2, start=20)
@@ -307,11 +324,13 @@ class HiddenDirectoryTests(Case):
                 self.store.latest(latest)
                 husk, cut_short = (self.store.results / ('.pruning-' + letter * 32) for letter in 'ab')
                 first.rename(husk)
+                mark(husk)
                 if damage is None:
                     (husk / 'identity.json').unlink()
                 else:
                     (husk / 'identity.json').write_text(damage)
                 second.rename(cut_short)
+                mark(cut_short)
                 (cut_short / 'result.json').unlink()
                 before = tree(husk)
                 code, document, out, err = self.store.prune('--keep', '0', '--yes')
