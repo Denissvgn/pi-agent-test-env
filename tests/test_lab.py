@@ -13,6 +13,8 @@ from unittest import mock
 
 ROOT = (Path(__file__).resolve().parents[1] / 'skill')
 sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import contract_fixture
 import pi_lab as lab
 from evidence import analyze
 
@@ -48,7 +50,7 @@ class EvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'events.jsonl'
             p.write_text(''.join(json.dumps(x) + '\n' for x in (events() if ev is None else ev)))
-            return analyze(p, 'test-model', ['read'] if required is None else required, exit_code)
+            return analyze(p, 'test-model', ['read'] if required is None else required, exit_code, release='0.87.1')
 
     def test_complete_protocol_fixture(self):
         r = self.run_events()
@@ -98,7 +100,7 @@ class EvidenceTests(unittest.TestCase):
     def test_invalid_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'bad'; p.write_text('not json\n')
-            self.assertFalse(analyze(p, 'm', [], 0)['agent_invocation_verified'])
+            self.assertFalse(analyze(p, 'm', [], 0, release='0.87.1')['agent_invocation_verified'])
 
     def test_unicode_separator_is_not_record_break(self):
         ev = events(); final_event(ev)['message']['content'][0]['text'] = 'a\u2028b'
@@ -306,14 +308,14 @@ class ImagePolicyTests(unittest.TestCase):
                                        '--reuse', 'pi-workspace:chromium', '--uid', '1000'])
     def test_reuse_existing_target_without_build(self):
         with mock.patch.object(lab, 'require_host', return_value={}), \
-             mock.patch.object(lab, 'probe_image', return_value={'id': 'sha256:unit', 'capabilities': {'pi': '0.87.1'}}), \
+             mock.patch.object(lab, 'probe_image', return_value={'id': 'sha256:unit', 'capabilities': contract_fixture.capabilities(pi='0.87.1')}), \
              mock.patch.object(lab.subprocess, 'run') as build:
             self.assertEqual(lab.ensure_image(self.args())['action'], 'reused')
             build.assert_not_called()
 
     def test_reuse_candidate_and_alias(self):
         with mock.patch.object(lab, 'require_host', return_value={}), \
-             mock.patch.object(lab, 'probe_image', side_effect=[lab.LabError('missing'), {'id':'sha256:unit','capabilities':{'pi':'0.87.1'}}]), \
+             mock.patch.object(lab, 'probe_image', side_effect=[lab.LabError('missing'), {'id':'sha256:unit','capabilities':contract_fixture.capabilities(pi='0.87.1')}]), \
              mock.patch.object(lab, 'command') as cmd:
             r = lab.ensure_image(self.args())
             self.assertEqual(r['action'], 'reused')
@@ -331,7 +333,7 @@ class ImagePolicyTests(unittest.TestCase):
         a.platform = 'linux/arm64'
         a.pi_version = '0.87.1'  # A synthetic fixture, not a release claim.
         with mock.patch.object(lab, 'require_host', return_value={}), \
-             mock.patch.object(lab, 'probe_image', return_value={'id':'sha256:unit','capabilities':{'pi':'0.87.1'}}), \
+             mock.patch.object(lab, 'probe_image', return_value={'id':'sha256:unit','capabilities':contract_fixture.capabilities(pi='0.87.1')}), \
              mock.patch.object(lab, 'limited_build', return_value={'argv': ['fixture']}) as build:
             r = lab.ensure_image(a)
             self.assertEqual(r['action'], 'built')

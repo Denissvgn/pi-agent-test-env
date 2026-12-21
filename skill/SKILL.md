@@ -254,7 +254,8 @@ Never use another model/provider as a silent fallback.
 ## Qualify a trusted image and real tool use
 
 Probing an image executes its programs. Review provenance, native architecture, volumes and baked environment first. A
-familiar tag is not compatibility evidence. Use finite budgets from [RESOURCES.md](references/RESOURCES.md).
+familiar tag is not compatibility evidence. An image must meet [IMAGE-CONTRACT.md](references/IMAGE-CONTRACT.md); `ensure-image`
+and `doctor --probe-image` check it. Use finite budgets from [RESOURCES.md](references/RESOURCES.md).
 Low-impact policy requests 1 CPU, 2 GiB, 256 PIDs and 1 advisory job; memory+swap equals memory. Requests are capped
 against Docker allocation. The LLM server's resource budget is separate. Same-user host admission serializes owners.
 Ordinary runs retain serial stages; explicit schema-2 collections admit at most two independent trials under one

@@ -159,6 +159,7 @@ SITES = {
     ('input_rules.py', 'replace', "f'${{{name}}} is not expanded: the name says that the variable holds a"): (('invalid-endpoint',), ('configuration',)),
     ('input_rules.py', 'replace', "f'Export {name} or replace the template value before running'"): (('invalid-endpoint',), ('configuration',)),
     ('input_rules.py', 'require_key_name', 'key_name_refusal(name)'): (('invalid-endpoint',), ('configuration',)),
+    ('pi_lab.py', 'require_image_contract', 'image_contract.violation_message(document)'): (('image-contract-violated',), ('configuration',)),
     ('pi_lab.py', 'require_lease_outside_project', "'The host admission lock must remain outside the project'"): (('path-inside-project',), ('configuration',)),
     ('pi_lab.py', '_cmd_extend_budget', "'wait-seconds must be finite and 0..10'"): (('invalid-arguments',), ('configuration',)),
     ('pi_lab.py', '_cmd_patch_session', "'No safe host writer lease recorded; patching unsupported'"): (('unsafe-workspace-patch',), ('configuration',)),

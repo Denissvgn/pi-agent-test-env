@@ -33,7 +33,9 @@ An environment contract is a trusted host-side JSON file:
 Probes are offline and key-free. Optional `stdout_regex` enforces a version/output
 contract. They run in addition to baseline Pi/Node/Python/Git/Bash/ripgrep checks.
 They are executable trusted input, not safe to copy blindly from untrusted tasks.
-This contract verifies a supplied image; it does not install missing toolchains.
+This contract verifies a supplied image; it does not install missing toolchains. What the runner does to
+every container, and what any image must provide (tools open to every uid, a read-only root, no `VOLUME`),
+is on [IMAGE-CONTRACT.md](IMAGE-CONTRACT.md); `ensure-image` and `doctor --probe-image` check it.
 
 The stock image provides Node 24, Debian Python with venv support and ripgrep.
 From 4.9.1 it also installs a pinned, checksum-verified upstream `fd` 10.5.0

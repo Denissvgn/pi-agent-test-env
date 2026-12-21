@@ -15,6 +15,8 @@ from unittest import mock
 ROOT = (Path(__file__).resolve().parents[1] / 'skill')
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'runtime'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import contract_fixture
 import pi_lab as lab
 import builder
 import release_contracts
@@ -36,7 +38,7 @@ def pinned_capabilities(release=None, **validators):
     entry = release_contracts.entry(release)
     found = {field: [entry[field]['version']] if entry[field] else [] for field in release_contracts.VALIDATOR_PACKAGES}
     found.update(validators)
-    return {'pi': release, 'validators': found}
+    return contract_fixture.capabilities(pi=release, validators=found)
 
 
 class PinTests(unittest.TestCase):

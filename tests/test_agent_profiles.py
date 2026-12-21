@@ -95,7 +95,7 @@ let result=null;if(tools.has('fixture_lookup'))result=await tools.get('fixture_l
 console.log(JSON.stringify({entries,result,active}));
 ''')
         sys.path.insert(0,str(ROOT/'runtime'));import worker
-        argv=worker.agent_pi_arguments({'model':'test-model'},{'tools':context['allowed_tools']},self.root,['--thinking','off'],context)
+        argv=worker.agent_pi_arguments({'model':'test-model'},{'tools':context['allowed_tools'],'pi_release':'0.87.1'},self.root,['--thinking','off'],context)
         result=subprocess.run(['node',str(program),str(self.root/'context.json'),argv[argv.index('--tools')+1]],capture_output=True,text=True,timeout=5)
         self.assertEqual(result.returncode,0,result.stderr)
         return context,json.loads(result.stdout)
@@ -146,10 +146,10 @@ console.log(JSON.stringify({entries,result,active}));
             if event.get('type')=='tool_execution_end':event['result']=result['result']
         fixture[1:1]=result['entries']
         path=self.root/'complete.jsonl';path.write_text('\n'.join(json.dumps(e) for e in fixture))
-        evidence=analyze(path,'test-model',['fixture_lookup'],0,allowed_tools=['fixture_lookup'])
+        evidence=analyze(path,'test-model',['fixture_lookup'],0,release='0.87.1',allowed_tools=['fixture_lookup'])
         self.assertTrue(evidence['agent_invocation_verified'],evidence['errors'])
         observation=profiles.observed(path,{**context,'asset_root':str(self.root/'profile')});self.assertEqual(observation['errors'],[])
-        denied=analyze(path,'test-model',[],0,allowed_tools=['read']);self.assertFalse(denied['agent_invocation_verified'])
+        denied=analyze(path,'test-model',[],0,release='0.87.1',allowed_tools=['read']);self.assertFalse(denied['agent_invocation_verified'])
         fixture=[e for e in fixture if e.get('type')!='entry_appended'];path.write_text('\n'.join(json.dumps(e) for e in fixture))
-        self.assertTrue(analyze(path,'test-model',['fixture_lookup'],0,allowed_tools=['fixture_lookup'])['agent_invocation_verified'])
+        self.assertTrue(analyze(path,'test-model',['fixture_lookup'],0,release='0.87.1',allowed_tools=['fixture_lookup'])['agent_invocation_verified'])
         self.assertTrue(profiles.observed(path,{**context,'asset_root':str(self.root/'profile')})['errors'])

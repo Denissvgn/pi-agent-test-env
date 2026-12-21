@@ -12,7 +12,7 @@ sys.path.insert(0, str(SKILL/'runtime'))
 import release_contracts
 
 
-def definitions(image, release='0.87.1'):
+def definitions(image, release):
     release_contracts.contract(release)
     common={'schema':1,'name':'slug-baseline','baseline':'baseline','repetitions':2,
             'cases':[{'name':'slug','project':str(HERE/'project'),'plan':str(HERE/'application.plan.json')},
