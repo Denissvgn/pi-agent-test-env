@@ -190,15 +190,15 @@ campaign launches. The processes that run only `docker`, or call the library in-
 
 | Key | Commands that take it |
 |---|---|
-| `image` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run`, `browser-check` |
-| `platform` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run`, `browser-check` |
-| `profile` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run` |
-| `resources` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run`, `browser-check` |
-| `host_gateway` | `ensure-image`, `preflight`, `smoke`, `run`, `browser-check` |
-| `results_dir` | `preflight`, `smoke`, `run`, `status`, `extend-budget`, `steer`, `patch-session`, `browser-check`, `leftovers`, `cleanup`, `diff`, `apply`, `report`, `runs list`, `runs show`, `runs prune` |
-| `network` | `preflight`, `smoke`, `run` |
-| `exclude` | `smoke`, `run` |
-| `session` | `doctor`, `preflight`, `smoke`, `run` |
+| `image` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run`, `browser-check`, `delegate` |
+| `platform` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run`, `browser-check`, `delegate` |
+| `profile` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run`, `delegate` |
+| `resources` | `doctor`, `ensure-image`, `preflight`, `smoke`, `run`, `browser-check`, `delegate` |
+| `host_gateway` | `ensure-image`, `preflight`, `smoke`, `run`, `browser-check`, `delegate` |
+| `results_dir` | `preflight`, `smoke`, `run`, `status`, `extend-budget`, `steer`, `patch-session`, `browser-check`, `leftovers`, `cleanup`, `delegate`, `diff`, `apply`, `report`, `runs list`, `runs show`, `runs prune` |
+| `network` | `preflight`, `smoke`, `run`, `delegate` |
+| `exclude` | `smoke`, `run`, `delegate` |
+| `session` | `doctor`, `preflight`, `smoke`, `run`, `delegate` |
 
 `browser-check` always uses the browser profile. `ensure-image --pi-version X` without an image names the image
 `pi-agent-tests:core-X`, and `ensure-image --reuse OLD` without an image, which gives the reused image the built-in

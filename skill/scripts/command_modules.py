@@ -7,6 +7,7 @@ Keep one name per line, in alphabetical order.
 """
 COMMAND_MODULES: tuple[str, ...] = (
     'cli_defaults',
+    'delegate',
     'init_plan',
     'registry_compaction',
     'run_changes',

@@ -605,14 +605,14 @@ class Commands(Isolated):
 
     def test_the_table_of_commands_is_the_one_in_the_parser(self):
         table = cli_defaults.table(pi_lab.parser())
-        self.assertEqual(table['image'], ['doctor', 'ensure-image', 'preflight', 'smoke', 'run', 'browser-check'])
-        self.assertEqual(table['profile'], ['doctor', 'ensure-image', 'preflight', 'smoke', 'run'])
-        self.assertEqual(table['session'], ['doctor', 'preflight', 'smoke', 'run'])
-        self.assertEqual(table['exclude'], ['smoke', 'run'])
-        self.assertEqual(table['network'], ['preflight', 'smoke', 'run'])
-        self.assertEqual(table['host_gateway'], ['ensure-image', 'preflight', 'smoke', 'run', 'browser-check'])
+        self.assertEqual(table['image'], ['doctor', 'ensure-image', 'preflight', 'smoke', 'run', 'browser-check', 'delegate'])
+        self.assertEqual(table['profile'], ['doctor', 'ensure-image', 'preflight', 'smoke', 'run', 'delegate'])
+        self.assertEqual(table['session'], ['doctor', 'preflight', 'smoke', 'run', 'delegate'])
+        self.assertEqual(table['exclude'], ['smoke', 'run', 'delegate'])
+        self.assertEqual(table['network'], ['preflight', 'smoke', 'run', 'delegate'])
+        self.assertEqual(table['host_gateway'], ['ensure-image', 'preflight', 'smoke', 'run', 'browser-check', 'delegate'])
         self.assertEqual(table['results_dir'], ['preflight', 'smoke', 'run', 'status', 'extend-budget', 'steer', 'patch-session',
-                                                'browser-check', 'leftovers', 'cleanup', 'diff', 'apply', 'report', 'runs list',
+                                                'browser-check', 'leftovers', 'cleanup', 'delegate', 'diff', 'apply', 'report', 'runs list',
                                                 'runs show', 'runs prune'])
         self.assertEqual(table['platform'], table['resources'])
         for key, commands in table.items():
@@ -835,7 +835,7 @@ class RealCommandLine(Isolated):
         self.assertEqual(keys['results_dir']['source'], 'user-file')
         self.assertEqual(keys['platform']['source'], 'built-in')
         self.assertEqual(keys['exclude']['patterns'][0]['source'], 'project-file')
-        self.assertEqual(keys['session']['commands'], ['doctor', 'preflight', 'smoke', 'run'])
+        self.assertEqual(keys['session']['commands'], ['doctor', 'preflight', 'smoke', 'run', 'delegate'])
         self.assertEqual(document['document_type'], 'defaults_report')
         self.assertEqual(document['status'], 'SHOWN')
         text = self.process(['defaults', 'show'])
