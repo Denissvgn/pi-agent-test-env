@@ -211,7 +211,7 @@ class SmokeModeTests(unittest.TestCase):
             with mock.patch.object(service.Server, 'serve_forever', autospec=True) as serve, mock.patch.object(sys, 'argv', arguments):
                 service.main()
             with serve.call_args.args[0] as server:
-                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
                 thread.start()
                 self.assertEqual(server.server_name, '127.0.0.1')
                 try:

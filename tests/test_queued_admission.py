@@ -70,8 +70,15 @@ class QueuedAdmissionTests(unittest.TestCase):
         def observed(fd, operation):
             calls.append((fd, operation))
             return original(fd, operation)
-        with mock.patch.object(resources.fcntl, 'flock', side_effect=observed):
-            with resources.admission_lock(self.path, .8) as registry:
+        arms = []
+        arm = signal.setitimer
+        def armed(which, seconds, *rest):
+            arms.append((seconds, time.monotonic()))
+            return arm(which, seconds, *rest)
+        entered = time.monotonic()
+        with mock.patch.object(resources.fcntl, 'flock', side_effect=observed), \
+             mock.patch.object(signal, 'setitimer', side_effect=armed):
+            with resources.admission_lock(self.path, 1) as registry:
                 self.assertIs(ownership_registry.CURRENT.get(), registry)
                 self.assertEqual(registry.lease_fd, calls[0][0])
                 with self.assertRaises(BlockingIOError), self.path.open('a+') as other:
@@ -79,6 +86,10 @@ class QueuedAdmissionTests(unittest.TestCase):
         self.assertIsNone(ownership_registry.CURRENT.get())
         self.assertEqual([operation for _, operation in calls], [fcntl.LOCK_EX, fcntl.LOCK_UN])
         self.assertEqual(child.wait(timeout=1), 0)
+        # The alarm was armed for the whole wait that was asked for, less only the time already spent.
+        seconds, at = arms[0]
+        self.assertLessEqual(seconds, 1)
+        self.assertGreaterEqual(seconds, 1 - (at - entered) - .001)
         self.assert_restored(self.handler)
         self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
 
@@ -110,8 +121,9 @@ class QueuedAdmissionTests(unittest.TestCase):
                 def outer(_signum, _frame):
                     raise error
                 signal.signal(signal.SIGALRM, outer)
-                signal.setitimer(signal.ITIMER_REAL, .03)
+                # The alarm is armed inside the block: on a stalled host it may fire before the wait begins.
                 with self.assertRaises(type(error)) as caught:
+                    signal.setitimer(signal.ITIMER_REAL, .03)
                     with resources.admission_lock(self.path, .3):
                         self.fail('outer expired')
                 self.assertIs(caught.exception, error)
@@ -190,9 +202,9 @@ class QueuedAdmissionTests(unittest.TestCase):
             if operation == fcntl.LOCK_EX:
                 signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
                 time.sleep(.04)
-        signal.setitimer(signal.ITIMER_REAL, .02)
         with mock.patch.object(resources.fcntl, 'flock', side_effect=delayed):
             with self.assertRaises(RuntimeError) as caught:
+                signal.setitimer(signal.ITIMER_REAL, .02)
                 with resources.admission_lock(self.path, .4):
                     self.fail('expired outer entered body')
         self.assertIs(caught.exception, error)
@@ -282,7 +294,9 @@ class QueuedAdmissionTests(unittest.TestCase):
         def outer(_signum, _frame):
             self.fail('later outer should not fire')
         signal.signal(signal.SIGALRM, outer)
-        signal.setitimer(signal.ITIMER_REAL, .8)
+        # Far longer than the wait, so what is left of it shows that the timer was put back.
+        armed_at = time.monotonic()
+        signal.setitimer(signal.ITIMER_REAL, 60)
         original = signal.pthread_sigmask
         blocks = []
         error = KeyboardInterrupt()
@@ -299,7 +313,9 @@ class QueuedAdmissionTests(unittest.TestCase):
                     self.fail('interrupted restoration entered body')
         self.assertIs(caught.exception, error)
         self.assert_restored(outer)
-        self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[0], .5)
+        # Nothing but the time that passed may be missing from it, however long that was.
+        left = signal.getitimer(signal.ITIMER_REAL)[0]
+        self.assertGreaterEqual(left, 60 - (time.monotonic() - armed_at) - .05)
         signal.setitimer(signal.ITIMER_REAL, 0)
         with resources.admission_lock(self.path):
             pass

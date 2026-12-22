@@ -270,12 +270,25 @@ class TierTests(RunnerCase):
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_measure_writes_every_files_duration_and_the_fast_tier_is_rewritten_from_it(self):
-        self.add('test_quick.py', PASSING)
+        # The runner's clock stands still and only the slow file moves it, so the durations do not depend on the host.
+        self.add('test_quick.py', module('''
+            import time, unittest
+            now = [time.perf_counter()]
+            def clock():
+                return now[0]
+            def advance(seconds):
+                now[0] += seconds
+            clock.advance = advance
+            time.perf_counter = clock
+            class Quick(unittest.TestCase):
+                def test_it(self):
+                    pass
+        '''))
         self.add('test_slow.py', module('''
             import time, unittest
             class Slow(unittest.TestCase):
                 def test_it(self):
-                    time.sleep(0.6)
+                    time.perf_counter.advance(0.6)
         '''))
         measured = self.root / 'durations.json'
         done = self.run_runner('--measure', str(measured), '--write-fast-tier', '--fast-seconds', '0.3')

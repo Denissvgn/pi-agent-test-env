@@ -488,7 +488,7 @@ class NodeBudgetHookTests(LedgerFixture):
                 self.send_response(200); self.send_header('Content-Length', str(len(raw)))
                 self.end_headers(); self.wfile.write(raw)
         server = NumericThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True); thread.start()
         try:
             context = {'schema': 1, 'pi_release': '1.2.0', 'scope': scope,
                        'allowed_tools': [tool['name'] for tool in native_tools()],

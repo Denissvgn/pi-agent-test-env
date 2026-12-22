@@ -350,12 +350,19 @@ class SegmentTests(unittest.TestCase):
         import threading,time
         from test_controls import args,prepare
         with tempfile.TemporaryDirectory() as td:
-            top=Path(td);run,desc=prepare(top,limits={'max_turns':10,'timeout_seconds':3,'max_total_tokens':1000});result={}
-            code='import signal,time,sys; signal.signal(signal.SIGUSR1,lambda s,f:sys.exit(130)); time.sleep(5)'
-            thread=threading.Thread(target=lambda:result.update(lab.stream_run([sys.executable,'-c',code],top/'logs',3,'surrogate',stage=(run,desc))))
-            thread.start();time.sleep(.25)
+            top=Path(td);run,desc=prepare(top,limits={'max_turns':10,'timeout_seconds':30,'max_total_tokens':1000});result={}
+            ready=top/'handler-installed'
+            code=('import pathlib,signal,time,sys; signal.signal(signal.SIGUSR1,lambda s,f:sys.exit(130));'
+                  ' pathlib.Path(sys.argv[1]).touch(); time.sleep(20)')
+            thread=threading.Thread(target=lambda:result.update(lab.stream_run([sys.executable,'-c',code,str(ready)],top/'logs',30,'surrogate',stage=(run,desc))))
+            thread.start()
+            # Interrupting a child that has not installed its handler yet would just kill it.
+            deadline=time.monotonic()+15
+            while not ready.exists() and thread.is_alive() and time.monotonic()<deadline:time.sleep(.01)
+            self.assertTrue(ready.exists())
             lab.cmd_steer(args(run=str(run),stage=desc['stage_id'],message='interrupt',interrupt=True))
-            thread.join(timeout=4)
+            # The interrupt has this long to arrive; the child and the budget would both run far longer.
+            thread.join(timeout=2.5)
             self.assertFalse(thread.is_alive());self.assertEqual(result['termination_reason'],'interrupted')
             self.assertEqual(len(result['interrupts_applied']),1);self.assertTrue(result['cleanup_confirmed'])
 

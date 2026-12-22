@@ -246,24 +246,47 @@ class DeadlineTests(unittest.TestCase):
         import threading,time
         import stage_control as controls
         with tempfile.TemporaryDirectory() as td:
-            top=Path(td);run,desc=prepare(top,limits={'max_turns':10,'timeout_seconds':1,'max_total_tokens':1000})
-            results={}
+            top=Path(td);run,desc=prepare(top,limits={'max_turns':10,'timeout_seconds':100,'max_total_tokens':1000})
+            # The supervisor's clock moves only when the test moves it, so a slow host cannot reach a deadline
+            # early, and each deadline is checked half a second to either side.
+            started=time.monotonic();clock=[started];rounds=[];results={}
+            def sleep(seconds):
+                rounds.append(seconds);time.sleep(seconds)
+            supervisor=mock.Mock(wraps=time,monotonic=lambda:clock[0],sleep=sleep)
+            ready=top/'child-ready';go=top/'child-go';survived=top/'child-survived'
+            code=('import pathlib,sys,time\n'
+                  'pathlib.Path(sys.argv[1]).touch()\n'
+                  'while not pathlib.Path(sys.argv[2]).exists(): time.sleep(.01)\n'
+                  'print("SURVIVED",flush=True); pathlib.Path(sys.argv[3]).touch(); time.sleep(60)')
             def execute():
-                results.update(lab.stream_run([sys.executable,'-u','-c','import time; time.sleep(1.2); print("SURVIVED"); time.sleep(10)'],top/'logs',1,'short-process',stage=(run,desc)))
-            thread=threading.Thread(target=execute);thread.start()
-            try:
-                time.sleep(.25)
-                self.assertEqual(lab.cmd_extend_budget(args(run=str(run),stage=desc['stage_id'],turns=None,timeout='+1',tokens=None)),0)
-                thread.join(timeout=4)
-                self.assertFalse(thread.is_alive())
-                self.assertEqual(results['effective_limits']['timeout_seconds'],2)
-                self.assertEqual(results['termination_reason'],'timeout')
-                self.assertTrue(results['cleanup_confirmed'])
-                self.assertIn('SURVIVED',(top/'logs/stdout.jsonl').read_text())
-                self.assertGreaterEqual(results['elapsed_seconds'],2)
-                self.assertLess(results['elapsed_seconds'],3)
-            finally:
-                thread.join(timeout=4)
+                results.update(lab.stream_run([sys.executable,'-u','-c',code,str(ready),str(go),str(survived)],top/'logs',100,'short-process',stage=(run,desc)))
+            thread=threading.Thread(target=execute)
+            def wait_for(condition):
+                deadline=time.monotonic()+30
+                while not condition() and thread.is_alive() and time.monotonic()<deadline:time.sleep(.01)
+                self.assertTrue(condition())
+            def still_running_at(seconds):
+                clock[0]=started+seconds;seen=len(rounds)
+                wait_for(lambda:len(rounds)>=seen+2) # Two more rounds have looked at the deadline.
+                self.assertTrue(thread.is_alive())
+            with mock.patch.object(lab,'time',supervisor):
+                thread.start()
+                try:
+                    wait_for(ready.exists)
+                    self.assertEqual(lab.cmd_extend_budget(args(run=str(run),stage=desc['stage_id'],turns=None,timeout='+100',tokens=None)),0)
+                    wait_for(lambda:controls.read(controls.budget_path(run,desc))['effective_limits']['timeout_seconds']==200)
+                    still_running_at(100.5)
+                    go.touch();wait_for(survived.exists)
+                    still_running_at(199.5)
+                    clock[0]=started+200.5;thread.join(timeout=15)
+                    self.assertFalse(thread.is_alive())
+                    self.assertEqual(results['effective_limits']['timeout_seconds'],200)
+                    self.assertEqual(results['termination_reason'],'timeout')
+                    self.assertTrue(results['cleanup_confirmed'])
+                    self.assertIn('SURVIVED',(top/'logs/stdout.jsonl').read_text())
+                    self.assertAlmostEqual(results['elapsed_seconds'],200.5,places=1)
+                finally:
+                    go.touch();clock[0]=started+10000;thread.join(timeout=40)
 
     def test_worker_revision_does_not_renew_timer(self):
         sys.path.insert(0,str((Path(__file__).resolve().parents[1] / 'skill')/'runtime'))
@@ -376,15 +399,21 @@ class DeadlineTests(unittest.TestCase):
         self.assertTrue(result['cleanup_confirmed'])
 
     def test_wait_reports_host_application_and_stale_queued_request_rejection(self):
-        import threading,time,io,contextlib
+        import time,io,contextlib
         import stage_control as controls
         with tempfile.TemporaryDirectory() as td:
             top=Path(td);run,desc=prepare(top)
-            updater=threading.Thread(target=lambda:(time.sleep(.1),controls.process_budget_requests(run,desc)))
-            updater.start();output=io.StringIO()
-            with contextlib.redirect_stdout(output):
+            # The supervisor's turn comes a tenth of a second into the command's wait, on a clock that the
+            # command's own sleeps move. Each reading moves it a little, so a wait without sleeps ends too.
+            base=time.monotonic();waited=[0.0];turns=[]
+            def monotonic():
+                waited[0]+=.0001;return base+waited[0]
+            def sleep(seconds):
+                waited[0]+=seconds
+                if waited[0]>=.1 and not turns:turns.append(controls.process_budget_requests(run,desc))
+            output=io.StringIO()
+            with contextlib.redirect_stdout(output),mock.patch.object(lab,'time',mock.Mock(wraps=time,monotonic=monotonic,sleep=sleep)):
                 self.assertEqual(lab.cmd_extend_budget(args(run=str(run),stage=desc['stage_id'],turns='+1',timeout=None,tokens=None,wait_seconds=1)),0)
-            updater.join(timeout=2)
             self.assertEqual(json.loads(output.getvalue())['status'],'applied')
             for _ in range(2):lab.cmd_extend_budget(args(run=str(run),stage=desc['stage_id'],turns='+1',timeout=None,tokens=None))
             controls.process_budget_requests(run,desc)

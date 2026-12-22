@@ -168,7 +168,7 @@ class ScriptedServiceTests(unittest.TestCase):
         self.path=self.root/'config.json';self.path.write_text(json.dumps(self.config))
         self.authority=parallel_service.Authority(self.path,self.root/'observations.json')
         self.server=NumericThreadingHTTPServer(('127.0.0.1',0),parallel_service.handler(self.authority))
-        self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start();self.addCleanup(self.close)
+        self.thread=threading.Thread(target=self.server.serve_forever,kwargs={'poll_interval':0.01},daemon=True);self.thread.start();self.addCleanup(self.close)
     def close(self):self.server.shutdown();self.server.server_close();self.thread.join(3)
     def post(self,messages):
         request=urllib.request.Request(f'http://127.0.0.1:{self.server.server_port}/v1/chat/completions',
