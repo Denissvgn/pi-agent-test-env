@@ -47,6 +47,13 @@ threads across multiple cores and throttle their aggregate CPU time. `--cpu-shar
 alone is a relative weight, not a hard cap; this runner does not rely on it.
 `--cpuset-cpus` is intentionally not guessed from macOS core IDs.
 
+`assets/resources/low-impact.json` requests 1 CPU, 2 GiB, 256 PIDs and 1 job, and
+limits an image build to match. `ensure-image --policy reuse` never builds; a
+build needs an exact reviewed Pi release (`--pi-version`), has its own finite
+budget and sends only the build context, which for the bundled Dockerfile is the
+`docker/` directory. Do not move to a newer Pi release or replace an image that
+was already qualified without saying so.
+
 ## Workload parallelism
 
 Each trial executes one stage at a time. An implementation agent, reviewer, and

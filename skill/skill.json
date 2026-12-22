@@ -1,7 +1,7 @@
 {
   "name": "pi-agent-test-env",
   "version": "4.11.0",
-  "description": "Evaluate frozen local-agent tasks and typed authenticated application plans with scoped helper-owned credentials, independent completion validation, native tool budgets, bounded Docker resources and retained evidence; also supports coding delegation and the reviewed fixture_lookup integration.",
+  "description": "Delegate a bounded coding task to a local or self-hosted model and get a checked change back: a sandboxed Pi agent works on a copy of the project, your check command runs, and you review the diff before applying it. Also compare prompts or models on fixed tasks with repeated, scored trials. Use when the user wants a local model to write or fix code, or wants to know how well it does. Needs Docker and an OpenAI-compatible Chat Completions server.",
   "language": "en",
   "license": "MIT",
   "author": "Denissvgn",
