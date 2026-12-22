@@ -11,6 +11,8 @@ variables that carry a value, never the values) and prints what the worker would
     preflight, browser, check      nothing, exit 0
     agent                          a trace that verifies for the tools the task requires
 
+With the option `layers=1` it also answers the calls of a layered image build (tests/fake_docker_layers.py).
+
 `run_command_line(...)` starts the real `pi_lab.py` with that environment. It wraps `stream_run` only to
 note each launch's time limit in `timeouts.jsonl`; the launch itself is the real one. Nothing here starts a
 real container.
@@ -86,7 +88,7 @@ def probe(operation):
         return
     selected = release_contracts._selected(release)
     pins = {{field: ([selected[field]['version']] if selected[field] else []) for field in release_contracts.VALIDATOR_PACKAGES}}
-    result = {{'pi': release, 'node': 'v24.0.0', 'release_contract': release_contracts.identity(release),
+    result = {{'pi': release, 'node': os.environ.get('FAKE_DOCKER_NODE', 'v24.0.0'), 'release_contract': release_contracts.identity(release),
               'validators': pins, 'required_flags': [], 'image_contract': contract(operation),
               'tmp': {{'writable': True, 'noexec': True, 'filesystem': 'tmpfs', 'error': None}}}}
     result['uid'] = result['image_contract']['identity']['uid']
@@ -133,11 +135,16 @@ def agent(argv):
             item['aborted'] = False  # later releases say it; the examples are of the first one
         print(json.dumps(item), flush=True)
 
+if os.environ.get('FAKE_DOCKER_LAYERS'):
+    sys.path.insert(0, {tests!r})
+    import fake_docker_layers
+    fake_docker_layers.handle(args, state, globals())
+
 if args[:1] == ['info']:
     if '{{{{.ID}}}}' in args:
         print('fake-daemon')
     else:
-        print(json.dumps({{'ID': 'fake-daemon', 'ServerVersion': '27.0.0', 'OSType': 'linux', 'Architecture': arch,
+        print(json.dumps({{'ID': 'fake-daemon', 'ServerVersion': os.environ.get('FAKE_DOCKER_VERSION', '27.0.0'), 'OSType': 'linux', 'Architecture': arch,
                           'NCPU': 8, 'MemTotal': 16 * 1024 ** 3, 'Warnings': []}}))
 elif args[:2] == ['context', 'show']:
     print('default')
@@ -190,7 +197,8 @@ def install(root, **options):
     bin_dir.mkdir()
     state.mkdir()
     docker = bin_dir / 'docker'
-    docker.write_text(SCRIPT.format(python=sys.executable, runtime=str(RUNTIME), examples=str(EXAMPLES), release=RELEASE))
+    docker.write_text(SCRIPT.format(python=sys.executable, runtime=str(RUNTIME), examples=str(EXAMPLES), release=RELEASE,
+                                    tests=str(Path(__file__).resolve().parent)))
     docker.chmod(0o755)
     environment = {'FAKE_DOCKER_STATE': str(state), 'PATH': str(bin_dir)}  # nothing else on PATH: no git, no node
     environment.update({f'FAKE_DOCKER_{name.upper()}': str(value) for name, value in options.items()})

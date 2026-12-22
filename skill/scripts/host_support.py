@@ -12,6 +12,11 @@ import re
 MINIMUM_ENGINE = (25, 0)
 MINIMUM_ENGINE_TEXT = '.'.join(map(str, MINIMUM_ENGINE))
 _VERSION = re.compile(r'v?(\d{1,6})\.(\d{1,6})(?!\d)')
+# `ensure-image --from-image` alone needs more. It saves the base image by id, and the classic image store of 25.0.0
+# to 25.0.2 writes such an archive with an index that lists no image.
+LAYERED_ENGINE = (25, 0, 3)
+LAYERED_ENGINE_TEXT = '.'.join(map(str, LAYERED_ENGINE))
+_PATCH_VERSION = re.compile(r'v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?!\d)')
 
 WINDOWS_REASON = 'platform-unsupported'
 WINDOWS_MESSAGE = 'native Windows is not supported'
@@ -56,6 +61,13 @@ def engine_too_old(text) -> bool:
     """True only for a version that can be read and is below the minimum; an unreadable one proves nothing."""
     version = engine_version(text)
     return version is not None and version < MINIMUM_ENGINE
+
+
+def engine_too_old_for_layers(text) -> bool:
+    """True only for a version with a patch number that can be read and is below LAYERED_ENGINE."""
+    match = _PATCH_VERSION.match(text.strip()) if isinstance(text, str) else None
+    version = tuple(map(int, match.groups())) if match else None
+    return version is not None and version != (0, 0, 0) and version < LAYERED_ENGINE
 
 
 def podman_info(info) -> bool:
