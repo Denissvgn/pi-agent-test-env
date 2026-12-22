@@ -309,5 +309,30 @@ class GuardCommandTests(unittest.TestCase):
         self.assertIn(f'commit {"f" * 40} is not in the repository', unknown.stdout)
 
 
+
+class SuiteTimeLimitTests(unittest.TestCase):
+    """The full suite's time budget in CI and the release build, and the job limits that must leave room for it."""
+
+    SUITE_BUDGET = 3000
+
+    def test_the_release_build_runs_the_suite_within_a_75_minute_job(self):
+        build = jobs(uncommented(WORKFLOW))['build']
+        self.assertIsNotNone(build)
+        self.assertIn(f'--test-timeout-seconds {self.SUITE_BUDGET} ', build)
+        self.assertEqual(re.findall(r'(?m)^    timeout-minutes: (\d+)$', build), ['75'])
+        self.assertGreater(75 * 60, self.SUITE_BUDGET)
+
+    def test_the_ci_linux_job_runs_the_container_suite_within_a_60_minute_job(self):
+        linux = jobs(uncommented(CI))['linux']
+        self.assertIsNotNone(linux)
+        self.assertIn(f'tools/docker_ci.py --image pi-agent-ci --report "$RUNNER_TEMP/ci-report.json" --timeout-seconds {self.SUITE_BUDGET}', linux)
+        self.assertEqual(re.findall(r'(?m)^    timeout-minutes: (\d+)$', linux), ['60'])
+        self.assertGreater(60 * 60, self.SUITE_BUDGET)
+
+    def test_the_ci_macos_job_runs_the_suite_with_the_same_budget(self):
+        macos = jobs(uncommented(CI))['macos']
+        self.assertIsNotNone(macos)
+        self.assertIn(f'--test-timeout-seconds {self.SUITE_BUDGET} ', macos)
+
 if __name__ == '__main__':
     unittest.main()

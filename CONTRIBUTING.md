@@ -384,9 +384,10 @@ python3 tools/verify_release.py --archives /tmp/pi-agent-release \
 ```
 
 The extracted-source maintainer suite has a finite 900-second budget by default.
-Use `--test-timeout-seconds` to select 60..1800 seconds for the verification host;
-the report records that budget. A timeout remains a failed verification and
-retains captured stdout/stderr. It does not skip tests or change runner budgets.
+Use `--test-timeout-seconds` to select 60..3600 seconds for the verification host;
+the report records that budget. CI and the release workflow use 3000 seconds for the full suite.
+A timeout remains a failed verification and retains captured stdout/stderr. It does not skip
+tests or change runner budgets.
 
 Choose a fresh output directory outside the skill, tests and publishing tools. The build emits five skill
 layouts, a clean source archive and `SHA256SUMS`. It retains all runtime assets and

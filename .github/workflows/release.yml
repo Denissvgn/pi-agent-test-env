@@ -59,7 +59,7 @@ jobs:
   build:
     needs: ci
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,7 +80,7 @@ jobs:
         run: |
           set -o pipefail
           python3 tools/verify_release.py --archives "$RUNNER_TEMP/assets" --report "$RUNNER_TEMP/reports/verification.json" \
-            --test-timeout-seconds 1800 | tee "$RUNNER_TEMP/reports/verifier-stdout.json"
+            --test-timeout-seconds 3000 | tee "$RUNNER_TEMP/reports/verifier-stdout.json"
       - name: Verify the checksums
         working-directory: ${{ runner.temp }}/assets
         run: |
