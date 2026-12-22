@@ -360,6 +360,7 @@ reviewed 1.5.2 lookup profile.
 - **Browser acceptance:** qualify a browser image with the
   [browser admission procedure](skill/references/BROWSER.md) before adapting the UI
   plan. Browser sandbox policy is an explicit choice; failed admission stops the run.
+- **Unattended callers:** a program that calls the runner reads [driving the runner from a program](skill/references/AUTOMATION.md): the JSON documents, the exit codes, the verdict and what to do for each.
 
 For repeated trials, recovery and comparison semantics, use
 [EXPERIMENTS.md](skill/references/EXPERIMENTS.md). The
