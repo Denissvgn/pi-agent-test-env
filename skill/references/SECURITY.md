@@ -201,13 +201,17 @@ The inference key is taken from the parent environment or the host-side secret s
 (`~/.config/pi-agent-test-env/secrets/`, permissions `0600`, directory `0700`, refuses symlinks)
 and supplied as `PI_LAB_API_KEY` only to preflight/Pi. Keys are never stored in project checkouts,
 plan files, container CLI arguments, or chat transcripts. Status commands display only a truncated
-SHA-256 fingerprint (`sha256:xxxxxxxxxx`). A child with Bash can read its own environment: plain
+SHA-256 fingerprint (`sha256:xxxxxxxxxx`), and none for a key of fewer than eight characters, which
+could be found from it by trying every short key: they print `none: fewer than 8 characters`.
+A child with Bash can read its own environment: plain
 Docker is not a credential-withholding proxy. A short-lived inference-only key is
 preferable. Setup/independent checks receive no forwarded model key, but use a
 clean image because the runner cannot prove that no secret exists in image files.
 
 A plan and an endpoint file may come from somebody else, so both reach only what they
-need. A `prompt_file` stays in the directory of its plan (TEST-CONTRACT.md). In an
+need. A `prompt_file` stays in the directory of its plan, and a scorer asset in that directory or in
+the project, once symbolic links are resolved (TEST-CONTRACT.md); `run` and the experiment commands refuse
+another with `invalid-plan` before anything is copied. In an
 endpoint file `${NAME}` in `base_url`, `host_base_url` and `model` is replaced by that
 environment variable only when the name starts with `PI_` or ends with `_BASE_URL`,
 `_HOST`, `_PORT` or `_MODEL`, never when the name says that it holds a credential, and
@@ -235,7 +239,17 @@ The runner's own requests to the endpoint follow no redirect, not even to the sa
 one that does would carry the key to the address in the answer. The reason is
 `endpoint-redirected`, and the message names only the host of the target. Pi has its own
 HTTP client, which this rule does not cover; the preflight stops a run whose endpoint
-redirects `/models` before Pi starts.
+redirects `/models` before Pi starts. An endpoint that redirects only its chat requests is
+not stopped: the runner leaves Pi's client as it is. Pi 1.5.2, tried with two
+servers on 127.0.0.1 that differ in port, follows such a redirect to the other server: it
+leaves out the `Authorization` header there, so the key is not sent, but on 307 and 308 it
+sends the same request with the whole conversation, and on 301, 302 and 303 a GET; it takes
+the other server's answer as the model's reply. Use an endpoint that does not redirect, or
+`--network endpoint-only`, where another host cannot be reached.
+
+`env save` refuses a loopback base URL. A host counts as loopback only in ASCII: a host with
+another character, such as fullwidth digits (`１２７.0.0.1`), or with a space, a tab or a line
+break in it, is a wrong host and is never taken for this machine.
 
 Approval of a saved environment covers its endpoint: both routes, the model, the key's
 name and the settings. `env save --host-gateway` is stored beside it, so changing only

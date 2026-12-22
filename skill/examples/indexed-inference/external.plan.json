@@ -65,15 +65,15 @@
         "version": "1",
         "assets": [
           {
-            "source": "../application-baseline/oracle.py",
+            "source": "oracle.py",
             "target": "oracle.py"
           },
           {
-            "source": "../application-baseline/cases.json",
+            "source": "cases.json",
             "target": "cases.json"
           },
           {
-            "source": "../application-baseline/subject_call.py",
+            "source": "subject_call.py",
             "target": "subject_call.py"
           }
         ],

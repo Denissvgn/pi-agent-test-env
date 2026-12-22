@@ -375,7 +375,8 @@ def definition(root,batch,manifest,authority,transform=None,prepare_callback=Non
         elif kind=='lookup':
             fixture.mkdir();project=fixture/'project';shutil.copytree(SKILL/'examples/integration-baseline/project',project)
             plan=experiments.read_json(SKILL/'examples/integration-baseline/lookup.plan.json')
-            for asset in plan['checks'][0]['scorer']['assets']:asset['source']=str(SKILL/'examples/integration-baseline'/asset['source'])
+            # A scorer asset lies beside its plan or in the project: the scorer files are copied beside the plan.
+            for asset in plan['checks'][0]['scorer']['assets']:shutil.copy(SKILL/'examples/integration-baseline'/asset['source'],fixture/asset['source'])
             planpath=fixture/'plan.json';controls.atomic(planpath,plan)
         else:
             project,planpath=fixtures.prepare(fixture,kind,nonce,child_service=authority.child,references=refs)

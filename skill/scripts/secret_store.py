@@ -106,7 +106,14 @@ def require_length(value: str) -> None:
 
 
 def fingerprint(value: str) -> str:
+    """A short SHA-256 fingerprint of the key. A key that is too short to be removed from output gets none: its
+    few characters are found from the fingerprint by trying them all."""
+    if not key_rules.redactable(value):
+        return SHORT_KEY
     return 'sha256:' + hashlib.sha256(value.encode()).hexdigest()[:10]
+
+
+SHORT_KEY = f'none: fewer than {key_rules.MINIMUM_KEY_LENGTH} characters'
 
 
 def _cause(exc: OSError) -> str:

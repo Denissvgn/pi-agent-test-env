@@ -11,7 +11,7 @@
       "schema": 1,
       "id": "answer-artifact",
       "version": "1",
-      "assets": [{"source": "../examples/scorers/artifact.py", "target": "artifact.py"}],
+      "assets": [{"source": "artifact.py", "target": "artifact.py"}],
       "score_domain": {"min": 0, "max": 1, "direction": "higher", "pass_threshold": 1},
       "required_assertions": ["answer"],
       "zero_test_policy": "fail",

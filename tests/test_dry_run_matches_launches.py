@@ -148,7 +148,7 @@ class DryRunMatchesLaunches(Case):
 
     def test_a_scorer_check(self):
         plan = json.loads((ROOT / 'assets' / 'artifact-scorer.plan.json').read_text())
-        shutil.copy(ROOT / 'examples' / 'scorers' / 'artifact.py', self.root / 'artifact.py')
+        shutil.copy(ROOT / 'assets' / 'artifact.py', self.root / 'artifact.py')
         plan['checks'][0]['scorer']['assets'][0]['source'] = 'artifact.py'
         self.plan.write_text(json.dumps(plan))
         document, launches, timeouts, run_dir = self.both()

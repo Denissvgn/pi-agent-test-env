@@ -98,7 +98,7 @@ def _plan(lab, args, project) -> Admitted:
     browser_security.requested(args)
     endpoint = document = None
     if args.endpoint:
-        document = lab.read_input(lab.load_endpoint_document, 'invalid-endpoint', lab.checked_path(Path(args.endpoint)))
+        document = lab.read_input(lab.load_endpoint_document, 'invalid-endpoint', lab.input_path(Path(args.endpoint)))
         endpoint = lab.read_input(lab.normalize_endpoint, 'invalid-endpoint', document)
         args._checked_endpoint = copy.deepcopy(endpoint)
         args._endpoint_templates = input_rules.templates(document)
@@ -123,7 +123,11 @@ def _plan(lab, args, project) -> Admitted:
                        'evidence_destination_unavailable') from None
     lab.check_project_contract(project, plan)
     lab.require_stage_networking(plan, args)
-    # Scorer files are read once, here, and handed to the run's freeze; one that cannot be read refuses the plan.
+    # Scorer files are read once, here, and handed to the run's freeze; one that cannot be read refuses the plan,
+    # and so does one outside the directory of the plan and the project.
+    for check in plan['checks']:
+        if check.get('scorer'):
+            input_rules.confine_assets(check['scorer'], check['name'], path.parent, project)
     args._checked_scorers = {index: (copy.deepcopy(check['scorer']), scoring.read_assets(check['scorer']))
                              for index, check in enumerate(plan['checks']) if check.get('scorer')}
     args._resource_request = copy.deepcopy(policy)  # the run takes the limits it was checked with

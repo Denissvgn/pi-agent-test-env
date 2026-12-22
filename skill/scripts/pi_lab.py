@@ -305,6 +305,18 @@ def checked_path(path: Path, *, follow_final=True) -> Path:
     return result
 
 
+DESCRIPTOR = re.compile(r'/dev/stdin|/dev/fd/[0-9]+|/proc/self/fd/[0-9]+')
+
+
+def input_path(path: Path) -> Path:
+    """The path of an input file that is read once. Standard input and an open descriptor (`<(...)` names
+    /dev/fd/N, zsh on Linux /proc/self/fd/N) stay as given: on Linux their link names a pipe that no path
+    reaches. Every other path is what checked_path makes of it."""
+    if DESCRIPTOR.fullmatch(str(path)):
+        return path
+    return checked_path(path)
+
+
 def state_dir(workspace: Path, label: str, uid: int | None = None) -> Path:
     p = workspace
     p.mkdir(parents=True, exist_ok=True)
@@ -2052,7 +2064,7 @@ def secret_store_outside(project: Path | None, args) -> None:
 def resolve_endpoint_path(args) -> Path:
     """Explicit --endpoint wins; otherwise the saved environment, which must be confirmed and healthy."""
     if getattr(args, 'endpoint', None):
-        return checked_path(Path(args.endpoint))
+        return input_path(Path(args.endpoint))
     try:
         saved = lab_env.require_ready(getattr(args, 'session', None), getattr(args, 'secrets_dir', None))
         lab_env.use_saved_host_gateway(args)
@@ -3517,7 +3529,7 @@ def cmd_doctor(args) -> int:
     if endpoint_path:
         try:
             templates = []
-            endpoint = load_endpoint(checked_path(Path(endpoint_path)), templates=templates)
+            endpoint = load_endpoint(input_path(Path(endpoint_path)), templates=templates)
             refuse_stored_key_in_templates(endpoint, templates, getattr(args, 'secrets_dir', None))
             add('endpoint-file', 'ok', f'{endpoint_path}: {endpoint["model"]} at host {endpoint.get("host_base_url",endpoint["base_url"])}; child {endpoint["base_url"]}')
         except (LabError, controls.ControlError, ValueError, OSError) as exc:

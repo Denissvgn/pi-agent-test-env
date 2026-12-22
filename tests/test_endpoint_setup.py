@@ -142,9 +142,10 @@ def mapped(argv):
 class RouteTests(CommandLine):
     SPELLINGS = ('localhost', 'LocalHost', 'localhost.', 'ip6-localhost', 'ip6-loopback', '127.0.0.1', '127.0.0.0', '127.255.255.254',
                  '0.0.0.0', '127.1', '0177.0.0.1', '0x7f000001', '2130706433', '0', '[::1]', '[0:0:0:0:0:0:0:1]', '[::]',
-                 '[::ffff:127.0.0.1]', '[::ffff:7f00:1]', '[::ffff:0.0.0.0]', '\uff11\uff12\uff17.0.0.1', '127\u30020\u30020\u30021')
+                 '[::ffff:127.0.0.1]', '[::ffff:7f00:1]', '[::ffff:0.0.0.0]')
     OTHERS = ('host.docker.internal', 'model-server', 'localhost.example.com', 'model.localhost', 'notlocalhost', '126.255.255.255',
-              '128.0.0.1', '10.0.0.1', '192.0.2.10', '[::2]', '[2001:db8::1]', '[::ffff:10.0.0.1]', '127.0.0.1.example.com', '127.0.0.256')
+              '128.0.0.1', '10.0.0.1', '192.0.2.10', '[::2]', '[2001:db8::1]', '[::ffff:10.0.0.1]', '127.0.0.1.example.com', '127.0.0.256',
+              '\uff11\uff12\uff17.0.0.1', '127\u30020\u30020\u30021')
 
     def test_every_spelling_of_loopback_is_recognized(self):
         for host in self.SPELLINGS + self.OTHERS:

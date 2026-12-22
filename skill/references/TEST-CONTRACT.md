@@ -171,7 +171,10 @@ release rejects it for execution. Actual release/event support requires matching
 Schema-1 plan checks may add `scorer` with schema, id/version, 1..32 explicit
 source/target assets, score_domain (finite min/max, higher/lower direction and
 pass_threshold), required_assertions, explicit zero_test_policy/all_skipped_policy
-(fail/allow), optional allow_partial and test_counts_required booleans. Assets are
+(fail/allow), optional allow_partial and test_counts_required booleans. An asset
+`source` lies in the directory of the plan or in the project once symbolic links are
+resolved; `run` and the experiment commands refuse another with `invalid-plan` before
+anything is copied. Assets are
 copied/hashes retained before children run and mounted only at /opt/pi-scorer,
 read-only, without a writable subject alias. Structured scorers get a read-only
 subject, independent runtime, finite bounds and no forwarded key. Legacy command
@@ -190,7 +193,7 @@ skipped outcomes obey the fixed parent policy. Numeric results from unrelated
 scorers are not averaged; every per-check result remains visible.
 
 See [artifact-scorer.plan.json](../assets/artifact-scorer.plan.json) and its
-[example scorer](../examples/scorers/artifact.py). Frozen asset receipts and each
+[example scorer](../assets/artifact.py). Frozen asset receipts and each
 check's score.json record code/fixture/command hashes independently of subject
 changes. Actual read-only mount enforcement requires runtime observations; offline tests exercise
 real subprocess output, immutable copies, mutation detection and argv construction.

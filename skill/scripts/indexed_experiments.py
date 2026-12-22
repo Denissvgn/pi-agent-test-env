@@ -7,6 +7,7 @@ import tempfile
 import indexed_contract as contract
 from indexed_contract import IndexedError
 from inference_catalog import Catalog
+import input_rules
 import stage_control as controls
 
 PARALLEL_ENABLED=True
@@ -63,6 +64,8 @@ def compile_input(path,lab,catalog=None,session=None,freeze=False):
         for field in ('project','plan'):case[field]=str((base/case[field]).absolute())
         catalog.outside(lab.ROOT,case['project'])
         planpath=Path(case['plan']);plan=lab.validate_plan(experiments.read_source(planpath,'plan of case '+case['name'],experiments.PLAN_REMEDY),planpath.parent,external_bindings=True)
+        for check in plan['checks']:
+            if check.get('scorer'):input_rules.confine_assets(check['scorer'],check['name'],planpath.parent,case['project'])
         import indexed_execution
         if indexed_execution.native_required(plan) and 'native_budget' not in helper:
             raise IndexedError('selection-conflict')
@@ -122,7 +125,7 @@ def compile_input(path,lab,catalog=None,session=None,freeze=False):
                 if not application_credentials.workspace_inspected_clean(Path(case['project']),redactor):raise IndexedError('inference-input-unsafe')
         for endpoint,configuration in endpoint_files:controls.atomic(endpoint,configuration)
         definition=Path(temporary)/'definition.json';controls.atomic(definition,transformed)
-        normalized=experiments.validate(definition,lab,recorded_endpoints=True)
+        normalized=experiments.validate(definition,lab,recorded_endpoints=True,assets_checked=True)
         # Experiment/case budgets are applied by the final normalizer. Check
         # that representation too; raw plan checks cannot see these overrides.
         effective_native=any(indexed_execution.native_required(case['plan']) for case in normalized['cases'])
@@ -160,7 +163,7 @@ def prepare(path,destination,lab,session,catalog=None):
     try:
         file,definition,bindings,helper,catalog=next(generator)
         raw=experiments.read_json(path)
-        result=experiments.prepare(file,destination,lab,recorded_endpoints=True)
+        result=experiments.prepare(file,destination,lab,recorded_endpoints=True,assets_checked=True)
         folder=destination/'inputs/inference-bindings';folder.mkdir()
         matrix=experiments.read_json(destination/'matrix.json');metadata=experiments.read_json(destination/'experiment.json')
         metadata.update(schema=3,mode=raw['mode'],indexed_execution=helper,catalog_root=str(catalog.root),credential_store=str(catalog.store))
