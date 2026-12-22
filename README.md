@@ -193,8 +193,9 @@ continuing. Keys stay out of plans and chat. See the
 
 ### 3. Prepare a native core image
 
-The reviewed Pi releases are **0.87.1, 1.2.0 and 1.5.2**. This walkthrough selects
+The reviewed Pi releases are **0.87.1, 1.2.0, 1.5.2 and 1.11.0**. This walkthrough selects
 [Pi 1.5.2](skill/references/PI-1.5.2.md), the release qualified for 4.11.0;
+[Pi 1.11.0](skill/references/PI-1.11.0.md) is reviewed, not yet qualified, and
 [Pi 1.2.0](skill/references/PI-1.2.0.md) and
 [Pi 0.87.1](skill/references/PI-COMPATIBILITY.md) keep their reviewed contracts
 but were deferred from this release's qualification. Select the exact release
@@ -446,7 +447,7 @@ MIT licensed. This is an independent project, not an official Pi or Docker relea
 
 Root can explicitly bind different credential sources, base URLs, models and
 settings to uniform runs or individual implementation/review stages. The opt-in
-catalog supports the reviewed Chat Completions API on Pi 0.87.1, 1.2.0 and 1.5.2;
+catalog supports the reviewed Chat Completions API on Pi 0.87.1, 1.2.0, 1.5.2 and 1.11.0;
 additional API protocols need their own adapter qualification. Original inference
 keys stay in a bounded broker, with one global request slot, isolated worker
 snapshots and scoped stage/recovery tokens.

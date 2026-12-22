@@ -9,8 +9,8 @@ model request. The JSON on stdout is the input of
 The image needs no reviewed release; build it from skill/docker/Dockerfile. This
 describes one image. It does not review, admit or qualify the release.
 
-So far this tool was tested only with a fake docker and a stand-in for Pi, never with a
-real image: compare its first real dump with the upstream sources.
+The tests use a fake docker and a stand-in for Pi. The first dump of a real image, Pi
+1.11.0, agreed with the upstream sources; compare each new one with them too.
 """
 import argparse
 import json

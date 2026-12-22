@@ -202,6 +202,58 @@ _RELEASE_TOOLS = {
 # Releases added by the adoption tool, oldest first: the earlier reviewed release whose
 # declarations the new one keeps, and the complete declaration of each tool that differs.
 _ADOPTED_TOOLS = {
+    '1.11.0': ('1.5.2', {
+        'grep': {'name': 'grep',
+                 'description': 'Search file contents for a pattern. Returns matching lines with file paths '
+                                'and line numbers. Respects .gitignore. Output is truncated to 100 matches '
+                                'or 50KB (whichever is hit first). Long lines are truncated to 500 chars.',
+                 'parameters': {'type': 'object',
+                                'required': ['pattern'],
+                                'properties': {'pattern': {'type': 'string',
+                                                           'description': 'Search pattern (regex or literal '
+                                                                          'string)'},
+                                               'path': {'type': 'string',
+                                                        'description': 'Directory or file to search '
+                                                                       '(default: current directory)'},
+                                               'glob': {'type': 'string',
+                                                        'description': 'Filter files by glob pattern '
+                                                                       'relative to path, e.g. '
+                                                                       "'src/**/*.ts'. Without '/', e.g. "
+                                                                       "'*.ts', it matches file names at any "
+                                                                       'depth'},
+                                               'ignoreCase': {'type': 'boolean',
+                                                              'description': 'Case-insensitive search '
+                                                                             '(default: false)'},
+                                               'literal': {'type': 'boolean',
+                                                           'description': 'Treat pattern as literal string '
+                                                                          'instead of regex (default: '
+                                                                          'false)'},
+                                               'context': {'type': 'number',
+                                                           'description': 'Number of lines to show before '
+                                                                          'and after each match (default: '
+                                                                          '0)'},
+                                               'limit': {'type': 'number',
+                                                         'description': 'Maximum number of matches to return '
+                                                                        '(default: 100)'}}}},
+        'find': {'name': 'find',
+                 'description': 'Search for files by glob pattern. Returns matching file paths relative to '
+                                'the search directory. Respects .gitignore. Output is truncated to 1000 '
+                                'results or 50KB (whichever is hit first).',
+                 'parameters': {'type': 'object',
+                                'required': ['pattern'],
+                                'properties': {'pattern': {'type': 'string',
+                                                           'description': 'Glob pattern relative to the '
+                                                                          'search directory, e.g. '
+                                                                          "'src/**/*.ts'. Without '/', e.g. "
+                                                                          "'*.ts', it matches file names at "
+                                                                          'any depth'},
+                                               'path': {'type': 'string',
+                                                        'description': 'Directory to search in (default: '
+                                                                       'current directory)'},
+                                               'limit': {'type': 'number',
+                                                         'description': 'Maximum number of results (default: '
+                                                                        '1000)'}}}},
+    }),
 }
 for _name, (_base, _changed) in _ADOPTED_TOOLS.items():
     _RELEASE_TOOLS[_name] = {**_RELEASE_TOOLS[_base], **_changed}

@@ -18,6 +18,7 @@ does not exercise them.
 | Stable scope, native ARM64, Pi 1.5.2 | Qualified on 15 November 2026 for the recorded image, model and configuration |
 | Writable `/tmp` in child containers (4.11.0) | Part of the stable scope: present in every container of the release campaign |
 | Unattended-wrapper additions (4.11.0): `--network endpoint-only`, `verdict` and `usage_summary`, run budget options, lock holder report, run labels, `leftovers` and `cleanup --run` | Experimental; offline tests, and for `endpoint-only` the proof, cleanup and a preflight against a stub HTTP server on Docker Desktop for macOS, with no run with a real model. Not exercised by the release campaign, apart from `verdict` and `usage_summary` being recorded for every run |
+| Pi 1.11.0 | Reviewed after this release, not yet qualified: no campaign and no run with a model |
 | Pi 1.2.0 | Reviewed contract unchanged; deferred, last qualified for 4.9.1 on earlier code |
 | Pi 0.87.1 | Reviewed contract unchanged; deferred, last qualified for 4.5.0 on earlier code |
 | Native AMD64 | Unqualified, including the AMD64 `fd` build; the core image with Pi 1.5.2 is verified in CI with a scripted model |
