@@ -86,10 +86,12 @@ It prints seven steps as `n/7 name: result` (one JSON document with `--format js
 host (the Docker version and platform gates), environment (`env discover`, `env save`,
 `env confirm`), key, image (`ensure-image --policy auto` for the newest reviewed Pi
 release, profile core, the native platform and `assets/resources/low-impact.json`),
-preflight, smoke and run. Each step runs the existing command in the same process. The
-first step that fails ends the command with that step's exit code, reason and remedy: 10
-with no saved environment and no `--base-url`, 2 when the server lists several models and
-`--model` is missing, 3 when the key is neither exported nor stored (store it with
+preflight, smoke and run. The newest reviewed release, 1.11.0, is not qualified yet
+([SUPPORT.md](SUPPORT.md#pi-releases) says how to work with the qualified one). Each step
+runs the existing command in the same process. The first step that fails ends the command
+with that step's exit code, reason and remedy: 10 with no saved environment and no
+`--base-url`, 2 when the server lists several models and `--model` is missing, 3 when the
+key is neither exported nor stored (store it with
 `secrets set`; `--no-auth` for a keyless server), 11 when the endpoint is not confirmed.
 
 Confirming the endpoint is the user's decision. On a terminal quickstart shows the

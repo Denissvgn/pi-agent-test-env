@@ -1,12 +1,13 @@
 # Reviewed Pi 1.5.2 execution contract
 
-Pi 0.87.1, 1.2.0 and 1.5.2 have separate exact contracts in
+Every reviewed release has a separate exact contract in
 `runtime/release_contracts.py`. The host chooses from the observed image version,
 checks it before dispatch, and binds the selected contract to the worker and
 every continuation. Unknown, ambiguous and prerelease versions are unsupported.
 Builds still require an explicit Pi pin; no latest release or fallback is selected.
 This page records what changed for this runner since the reviewed 1.2.0 contract
 ([PI-1.2.0.md](PI-1.2.0.md)); everything not listed here carries over unchanged.
+Pi 1.11.0 has its own contract; see [PI-1.11.0.md](PI-1.11.0.md).
 
 ## Inspected upstream identity
 

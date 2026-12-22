@@ -242,6 +242,73 @@ _REVIEWED = {
                 '174549078f95dddd70e656c4eb54f73e0f75782af6a971cf6dc2ee622fa0917c',
         },
     },
+    '1.11.0': {
+        'upstream_commit': '968e93846beaa5c881d32ed95dd8b7be072e323f',
+        'revision': 1,
+        'session_version': 3,
+        'settlement_aborted': 'required_boolean',
+        'extra_cli_flags': ('--no-mcp',),
+        'reasoning_levels': ('off', 'minimal', 'low', 'medium', 'high'),
+        'numeric_reasoning_budgets': False,
+        'sampling': True,
+        'transient_retries': True,
+        'early_session_file': True,
+        'fixture_profile': 'profile.pi-1.11.0.json',
+        'typebox': {'version': '1.3.27',
+                    'integrity': 'sha512-zu+jc1pcy4UiNThxikUr36f0Rybk9PEeCg/NE6adeWr/SKsdNO4EzZHYRDlv2YCVAfj3Odq3dESSo/jNyoBXzA=='},
+        'pi_schema': {'version': '1.11.0',
+                      'integrity': 'sha512-x2wQrUxVFrieosCDYMOIgZ7OABBbVVTjnpA4nl68yqAiiYE8vY6MwHEzP4kDwBBirbui1EijceexZCqbrit6XA=='},
+        'native_tool_sources': {
+            'packages/coding-agent/src/core/tools/read.ts':
+                'fa3fef50e24921cb733dc06e7bbc1e5f096207c46a507c9609cc6b502c932dad',
+            'packages/coding-agent/src/core/tools/write.ts':
+                'b93b6a83eaee6959ae713934bbcdba834a39b023694a3ca986c73b331f771a3d',
+            'packages/coding-agent/src/core/tools/edit.ts':
+                '9a03fdffd2b7d1fa9ff32e488fdde132f215ef1f9763beec9cd9b1f7d3d664d0',
+            'packages/coding-agent/src/core/tools/bash.ts':
+                '0ff9b300236ee73be940761d23699ade91eefd08802841bebdfc57bf511773e5',
+            'packages/coding-agent/src/core/tools/grep.ts':
+                '681582cc5ae3808db9c77a3ceffb5a2eb3660f9414216cfaa30910e00457d692',
+            'packages/coding-agent/src/core/tools/find.ts':
+                '5831b6b6ff0406ad7eabc149ad64b8cf1930d113f3321b0ae85dfe3b936d2813',
+            'packages/coding-agent/src/core/tools/ls.ts':
+                '00b2765a805125b78b857a76c88ab158a356b9b8fcbea04cdd1e01e5259ddb3c',
+            'packages/coding-agent/src/core/tools/tool-definition-wrapper.ts':
+                'dcc1e90f646f4feff9dea53b5b22fe05f898a379b5b494b23a338a74c5247519',
+            'packages/coding-agent/src/core/agent-session.ts':
+                '7919712687e439ba7aa955a630577be43cd0b18055bad2407155d013703dae6f',
+            'packages/coding-agent/package.json':
+                '199ff6b476553bcbb0d80d89d30e7cd255c7378c73b93863b606415a109c5791',
+            'package-lock.json':
+                'f6136199133e048855e7746c7ee9c3ef45c189a0d416237d9d54942b61748221',
+            'packages/coding-agent/src/core/tools/index.ts':
+                '3c66ea1e03530fb85436ee639f35add8bf72718ac6e76b738a1f41be58a2b472',
+            'packages/coding-agent/src/core/sdk.ts':
+                'ddb48260cec0f6f8f028f45a3c26a260ecb69d4738c1547fb6424eee065560f4',
+            'packages/coding-agent/src/cli/args.ts':
+                '9675e9b4a3d6ebdeceb3707ad814c8007f55505f0d14d623a71614e2f983df70',
+            'packages/coding-agent/src/main.ts':
+                'abebb100a574c0c1bbdf020904aeae7c8d4c90544383adfee470a4dfa223677b',
+            'packages/coding-agent/src/core/tools/truncate.ts':
+                '56cd5c5e493bb6ebfbfd75d81fac150ea58e72c43b5f5205f0c474c2bce85bb7',
+        },
+        'application_runtime_sources': {
+            'packages/agent/src/agent-loop.ts':
+                '62480ec03f459676bb05a3536daafb7a66c162d963ad1115824d80c472004379',
+            'packages/agent/src/agent.ts':
+                '30d3ff1c0f5bc01ff4649f4b79cc277b8f230f42c115abba495e0dc3e1c4b5fe',
+            'packages/agent/src/types.ts':
+                'b6879c4489826b9fa2f00692e2f97f1572beaacd02d84a29b3f777782dc9a977',
+            'packages/ai/src/utils/validation.ts':
+                '78675918c09c649aba19b6d268cc07aacb25629351ae2950d18d5b3d282867ad',
+            'packages/coding-agent/src/core/agent-session.ts':
+                '7919712687e439ba7aa955a630577be43cd0b18055bad2407155d013703dae6f',
+            'packages/coding-agent/src/core/extensions/runner.ts':
+                '4b07479f82ca1fc1b83f6f90f6f44ca0e562401443a00cd3ae92603ddb826e82',
+            'packages/coding-agent/src/core/extensions/types.ts':
+                '156e720cd0c9eea2989ea6703625173b10e729efa2f24817a1cd9812220812a5',
+        },
+    },
 }
 
 

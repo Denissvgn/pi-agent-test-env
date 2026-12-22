@@ -457,11 +457,15 @@ def verify(root,lab):
             c.exact(receipt['copy'],{'copied_bytes','skipped'},'/source_receipts/copy')
             c.integer(receipt['copy']['copied_bytes'],'/source_receipts/copy/copied_bytes',0,preparation.MAX_TOTAL)
             c.array(receipt['copy']['skipped'],'/source_receipts/copy/skipped',10000)
-        c.exact(metadata['release_contracts'],set(release_contracts.RELEASES),'/release_contracts')
-        for release,binding in metadata['release_contracts'].items():
+        # An experiment keeps the releases that were reviewed when it was prepared; a later adoption adds one.
+        # Reading it needs those only: each the frozen identity of a reviewed release, and, below, the release of every
+        # trial among them. Running it compares the whole current set before it starts.
+        frozen=metadata['release_contracts']
+        for release,binding in frozen.items():
             c.exact(binding,{'release','id','revision','sha256'},'/release_contracts/'+release)
             c.choice(binding['release'],(release,),'/release_contracts/release');c.text(binding['id'],'/release_contracts/id',128)
             c.integer(binding['revision'],'/release_contracts/revision',1,1000000);c.sha256(binding['sha256'],'/release_contracts/sha256')
+            if binding!=release_contracts.identity(release):raise ApplicationExperimentError()
         allowed={'experiment.json','matrix.json','inputs/resources.json','inputs/application-definition.json'}
         for key,path in [('concurrency','inputs/concurrency.json'),('indexed_execution','inputs/indexed-contract.json')]:
             if key in metadata:
@@ -486,6 +490,7 @@ def verify(root,lab):
             if compiled['manifest']['document_type']!='application_variant_input_manifest' or plan['runtime']['inference_owner']!='experiment_variant' or cell['plan_sha256']!=plan['plan_sha256'] or plan['input_hashes']['runner']!=metadata['runner_content_sha256']:raise ApplicationExperimentError()
             record=preparation._json(root/relative/'variant.json');source=preparation._json(root/relative/'source.json')
             stage_maps[cell['case']]=[stage['id'] for stage in source['stages']]
+            if (record['runtime'] or {}).get('pi_release',source['runtime']['pi_release']) not in frozen:raise ApplicationExperimentError()
             if cell['case'] in source_hashes and source_hashes[cell['case']]!=c.digest(source):raise ApplicationExperimentError()
             source_hashes[cell['case']]=c.digest(source)
             budgets=_budget(case.get('budgets',raw['budgets']))
