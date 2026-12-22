@@ -133,6 +133,8 @@ or host Python packages are required.
 
 ### 2. Choose and confirm your model endpoint
 
+What the server needs, recipes for common servers and what a first run costs: [MODEL-SERVERS.md](skill/references/MODEL-SERVERS.md).
+
 Keep this shell and session ID for the walkthrough:
 
 ```bash
