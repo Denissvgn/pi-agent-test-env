@@ -211,7 +211,8 @@ def prepare(path,destination,lab,endpoint_path=None,session=None,catalog=None,*,
         import indexed_experiments
         return indexed_experiments.prepare(path,destination,lab,session,catalog)
     definition=validate(path,lab,endpoint_path,recorded_endpoints=recorded_endpoints,assets_checked=assets_checked)
-    for variant in definition['variants']:lab.refuse_stored_key_in_templates(variant['endpoint'],variant['endpoint_templates'],secrets_dir)
+    references=sorted({name for case in definition['cases'] for agent in case['plan']['agents'] for name in agent.get('application_secrets',{}).values()})
+    for variant in definition['variants']:lab.refuse_stored_key_in_templates(variant['endpoint'],variant['endpoint_templates'],secrets_dir,references)
     lexical=Path(destination).expanduser().absolute();root=lexical.resolve()
     for case in definition['cases']:
         project=Path(case['project'])

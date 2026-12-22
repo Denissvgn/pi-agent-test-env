@@ -85,7 +85,7 @@ def secret_path(name: str, store=None) -> Path:
     return _store(store) / check_name(name)
 
 
-def clean_value(raw: str) -> str:
+def clean_value(raw: str, remember=True) -> str:
     value = (raw or '').strip()
     if not value:
         raise SecretError('Empty secret; nothing stored', 'invalid-secret')
@@ -93,7 +93,8 @@ def clean_value(raw: str) -> str:
         raise SecretError(f'Secret longer than {MAX_LEN} characters; refusing', 'invalid-secret')
     if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value):
         raise SecretError('Secret contains whitespace or control characters; paste only the key itself', 'invalid-secret')
-    remember_secrets([value])
+    if remember:
+        remember_secrets([value])
     return value
 
 
@@ -182,7 +183,7 @@ def _open_store(directory: Path, created: bool = False) -> int:
         raise
 
 
-def read_value(name: str, store=None) -> str:
+def read_value(name: str, store=None, remember=True) -> str:
     """The one reader of a stored key: '' when the store or the key is not there, else the checked value.
 
     Store and file are opened without following a link. On the open descriptors, both must belong to the current
@@ -233,7 +234,7 @@ def read_value(name: str, store=None) -> str:
     if len(body) > MAX_LEN * 4:
         raise SecretError(f'Secret file {path} is longer than {MAX_LEN} characters', 'invalid-secret', again)
     try:
-        return clean_value(body.decode('utf-8'))
+        return clean_value(body.decode('utf-8'), remember)
     except UnicodeDecodeError:
         raise SecretError(f'Secret file {path} is not UTF-8 text; store the key again with `secrets set {name}`',
                           'invalid-secret', again) from None

@@ -200,9 +200,9 @@ class StoreReadTests(Isolated):
         catalog = Catalog(lambda value: value, self.top / 'catalog', store)
         reads = []
         original = secret_store.read_value
-        def reader(name, directory=None):
+        def reader(name, directory=None, **options):
             reads.append(name)
-            return original(name, directory)
+            return original(name, directory, **options)
         with mock.patch.object(secret_store, 'read_value', reader):
             for call in (lambda: secret_store.resolve_secret(NAME, store), lambda: secret_store.read_secret(NAME, store),
                          lambda: application_credentials.read(NAME, store),

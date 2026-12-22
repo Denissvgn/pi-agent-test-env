@@ -2187,15 +2187,19 @@ def endpoint_secret(endpoint: dict, args) -> str:
     return value
 
 
-def refuse_stored_key_in_templates(endpoint: dict, templates, store) -> None:
-    """For a command that shows or stores an endpoint before it needs the key: no template may have brought the key
-    into it. An unusable store is reported where the key is needed."""
+def refuse_stored_key_in_templates(endpoint: dict, templates, store, references=()) -> None:
+    """For a command that shows or stores an endpoint before it needs the key: no template may have brought the key,
+    or a stored application credential that `references` names, into it. An unusable store is reported where the
+    secret is needed."""
     if templates:
-        try:
-            value, _ = secret_store.resolve_secret(endpoint['api_key_env'], store)
-        except secret_store.SecretError:
-            return
-        input_rules.refuse_expanded_secrets(templates, [value])
+        # Only the key may come from the environment; an application credential comes from the store.
+        for read, name in ((lambda *key: secret_store.resolve_secret(*key)[0], endpoint['api_key_env']),
+                           *((secret_store.read_value, reference) for reference in references)):
+            try:
+                value = read(name, store)
+            except secret_store.SecretError:
+                continue
+            input_rules.refuse_expanded_secrets(templates, [value])
 
 
 def note_short_key() -> None:
