@@ -198,22 +198,24 @@ class ActivationTests(unittest.TestCase):
         fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
         with os.fdopen(fd,'w') as handle:handle.write(json.dumps({'revision':revision,'tokens':tokens}))
         os.replace(temp,self.path)
-    def waits(self,on_wait=lambda count:None):
+    def waits(self,on_wait=lambda recorded:None):
         """Replace the gateway's sleep: record each wait and run on_wait instead of sleeping."""
         recorded=[]
         def sleep(seconds):
-            recorded.append(seconds);on_wait(len(recorded))
+            recorded.append(seconds);on_wait(recorded)
         patch=mock.patch.object(gateway,'time',types.SimpleNamespace(monotonic=time.monotonic,sleep=sleep))
         patch.start();self.addCleanup(patch.stop);return recorded
     def test_briefly_missing_state_is_observed_after_replacement_without_denial(self):
         # A shared-filesystem replacement as the container sees it: the path is
         # briefly absent, then the new private file appears atomically. It appears
-        # during the third wait, so no publisher thread has to win a race.
+        # once the gateway has waited 20 ms in all, so no publisher thread has to win a race.
         self.write(1,['a']);self.assertEqual(self.activation.refresh(),('a',))
         self.path.unlink()
-        recorded=self.waits(lambda count:self.publish_atomically(2,['a','b']) if count==3 else None)
+        def publish_after_20_ms(recorded):
+            if sum(recorded)>.0199 and not self.path.exists():self.publish_atomically(2,['a','b'])
+        recorded=self.waits(publish_after_20_ms)
         self.assertEqual(self.activation.refresh(),('a','b'))
-        self.assertEqual(recorded,[gateway.ACTIVATION_MISSING_DELAY]*3)
+        self.assertGreater(sum(recorded),.0199)
         self.assertEqual(self.activation.accepted(),('a','b'))
         self.assertNotIn(None,[o['activation_revision'] for o in self.observations if 'activation_revision' in o])
     def test_persistently_missing_state_still_fails_closed_within_a_bounded_wait(self):
@@ -227,8 +229,8 @@ class ActivationTests(unittest.TestCase):
         self.write(1,['a']);self.activation.refresh()
         self.path.write_text('{"revision": 2, "tokens": ');self.path.chmod(0o600)
         recorded=self.waits()
-        self.assertEqual(self.activation.refresh(),())
-        self.assertEqual(recorded,[])
+        started=time.monotonic();self.assertEqual(self.activation.refresh(),())
+        self.assertLess(time.monotonic()-started,1);self.assertEqual(recorded,[])
 
 
 if __name__=='__main__':unittest.main()

@@ -270,22 +270,33 @@ class TierTests(RunnerCase):
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_measure_writes_every_files_duration_and_the_fast_tier_is_rewritten_from_it(self):
-        self.add('test_quick.py', PASSING)
-        # The slow file moves the runner's clock instead of sleeping, so the two files are far apart on any host.
+        # The runner's clock stands still and only the slow file moves it, so the durations do not depend on the host.
+        self.add('test_quick.py', module('''
+            import time, unittest
+            now = [time.perf_counter()]
+            def clock():
+                return now[0]
+            def advance(seconds):
+                now[0] += seconds
+            clock.advance = advance
+            time.perf_counter = clock
+            class Quick(unittest.TestCase):
+                def test_it(self):
+                    pass
+        '''))
         self.add('test_slow.py', module('''
             import time, unittest
             class Slow(unittest.TestCase):
                 def test_it(self):
-                    real = time.perf_counter
-                    time.perf_counter = lambda: real() + 100
+                    time.perf_counter.advance(0.6)
         '''))
         measured = self.root / 'durations.json'
-        done = self.run_runner('--measure', str(measured), '--write-fast-tier', '--fast-seconds', '50')
+        done = self.run_runner('--measure', str(measured), '--write-fast-tier', '--fast-seconds', '0.3')
         self.assertEqual(done.returncode, 0, done.stderr)
         durations = json.loads(measured.read_text())
         self.assertEqual(sorted(durations), ['test_quick.py', 'test_slow.py'])
-        self.assertGreaterEqual(durations['test_slow.py'], 100)
-        self.assertLess(durations['test_quick.py'], 50)
+        self.assertGreaterEqual(durations['test_slow.py'], 0.6)
+        self.assertLess(durations['test_quick.py'], 0.3)
         listed = [line for line in (self.suite / 'fast-tier.txt').read_text().splitlines() if not line.startswith('#')]
         self.assertEqual(listed, ['test_quick.py'])
 

@@ -361,7 +361,8 @@ class SegmentTests(unittest.TestCase):
             while not ready.exists() and thread.is_alive() and time.monotonic()<deadline:time.sleep(.01)
             self.assertTrue(ready.exists())
             lab.cmd_steer(args(run=str(run),stage=desc['stage_id'],message='interrupt',interrupt=True))
-            thread.join(timeout=10)
+            # The interrupt has this long to arrive; the child and the budget would both run far longer.
+            thread.join(timeout=2.5)
             self.assertFalse(thread.is_alive());self.assertEqual(result['termination_reason'],'interrupted')
             self.assertEqual(len(result['interrupts_applied']),1);self.assertTrue(result['cleanup_confirmed'])
 

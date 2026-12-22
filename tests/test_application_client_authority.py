@@ -11,6 +11,7 @@ import secrets
 import select
 import shutil
 import socket
+import time
 from types import SimpleNamespace
 import subprocess
 import sys
@@ -304,7 +305,7 @@ class LocalServiceTests(BaseFixture):
         authority, grant = self.authority()
         process, port = self.process(self.configuration(authority), launcher=('-c', SHORT_SOCKET_TIMEOUT_LAUNCHER))
         # The service must close the stalled connection itself; without its deadline this read times out.
-        connection = socket.create_connection(('127.0.0.1', port), timeout=4)
+        connection = socket.create_connection(('127.0.0.1', port), timeout=2.5)
         connection.sendall(b'POST /ipc HTTP/1.1\r\nHost:')
         self.assertEqual(connection.recv(1), b'')
         connection.close()
@@ -316,7 +317,9 @@ class LocalServiceTests(BaseFixture):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             self.assertTrue(select.select([process.stdout], [], [], 30)[0], 'the partial line never arrived')
+            started = time.monotonic()
             with self.assertRaises(client.ClientError): client._ready(process, deadline=.1)
+            self.assertLess(time.monotonic() - started, 1)
             # It gave up on its own deadline: the child is still running and never ended its line.
             self.assertEqual(process._application_readiness_condition, 'timeout')
             self.assertEqual(process._application_startup_stdout, b'{')
