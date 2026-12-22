@@ -34,6 +34,7 @@ SITES = {
     ('egress.py', '_blocker', 'message'): (('<computed>',), ('',)),
     ('egress.py', '_failure', "text + '; no key was passed to a container'"): (('egress-not-contained',), ('infrastructure',)),
     ('egress.py', 'admit', "'--network endpoint-only cannot be combined with native tool budgets; "): (('feature-conflict',), ('configuration',)),
+    ('egress.py', 'admit', "f'--network {mode} is the host network under its identifier; Docker ac"): (('network-mode-refused',), ('configuration',)),
     ('egress.py', 'admit', "f'--network {mode}: no such Docker network on this host'"): (('network-mode-refused',), ('configuration',)),
     ('egress.py', 'experiment_network', "'Experiment commands cannot use the endpoint-only network mode'"): (('feature-conflict',), ('configuration',)),
     ('egress.py', 'experiment_network', "'Experiment commands cannot use the host network'"): (('network-mode-refused',), ('configuration',)),

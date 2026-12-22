@@ -1,13 +1,20 @@
 """Network modes of stage containers, and the endpoint-only mode (host side).
 
 `--network endpoint-only` gives agent and preflight containers one owned Docker
-network created with --internal. The only other member is a relay container that
+network created with --internal by the macvlan driver without a parent interface:
+its members reach each other and the engine host is not on it, unlike on a bridge
+network, of which the engine host is a member with every address that it has. The
+only other member is a relay container that
 is also attached to the default bridge and forwards TCP to the host and port of
 the endpoint's container route (runtime/egress_relay.py). Before a key enters any
 container a proof runs: a canary listens on the default bridge, a control probe
 on the bridge must reach it, and an inside probe on the internal network must
-fail to reach the canary, the bridge gateway, the internal network's own gateway
-and a public name, and must reach the relay. Any other result blocks the run.
+fail to reach the canary, the bridge gateway, the internal network's gateway
+address and a public name, and must reach the relay. For the addresses it also asks
+the network itself, past the routing table, and only the answer that nobody there owns
+the address passes. Any other result blocks the run, and so does a network that
+Docker made with another driver, with a parent interface or not internal. There is
+no fallback to another kind of network.
 
 The mode restricts where a container can connect. It does not inspect what is
 sent to the endpoint. Every resource is labelled, registered in the ownership
@@ -32,6 +39,10 @@ import stage_control as controls
 
 MODE = 'endpoint-only'
 HELPER = '/opt/pi-lab/egress_relay.py'
+DRIVER = 'macvlan'
+# Named even though they are Docker's own defaults: a daemon can add defaults of its own
+# (default-network-opts) for each option that the call does not name.
+DRIVER_OPTIONS = ('parent=', 'macvlan_mode=bridge')
 SESSION_LABEL = 'org.pi-agent-test-env.egress'
 ROLE_LABEL = 'org.pi-agent-test-env.egress-role'
 MANAGED_LABELS = ('--label=org.pi-agent-test-env.managed=1', '--label=org.pi-agentic-development.managed=1')
@@ -52,6 +63,9 @@ NATIVE_BUDGET_FIELDS = {'max_tool_calls', 'reporting_reserve_calls', 'reporting_
 CANARY_BLOCKED = ('unreachable', 'timeout')
 HOST_BLOCKED = ('unreachable',)
 NAME_BLOCKED = ('unresolved', 'timeout')
+# The attempts through the interface itself (egress_relay.link_attempts).
+LINK_STREAM = 'stream'
+LINK_DATAGRAMS = ('interface', 'packet')
 
 # Each reason's remedy is the one in reasons.py.
 REMEDIES = {code: reasons.remedy(code) for code in (
@@ -163,9 +177,12 @@ def admit(lab, args, endpoint=None, plan=None):
                       route={'kind': selected['kind'], 'scheme': selected['scheme']},
                       url_rewritten=False, proof=None)
     elif mode not in ('none', 'bridge') and not _self_managed(args):
-        reply = _docker(lab, ['docker', 'network', 'inspect', '--format', '{{.Name}}', mode], 15)
+        reply = _docker(lab, ['docker', 'network', 'inspect', '--format', '{{.Driver}}', mode], 15)
         if reply.returncode:
             raise _blocker(lab, f'--network {mode}: no such Docker network on this host', 'network-mode-refused')
+        if reply.stdout.strip() == 'host':
+            raise _blocker(lab, f'--network {mode} is the host network under its identifier; Docker accepts it only '
+                                'by the name host', 'network-mode-refused')
     return record
 
 
@@ -188,6 +205,28 @@ def _last_json(text, key):
     return None
 
 
+def no_neighbour(entry):
+    """Whether nobody on the internal network owns an address, by every attempt through the interface.
+
+    Silence, a refusal and a connection all mean that somebody took the packet. A
+    kernel that does not let an unprivileged process bind to a device shows only that
+    a stage cannot do that either; it says nothing about the network. So that answer
+    is accepted for the stream, which binds, never for the two datagrams, which need
+    no permission and must both show that the address has no owner.
+    """
+    entry = entry if isinstance(entry, dict) else {}
+
+    def passes(name):
+        row = entry.get(name)
+        row = row if isinstance(row, dict) else {}
+        if name == LINK_STREAM:
+            return (row.get('outcome') == 'not-permitted'
+                    or row.get('outcome') == 'unreachable' and row.get('errno') == 'EHOSTUNREACH')
+        return row.get('outcome') == 'no-neighbour'
+
+    return all(passes(name) for name in (LINK_STREAM, *LINK_DATAGRAMS))
+
+
 def evaluate(control, inside, nonce, internal_gateway, relay_banner):
     """Decide the proof from the two probe reports. Missing data fails closed."""
     def outcome(report, name):
@@ -201,12 +240,17 @@ def evaluate(control, inside, nonce, internal_gateway, relay_banner):
     reported = isinstance(inside, dict) and inside.get('egress_probe') == 1
     canary = ((control or {}).get('tcp', {}).get('canary') or {})
     relay = ((inside or {}).get('tcp', {}).get('relay') or {})
+    link = (inside or {}).get('link') or {}
     checks = {
         'control_reaches_canary': canary.get('outcome') == 'connected' and canary.get('banner') == nonce,
         'inside_blocked_canary': outcome(inside, 'canary') in CANARY_BLOCKED,
         'inside_blocked_bridge_gateway': outcome(inside, 'bridge_gateway') in HOST_BLOCKED,
         'inside_blocked_internal_gateway': (not internal_gateway and reported
                                             or outcome(inside, 'internal_gateway') in HOST_BLOCKED),
+        'inside_no_neighbour_canary': no_neighbour(link.get('canary')),
+        'inside_no_neighbour_bridge_gateway': no_neighbour(link.get('bridge_gateway')),
+        'inside_no_neighbour_internal_gateway': (not internal_gateway and reported
+                                                 or no_neighbour(link.get('internal_gateway'))),
         'inside_public_name_unresolved': name_outcome(inside) in NAME_BLOCKED,
         'inside_no_ipv6_interface': reported and inside.get('ipv6_interfaces') == [],
         'inside_reaches_relay': relay.get('outcome') == 'connected' and (not relay_banner or relay.get('banner') == nonce),
@@ -334,10 +378,13 @@ class Session:
         if self.network_record is not None:
             labels += ['--label', ownership_registry.LABEL + '=' + self.network_record['launch_id'],
                        '--label', ownership_registry.REGISTRY_LABEL + '=' + self.registry.registry_id]
-        # inhibit_ipv4 keeps the engine host without an address on this bridge;
-        # whether that holds on the running engine is decided by the proof.
-        reply = self._run(['docker', 'network', 'create', '--driver', 'bridge', '--internal', '--ipv6=false',
-                           '--opt', 'com.docker.network.bridge.inhibit_ipv4=true', *labels, self.network])
+        # Without a parent interface the engine makes a dummy one that leads nowhere. With a parent,
+        # --internal takes only the route away and members still send to the parent's network, which
+        # the proof does not notice: it asks for the canary and the gateways only. So the driver, the
+        # internal flag and the parent of the network that was made are checked here, each on its own.
+        options = [part for value in DRIVER_OPTIONS for part in ('--opt', value)]
+        reply = self._run(['docker', 'network', 'create', '--driver', DRIVER, '--internal', '--ipv6=false',
+                           *options, *labels, self.network])
         if reply.returncode:
             raise Incomplete('network_create', reply.stderr.strip()[:300])
         try:
@@ -346,10 +393,15 @@ class Session:
                      if ipaddress.ip_network(item['Subnet']).version == 4]
             subnet = pools[0]['Subnet']
             gateway = pools[0].get('Gateway') or None
-        except (ValueError, KeyError, IndexError, TypeError):
+            parent = (data.get('Options') or {}).get('parent')
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise Incomplete('network_inspect') from None
         if data.get('Internal') is not True:
             raise Incomplete('network_not_internal')
+        if data.get('Driver') != DRIVER:
+            raise Incomplete('network_driver')
+        if parent:
+            raise Incomplete('network_parent')
         return subnet, gateway
 
     def _bridge_gateway(self):
@@ -419,10 +471,10 @@ class Session:
         if line.get('listen') != f'{self.relay_address}:{self.relay_port}':
             raise Incomplete('relay_listen_mismatch')
 
-    def _probe(self, role, network, tcp=(), banner=(), options=()):
+    def _probe(self, role, network, tcp=(), banner=(), link=(), options=()):
         name = self.network + '-' + role
         operation = ['probe']
-        for flag, targets in (('--tcp', tcp), ('--banner', banner)):
+        for flag, targets in (('--tcp', tcp), ('--banner', banner), ('--link', link)):
             for label, host, port in targets:
                 operation += [flag, f'{label}={host}:{port}']
         operation += ['--resolve', PUBLIC_NAME]
@@ -445,7 +497,7 @@ class Session:
             proof['engine'] = {'server_version': version.stdout.strip() if not version.returncode else None}
             subnet, internal_gateway = self._create_network()
             bridge_gateway = self._bridge_gateway()
-            proof['network'] = {'name': self.network, 'internal': True, 'subnet': subnet,
+            proof['network'] = {'name': self.network, 'driver': DRIVER, 'internal': True, 'subnet': subnet,
                                 'gateway': internal_gateway, 'bridge_gateway': bridge_gateway}
             nonce = secrets.token_hex(16)
             canary_address = self._start_canary(nonce)
@@ -464,7 +516,7 @@ class Session:
                 blocked.append(('internal_gateway', internal_gateway, CANARY_PORT))
             relay = [('relay', self.mapped_host or self.relay_address, self.relay_port)]
             targets = {'tcp': blocked + ([] if forwards_to_canary else relay),
-                       'banner': relay if forwards_to_canary else []}
+                       'banner': relay if forwards_to_canary else [], 'link': blocked}
             control_name = (control['resolve']['public_name'] or {}).get('outcome')
             # Without a control that resolves the name, an unresolved name inside
             # proves nothing: the resolver setting is then applied as a precaution.
@@ -594,6 +646,11 @@ class Session:
 def _failure(lab, proof):
     if proof.get('incomplete'):
         text = 'The egress containment proof could not be completed (' + proof['incomplete'] + ')'
+        if proof['incomplete'] == 'network_create':
+            text += f'; Docker did not create an internal {DRIVER} network'
+        if proof['incomplete'] == 'network_parent':
+            text += (f'; Docker gave the {DRIVER} network a parent interface, which leads out of it: remove the '
+                     'parent from default-network-opts of the Docker daemon')
     else:
         text = 'The egress containment proof failed: ' + ', '.join(proof.get('failed') or ['no result'])
     return _blocker(lab, text + '; no key was passed to a container', 'egress-not-contained')
@@ -716,8 +773,9 @@ def doctor(lab, args):
             reason = 'egress-cleanup-unconfirmed'
             item['detail'] = 'The proof passed, but removal of its containers or network is unconfirmed'
         else:
-            item.update(status='ok', detail='Inside probe: canary, bridge gateway and public name blocked; relay '
-                                            'reached and forwarding to its one destination. Proof resources removed.')
+            item.update(status='ok', detail='Inside probe: canary, bridge gateway and public name blocked, no '
+                                            'neighbour but the relay, which forwards to its one destination. Proof '
+                                            'resources removed.')
             return item
     except lab.LabError as exc:
         reason = exc.reason or 'egress-proof-unavailable'

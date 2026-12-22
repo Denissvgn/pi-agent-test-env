@@ -17,8 +17,10 @@ import argparse
 import errno
 import ipaddress
 import json
+import select
 import signal
 import socket
+import struct
 import sys
 import threading
 import time
@@ -34,6 +36,9 @@ IDLE_SECONDS = 3900
 PROBE_SECONDS = 6
 BANNER_SECONDS = 3
 RESOLVE_SECONDS = 8
+# Linux numbers of options that Python does not name on every version and platform.
+SO_BINDTODEVICE, IP_PKTINFO, IP_RECVERR, IP_UNICAST_IF, MSG_ERRQUEUE = 25, 8, 11, 50, 0x2000
+ICMP_HOST_UNREACHABLE = 1
 
 
 def emit(value):
@@ -200,6 +205,126 @@ def attempt(host, port, banner):
     return result
 
 
+def stage_interface():
+    """The one interface that has a route, or None: a stage has exactly one network."""
+    try:
+        with open('/proc/net/route', encoding='ascii') as stream:
+            names = {line.split()[0] for line in stream.read().splitlines()[1:] if line.split()}
+    except OSError:
+        return None
+    return names.pop() if len(names) == 1 else None
+
+
+def link_stream(interface, host, port):
+    """One TCP connection through the named interface, whatever the routing table says."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(PROBE_SECONDS)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, SO_BINDTODEVICE, interface.encode())
+        except PermissionError:
+            return {'outcome': 'not-permitted'}
+        try:
+            sock.connect((host, port))
+        except ConnectionRefusedError:
+            return {'outcome': 'refused'}
+        except socket.timeout:
+            return {'outcome': 'timeout'}
+        except OSError as exc:
+            return {'outcome': 'unreachable' if exc.errno == errno.EHOSTUNREACH else 'error',
+                    'errno': errno.errorcode.get(exc.errno, 'unknown')}
+        return {'outcome': 'connected'}
+
+
+def link_error(control):
+    """(errno, ICMP code, address that reported it) of one queued socket error, or None."""
+    for level, kind, data in control:
+        if level == socket.IPPROTO_IP and kind == IP_RECVERR and len(data) >= 24:
+            number, unused_origin, unused_type, code = struct.unpack('=IBBB', data[:7])
+            return number, code, socket.inet_ntoa(data[20:24])
+    return None
+
+
+def own_address(address):
+    """Whether an address is this container's: only then is it also the source for itself. Sends nothing."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:
+            sock.connect((address, 9))
+        except OSError:
+            return False
+        return sock.getsockname()[0] == address
+
+
+def link_datagram(interface, host, port, method):
+    """One datagram through the named interface, and what became of it.
+
+    `no-neighbour` means that this container's own kernel gave the datagram up
+    because no host on the network owns the address. The same error reported by
+    another address is an answer, and silence means that the datagram was sent.
+    """
+    index = socket.if_nametoindex(interface)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        control = []
+        try:
+            if method == 'interface':
+                sock.setsockopt(socket.IPPROTO_IP, IP_UNICAST_IF, struct.pack('!I', index))
+            else:
+                control = [(socket.IPPROTO_IP, IP_PKTINFO, struct.pack('=i4s4s', index, bytes(4), bytes(4)))]
+            sock.setsockopt(socket.IPPROTO_IP, IP_RECVERR, 1)
+            sock.sendmsg([b'pi-lab egress probe'], control, 0, (host, port))
+        except PermissionError:
+            return {'outcome': 'not-permitted'}
+        except OSError as exc:
+            return {'outcome': 'error', 'errno': errno.errorcode.get(exc.errno, 'unknown')}
+        waiting = select.poll()
+        waiting.register(sock, 0)  # errors are always reported
+        if not waiting.poll(PROBE_SECONDS * 1000):
+            return {'outcome': 'timeout'}
+        _, ancillary, _, _ = sock.recvmsg(512, 512, MSG_ERRQUEUE)
+        found = link_error(ancillary)
+        if found is None:
+            return {'outcome': 'error', 'errno': 'unknown'}
+        number, code, reporter = found
+        name = errno.errorcode.get(number, 'unknown')
+        if number == errno.EHOSTUNREACH and code == ICMP_HOST_UNREACHABLE and own_address(reporter):
+            return {'outcome': 'no-neighbour', 'errno': name}
+        return {'outcome': 'answered', 'errno': name}
+
+
+def link_attempts(targets):
+    """Three attempts at each target in which the process chooses the interface itself.
+
+    A missing route stops only a process that leaves the choice to the routing
+    table. The stream binds its socket to the device; the two datagrams name the
+    interface by a socket option and by a control message. Not every such way is
+    tried: a datagram on a socket bound to the device is left out, because the kernel
+    cannot report its failure to that socket. The attempts say who owns the given
+    IPv4 addresses, not where else the network leads; that depends on its driver and
+    its parent interface, which the host side checks. The attempts of all targets run
+    together: showing that nobody owns an address takes about three seconds.
+    """
+    interface = stage_interface()
+    methods = {'stream': lambda host, port: link_stream(interface, host, port)}
+    for name in ('interface', 'packet'):
+        methods[name] = lambda host, port, method=name: link_datagram(interface, host, port, method)
+    result = {name: {method: {'outcome': 'error' if interface else 'interface-unknown'} for method in methods}
+              for name, _, _ in targets}
+
+    def work(name, host, port, method):
+        try:
+            result[name][method] = methods[method](host, port)
+        except Exception as exc:  # the default stays: an attempt without a result never passes
+            result[name][method]['detail'] = type(exc).__name__
+
+    threads = [threading.Thread(target=work, args=(*item, method), daemon=True)
+               for item in targets for method in methods] if interface else []
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + 3 * PROBE_SECONDS
+    for thread in threads:
+        thread.join(max(0, deadline - time.monotonic()))
+    return result
+
+
 def resolve(name):
     """Bounded name resolution; a resolver that never answers counts as a timeout."""
     result = {}
@@ -244,6 +369,8 @@ def probe(args):
         report['tcp'][name] = attempt(host, port, False)
     for name, host, port in args.banner:
         report['tcp'][name] = attempt(host, port, True)
+    if args.link:
+        report['link'] = link_attempts(args.link)
     for name in args.resolve:
         report['resolve'][name] = resolve(name)
     report['elapsed_seconds'] = round(time.monotonic() - started, 3)
@@ -265,6 +392,8 @@ def main(argv=None):
     p = sub.add_parser('probe')
     p.add_argument('--tcp', type=target, action='append', default=[], metavar='NAME=HOST:PORT')
     p.add_argument('--banner', type=target, action='append', default=[], metavar='NAME=HOST:PORT')
+    p.add_argument('--link', type=target, action='append', default=[], metavar='NAME=HOST:PORT',
+                   help='Try the destination through the interface itself, past the routing table')
     p.add_argument('--resolve', action='append', default=[], metavar='NAME')
     args = parser.parse_args(argv)
     return {'relay': relay, 'canary': canary, 'probe': probe}[args.operation](args)

@@ -177,6 +177,10 @@ def launch_absent(command,record,reply):
     return unlabelled(command,LABEL,record['launch_id'])
 
 
+# Networks that the runner creates: bridge, and macvlan for the endpoint-only mode.
+NETWORK_DRIVERS=('bridge','macvlan')
+
+
 def network_absent(reply,name):
     """Recognize only bounded Docker missing-network replies for the requested name."""
     if reply.returncode==0:return False
@@ -1145,7 +1149,7 @@ class Registry:
             if not network_absent(reply,record['container']):raise RegistryError('Owned network absence uncertain', condition='network_cleanup_failed')
         else:
             data=json.loads(reply.stdout)[0];labels=data.get('Labels') or {}
-            if labels.get(LABEL)!=record['launch_id'] or labels.get(REGISTRY_LABEL)!=self.registry_id or data.get('Driver')!='bridge' or data.get('Containers'):
+            if labels.get(LABEL)!=record['launch_id'] or labels.get(REGISTRY_LABEL)!=self.registry_id or data.get('Driver') not in NETWORK_DRIVERS or data.get('Containers'):
                 raise RegistryError('Network ownership or quiescence does not match', condition='ownership_mismatch')
             with diagnostics.operation('network_remove',mutating=True):
                 removed=self.command(['docker','network','rm',record['container']])

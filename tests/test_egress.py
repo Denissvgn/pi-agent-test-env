@@ -32,17 +32,23 @@ SECRET = 'synthetic-key'
 def reply(code=0, stdout='', stderr=''):
     return argparse.Namespace(returncode=code, stdout=stdout, stderr=stderr)
 
+# Every attempt through the interface itself, on a network where nobody owns the address.
+NO_NEIGHBOUR = {'stream': {'outcome': 'unreachable', 'errno': 'EHOSTUNREACH'},
+                'interface': {'outcome': 'no-neighbour', 'errno': 'EHOSTUNREACH'},
+                'packet': {'outcome': 'no-neighbour', 'errno': 'EHOSTUNREACH'}}
+
 
 class FakeDocker:
     """The Docker CLI calls made by the egress module and the registry, over an in-memory engine."""
 
-    def __init__(self, inside=None, control=None, internal_gateway=None, resolver='blocked', events=None):
-        self.networks = {'bridge': {'labels': {}, 'internal': False, 'subnet': '172.17.0.0/16',
+    def __init__(self, inside=None, control=None, internal_gateway=None, resolver='blocked', events=None, link=None):
+        self.networks = {'bridge': {'labels': {}, 'driver': 'bridge', 'internal': False, 'subnet': '172.17.0.0/16',
                                     'gateway': '172.17.0.1', 'members': set()}}
         self.containers = {}
         self.calls = []
         self.inside = inside or {}
         self.control = control or {}
+        self.link = link or {}
         self.internal_gateway = internal_gateway
         # blocked: never answers outside names; engine: answers unless --dns is set; always: answers.
         self.resolver = resolver
@@ -96,8 +102,9 @@ class FakeDocker:
             return self.labelled(self.networks, rest)
         if verb == 'create':
             labels = dict(rest[i + 1].split('=', 1) for i, value in enumerate(rest) if value == '--label')
-            self.networks[name] = {'labels': labels, 'internal': '--internal' in rest, 'subnet': '172.30.0.0/16',
-                                   'gateway': self.internal_gateway, 'members': set(), 'options': list(rest[:-1])}
+            self.networks[name] = {'labels': labels, 'driver': rest[rest.index('--driver') + 1], 'internal': '--internal' in rest, 'subnet': '172.30.0.0/16',
+                                   'gateway': self.internal_gateway, 'members': set(), 'options': list(rest[:-1]),
+                                   'driver_options': dict(rest[i + 1].split('=', 1) for i, value in enumerate(rest) if value == '--opt')}
             return reply(stdout=name + '\n')
         if verb == 'connect':
             self.networks[rest[0]]['members'].add(name)
@@ -111,12 +118,13 @@ class FakeDocker:
             del self.networks[name]
             return reply()
         if '--format' in rest:
-            return reply(stdout=name + '\n')
+            return reply(stdout=item.get('driver', 'bridge') + '\n')
         pool = {'Subnet': item['subnet']}
         if item['gateway']:
             pool['Gateway'] = item['gateway']
-        return reply(stdout=json.dumps([{'Name': name, 'Driver': 'bridge', 'Internal': item['internal'],
+        return reply(stdout=json.dumps([{'Name': name, 'Driver': item['driver'], 'Internal': item['internal'],
                                          'Labels': item['labels'], 'IPAM': {'Config': [pool]},
+                                         'Options': item.get('driver_options'),
                                          'Containers': {member: {} for member in item['members']}}]))
 
     def launch(self, argv):
@@ -141,11 +149,14 @@ class FakeDocker:
 
     def report(self, role, network, operation, dns):
         inside = role.startswith('inside')
-        tcp = {}
+        tcp, link = {}, {}
         for index, value in enumerate(operation):
-            if value not in ('--tcp', '--banner'):
+            if value not in ('--tcp', '--banner', '--link'):
                 continue
             target = operation[index + 1].split('=', 1)[0]
+            if value == '--link':
+                link[target] = {**NO_NEIGHBOUR, **self.link.get(target, {})}
+                continue
             if inside and target != 'relay':
                 tcp[target] = {'outcome': 'unreachable', 'errno': 'ENETUNREACH'}
             elif target == 'bridge_gateway':
@@ -156,7 +167,7 @@ class FakeDocker:
                     tcp[target]['banner'] = self.token
         answers = not inside or self.resolver == 'always' or (self.resolver == 'engine' and not dns)
         report = {'egress_probe': 1, 'tcp': tcp, 'resolve': {egress.PUBLIC_NAME: {'outcome': 'resolved' if answers else 'unresolved'}},
-                  'ipv6_interfaces': [], 'default_route': not inside}
+                  'ipv6_interfaces': [], 'default_route': not inside, 'link': link}
         for name, value in (self.inside if inside else self.control).items():
             if name == 'public_name':
                 report['resolve'][egress.PUBLIC_NAME] = value
@@ -357,6 +368,9 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(proof['resolver'], {'override': False, 'server': None})
         network = next(call for call in docker.calls if call[1:3] == ['network', 'create'])
         self.assertIn('--internal', network)
+        self.assertEqual(option(network, '--driver'), ['macvlan'])
+        # Both are named, so that no default of the daemon takes their place.
+        self.assertEqual(option(network, '--opt'), ['parent=', 'macvlan_mode=bridge'])
         self.assertIn(egress.SESSION_LABEL + '=' + session.id, network)
         self.assertEqual(option(docker.launched('canary')[0], '--network'), ['bridge'])
         self.assertEqual(option(docker.launched('control')[0], '--network'), ['bridge'])
