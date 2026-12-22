@@ -178,9 +178,15 @@ class PublishingTests(unittest.TestCase):
         self.assertIn('partial stdout',row['stdout']);self.assertIn('partial stderr',row['stderr'])
 
     def test_verification_test_budget_is_bounded_before_input_access(self):
-        for budget in (True,0,59,1801,1.5,'900'):
+        for budget in (True,0,59,3601,1.5,'900'):
             with self.subTest(budget=budget),mock.patch.object(Path,'resolve',side_effect=AssertionError('input accessed')):
-                with self.assertRaisesRegex(ValueError,'60..1800'):
+                with self.assertRaisesRegex(ValueError,'60..3600'):
+                    verify_release.verify(Path('unopened'),Path('unwritten'),test_timeout_seconds=budget)
+
+    def test_verification_test_budget_accepts_the_bounds_and_the_suite_budget(self):
+        for budget in (60,3000,3600):
+            with self.subTest(budget=budget),mock.patch.object(Path,'resolve',side_effect=AssertionError('bound passed')):
+                with self.assertRaisesRegex(AssertionError,'bound passed'):
                     verify_release.verify(Path('unopened'),Path('unwritten'),test_timeout_seconds=budget)
 
     def test_build_rejects_contained_output_before_manifest_mutation(self):
