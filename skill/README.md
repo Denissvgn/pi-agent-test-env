@@ -8,10 +8,11 @@ sequential agent plans, independent checks, and small starter projects. The pare
 can be any development agent or a human with permission to run the host scripts;
 children are real Pi Coding Agent processes.
 
-Exact reviewed runtime contracts are Pi 0.87.1, 1.2.0 and 1.5.2. The
+Exact reviewed runtime contracts are Pi 0.87.1, 1.2.0, 1.5.2 and 1.11.0. The
 [1.2.0 reference](references/PI-1.2.0.md) explains cancellation, isolation,
 profile selection and compatibility limits, and the
-[1.5.2 reference](references/PI-1.5.2.md) records what changed since. Old 0.87.1 profiles and evidence
+[1.5.2](references/PI-1.5.2.md) and [1.11.0](references/PI-1.11.0.md) references record
+what changed since. Pi 1.11.0 is reviewed, not yet qualified. Old 0.87.1 profiles and evidence
 remain intact; builds still require an explicit version.
 
 The supplied executor targets Linux ARM64/AMD64 containers and an OpenAI-compatible
@@ -331,7 +332,7 @@ the child's mount. The output reports the exact directory. Inspect:
 
 An invocation is structurally verified only with matching model/provider,
 completed message/agent lifecycles, required successful tool calls, and exit 0.
-Every reviewed release requires `agent_settled`; 1.2.0 and 1.5.2 also require a
+Every reviewed release requires `agent_settled`; 1.2.0, 1.5.2 and 1.11.0 also require a
 valid non-aborted settlement flag. Historical `process-exit` trace inspection cannot
 weaken live execution. Prose cannot replace tool events or authorize another model.
 
@@ -364,7 +365,7 @@ establish model performance; real trials require retained execution and scoring 
 
 [Agent profile contracts](references/AGENT-PROFILES.md) and the
 [fixed lookup comparison](examples/integration-baseline/README.md) support exactly
-one opt-in fixture_lookup extension on reviewed Pi 0.87.1, 1.2.0 or 1.5.2 through exact
+one opt-in fixture_lookup extension on reviewed Pi 0.87.1, 1.2.0, 1.5.2 or 1.11.0 through exact
 release-bound declarations. Explicit hashes and
 read-only assets preserve isolated defaults; real registration/tool-use evidence
 is required separately from independent task scores. Historical observations

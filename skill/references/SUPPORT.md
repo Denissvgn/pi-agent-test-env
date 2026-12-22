@@ -8,7 +8,7 @@ The platform is the one of the Docker daemon, not the one `--platform` selects: 
 
 | Tier | Platform | What it means |
 |---|---|---|
-| Qualified with a real model | Native ARM64 (`linux/arm64`) | The release campaign ran the stable scope here with the newest reviewed Pi release. |
+| Qualified with a real model | Native ARM64 (`linux/arm64`) | The release campaign ran the stable scope here with Pi 1.5.2. |
 | Verified in CI with a scripted model | Native AMD64 (`linux/amd64`), core profile | Pi, its image and the runner are shown to work together, against a scripted model. It says nothing about a real model and is not a qualification. |
 | Not supported | Native Windows, remote Docker daemons, a root host user, Podman | Refused at the start; see below. |
 
@@ -38,9 +38,18 @@ The Operation SDK and the owner-cleanup helpers are experimental and have their 
 
 ## Pi releases
 
-The newest reviewed Pi release is 1.5.2. It is the one release that is qualified.
+The newest reviewed Pi release is 1.11.0. It is reviewed, not yet qualified: no campaign has run on it. The one release that is qualified is 1.5.2. The built-in image name and `quickstart` follow the newest reviewed release.
 
-Earlier reviewed releases (0.87.1 and 1.2.0) stay selectable with their reviewed contracts. They are not qualified again, and no removal is scheduled. A release that has no reviewed contract is refused; nothing is substituted for it. The contracts are in [PI-COMPATIBILITY.md](PI-COMPATIBILITY.md), [PI-1.2.0.md](PI-1.2.0.md) and [PI-1.5.2.md](PI-1.5.2.md).
+To work with the qualified release, build or reuse an image under its own name. `--pi-version` is an option of `ensure-image` only:
+
+```bash
+python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --image pi-agent-tests:core-1.5.2 --pi-version 1.5.2
+export PI_LAB_IMAGE=pi-agent-tests:core-1.5.2
+```
+
+The variable makes `doctor`, `preflight`, `smoke` and `run` in that shell use the image, above every saved default. `quickstart` cannot select an earlier release: it takes the newest one and saves its image as `image` in the user `defaults.json`, replacing what was there. To set the saved default back, open the file that `pi_lab.py defaults show` names as the user file, set `"image": "pi-agent-tests:core-1.5.2"` and keep the other keys. Do this again after every `quickstart`.
+
+Earlier reviewed releases (0.87.1, 1.2.0 and 1.5.2) stay selectable with their reviewed contracts. 0.87.1 and 1.2.0 are not qualified again, and no removal is scheduled. A release that has no reviewed contract is refused; nothing is substituted for it. The contracts are in [PI-COMPATIBILITY.md](PI-COMPATIBILITY.md), [PI-1.2.0.md](PI-1.2.0.md), [PI-1.5.2.md](PI-1.5.2.md) and [PI-1.11.0.md](PI-1.11.0.md).
 
 ## Host requirements
 
