@@ -167,7 +167,7 @@ package.
 ## Connect your local model server (environment gate)
 
 The skill assumes no particular server. The first step of every agent session is the
-environment gate (full protocol: section 0 of `SKILL.md`):
+environment gate (full protocol: [Setup once](SKILL.md#setup-once-environment-gate)):
 
 ```bash
 SESSION=$(python3 "$SKILL_DIR/scripts/pi_lab.py" env new-session)

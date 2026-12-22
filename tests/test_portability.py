@@ -192,7 +192,8 @@ class PackageTests(unittest.TestCase):
         text=(ROOT/'SKILL.md').read_text()
         self.assertTrue(text.startswith('---\nname: pi-agent-test-env\n'))
         _,frontmatter,body=text.split('---',2)
-        self.assertEqual(set(re.findall(r'^([a-z][a-z0-9-]*):',frontmatter,re.MULTILINE)),{'name','description'})
+        self.assertEqual(set(re.findall(r'^([a-z][a-z0-9-]*):',frontmatter,re.MULTILINE)),
+                         {'name','description','license','compatibility'})
         self.assertIn('Instructions are in English.',body)
         self.assertEqual(json.loads((ROOT/'skill.json').read_text())['language'],'en')
         self.assertIn('Package version: '+json.loads((ROOT/'skill.json').read_text())['version']+'.',body)

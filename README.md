@@ -189,7 +189,7 @@ For a keyless server, add `--no-auth` to `env save`. Saving verifies the model
 listing and a small chat request, then confirms the settings for this session.
 `ready` (0) means the environment can be reused; `broken` (12) needs repair before
 continuing. Keys stay out of plans and chat. See the
-[complete environment workflow](skill/SKILL.md#0-environment-gate-before-imagemodel-execution).
+[complete environment workflow](skill/SKILL.md#setup-once-environment-gate).
 
 ### 3. Prepare a native core image
 

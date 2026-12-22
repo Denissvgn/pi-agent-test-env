@@ -199,7 +199,8 @@ value (`--session ""`) is kept as it is.
 
 The inference key is taken from the parent environment or the host-side secret store
 (`~/.config/pi-agent-test-env/secrets/`, permissions `0600`, directory `0700`, refuses symlinks)
-and supplied as `PI_LAB_API_KEY` only to preflight/Pi. Keys are never stored in project checkouts,
+and supplied as `PI_LAB_API_KEY` only to preflight/Pi. An exported variable takes precedence over
+a stored key of the same name. Keys are never stored in project checkouts,
 plan files, container CLI arguments, or chat transcripts. Status commands display only a truncated
 SHA-256 fingerprint (`sha256:xxxxxxxxxx`), and none for a key of fewer than eight characters, which
 could be found from it by trying every short key: they print `none: fewer than 8 characters`.
@@ -508,6 +509,14 @@ and removal share a separate 60-second window with at most 30 seconds per Docker
 call; a removal that cannot be confirmed in it is `cleanup_error`, never a pass.
 Actual worker ingestion and resource behavior require observations from the
 selected runtime.
+
+The supervisor checks its deadline before any control work and waits at most two
+seconds for a control lock. A control command stopped while holding one only
+delays requests, and the process record names `control_lock_busy`. If a closing
+stage transition or a follow-on segment launch cannot take the lock, the stage
+keeps its last committed status, is not finalized and its receipt records
+`recovery_error`, unless another fault is already recorded. An unreadable budget
+request moves to `budget-requests/rejected/` with its reason.
 
 ## Intervention evidence
 
