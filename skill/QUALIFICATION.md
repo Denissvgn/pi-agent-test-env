@@ -21,10 +21,10 @@ does not exercise them.
 | Pi 1.11.0 | Reviewed after this release, not yet qualified: no campaign and no run with a model |
 | Pi 1.2.0 | Reviewed contract unchanged; deferred, last qualified for 4.9.1 on earlier code |
 | Pi 0.87.1 | Reviewed contract unchanged; deferred, last qualified for 4.5.0 on earlier code |
-| Native AMD64 | Unqualified, including the AMD64 `fd` build; the core image with Pi 1.5.2 is verified in CI with a scripted model |
+| Native AMD64 | Unqualified, including the AMD64 `fd` build; the core image with the newest reviewed Pi, now 1.11.0, is verified in CI with a scripted model |
 | Host Python 3.10 and 3.11 | Deferred: the supported floor is 3.12 and release checks no longer run on them; `doctor` fails on them |
 | Repeated-tool-call guard (4.9.1) | Always on; stopped no stage in the release campaign, and its stop path is covered by offline tests |
-| Direct-endpoint `transient_retries` (4.9.1) | Experimental, for Pi 1.2.0 and 1.5.2; offline tests only, not exercised by the release campaign |
+| Direct-endpoint `transient_retries` (4.9.1) | Experimental, for Pi 1.2.0, 1.5.2 and 1.11.0; offline tests only, not exercised by the release campaign |
 | Compiled application client and native call budgets (4.6.0) | Experimental; partial native qualification on earlier Pi releases only, none on Pi 1.5.2; authenticated browser workflows unqualified |
 | `registry-inspect` and `registry-recover` (4.6.1) | Experimental; not exercised by the release campaign |
 | Application owner cleanup (4.7.0) and legacy owner proof (4.8.0) | Experimental; synthetic conformance only, no real owner cleanup or replay |

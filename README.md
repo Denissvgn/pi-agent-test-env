@@ -102,7 +102,8 @@ server has its own separate resource budget. Read the
 With Docker and a model server running, one command does the steps below and stops at the
 first one that needs you (see the
 [one-command first run](skill/references/PROJECTS.md#one-command-first-run)); the steps
-below do the same one at a time:
+below do the same one at a time. `quickstart` takes the newest reviewed Pi release, 1.11.0,
+which is not qualified yet; the steps below build the qualified 1.5.2:
 
 ```bash
 python3 skill/scripts/pi_lab.py quickstart --base-url http://host.docker.internal:8000/v1
@@ -227,12 +228,13 @@ allocation. It also bounds the separate BuildKit container used for a build.
 See [resource policy](skill/references/RESOURCES.md).
 
 State the image, the resource policy and the session once, so that the commands below
-need none of those options. The built-in image name is `pi-agent-tests:core-<newest reviewed Pi release>`, which
-is the `$IMAGE` of this walkthrough; the platform is the one of your Docker daemon. The
-resource policy goes into a defaults file and the session into the environment:
+need none of those options. The built-in image name is `pi-agent-tests:core-<newest reviewed Pi release>`; this
+walkthrough builds 1.5.2, so it has to name `$IMAGE`, or the commands below would look for the image of the newest
+release. The platform is the one of your Docker daemon. The image and the resource policy go into a defaults file
+and the session into the environment:
 
 ```bash
-printf '{"schema": 1, "resources": "%s"}\n' "$SKILL_DIR/assets/resources/low-impact.json" > "$HOME/pi-lab-defaults.json"
+printf '{"schema": 1, "image": "%s", "resources": "%s"}\n' "$IMAGE" "$SKILL_DIR/assets/resources/low-impact.json" > "$HOME/pi-lab-defaults.json"
 export PI_LAB_CONFIG="$HOME/pi-lab-defaults.json"
 export PI_LAB_SESSION="$SESSION"
 python3 "$SKILL_DIR/scripts/pi_lab.py" defaults show

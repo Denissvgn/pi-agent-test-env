@@ -69,7 +69,7 @@ and `write.ts` files of the tools are unchanged.
 ## Runtime behavior
 
 - **Command line.** Keep every flag of the 1.5.2 contract, including `--no-mcp`.
-  `--agent-dir` does the same as `PI_CODING_AGENT_DIR`, which the worker already sets
+  `--agent-dir` does the same as `PI_CODING_AGENT_DIR`, which the host already sets
   for each stage, so the contract neither requires nor passes it.
 - **Session.** Keep session schema 3 and exact-session recovery. A new session file
   still exists from the first user message on. Pi now creates its session directory
@@ -91,9 +91,9 @@ and `write.ts` files of the tools are unchanged.
   freezes nor overrides that prompt. Do not mix 1.5.2 and 1.11.0 runs in one comparison.
 - **Paths.** Pi no longer strips a leading `@` from a path or turns Unicode spaces into
   plain ones; it uses the path as written. `read`, `edit`, `grep`, `find` and `ls` try
-  other spellings only when nothing has the written name. `write` uses only the
-  written one. The workspace guard already judges the path as written. The
-  [limits of that guard](SECURITY.md) stay the same.
+  other spellings only when nothing has the written name; for `edit` this is new, and
+  the workspace guard judges the written path only. `write` uses only the written one.
+  The [limits of that guard](SECURITY.md) are otherwise unchanged.
 - **`find` patterns.** A relative pattern with `/` now starts at the search directory:
   `src/*.ts` no longer finds `pkg/src/c.ts`, and `**/src/*.ts` finds both. A leading `./`
   works. No bundled plan, prompt or check depends on the earlier rule. Check your own
@@ -121,13 +121,16 @@ gateway sends its own fixed headers upstream.
 Select `assets/profiles/fixture-lookup/profile.pi-1.11.0.json` explicitly for the
 reviewed fixture integration. It differs from the 1.5.2 declaration only in its
 `pi_release`. Prepare new experiments after runner, image or contract changes.
-Experiments prepared for 1.5.2 cannot continue on 1.11.0.
+An experiment prepared before this release was added can still be reported and
+exported. It cannot run or resume with this runner, on any image, whether it is a core
+or an application experiment.
 
 ## Qualification scope
 
 No native campaign has run on Pi 1.11.0, and no model has worked with it in this
 project. The review establishes adapter behavior only. A campaign on exact images has
-to pass before 1.11.0 can be called qualified. Until then, name a 1.5.2 image and
-`--pi-version 1.5.2` when you need the qualified release: the built-in image name and
-`quickstart` follow the newest reviewed release. Consult
-[QUALIFICATION.md](../QUALIFICATION.md) for actual completed evidence and limits.
+to pass before 1.11.0 can be called qualified. The built-in image name and
+`quickstart` follow the newest reviewed release, and `quickstart` saves its image as
+the default; [SUPPORT.md](SUPPORT.md#pi-releases) has the commands that go back to
+the qualified 1.5.2. Consult [QUALIFICATION.md](../QUALIFICATION.md) for actual
+completed evidence and limits.
