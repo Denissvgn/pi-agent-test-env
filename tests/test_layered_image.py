@@ -163,6 +163,22 @@ class RefusalTests(unittest.TestCase):
             with self.subTest(image=image):
                 self.refused(Case(self), 'invalid-build-input', image=image)
 
+    def test_a_saved_default_does_not_name_the_new_image(self):
+        saved = 'pi-agent-tests:core-' + BASE_RELEASE  # the name a user of an earlier release keeps as the default
+        for layer in ('environment', 'config file'):
+            with self.subTest(layer=layer):
+                case = Case(self)
+                if layer == 'environment':
+                    case.environment['PI_LAB_IMAGE'] = saved
+                else:
+                    config = case.root / 'defaults.json'
+                    config.write_text(json.dumps({'schema': 1, 'image': saved}))
+                    case.environment['PI_LAB_CONFIG'] = str(config)
+                self.refused(case, 'invalid-build-input', image=None)
+                self.assertIn('on the command line', case.error)
+                self.assertEqual(case.run(), 0, case.error)  # a name that is given is taken, whatever is saved
+                self.assertEqual(case.images(), {ADMITTED: BASE_ID, NEW: BUILT_ID})
+
     def test_no_spelling_of_the_built_in_name_or_of_the_base_name_is_taken(self):
         for name in (pi_lab.DEFAULT_IMAGE, ADMITTED):
             for prefix in SPELLINGS:

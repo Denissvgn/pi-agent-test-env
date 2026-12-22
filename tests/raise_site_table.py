@@ -184,6 +184,7 @@ SITES = {
     ('pi_lab.py', 'layer_image', "f'its {label} is {after}, the base has {before}'"): (('image-incompatible',), ('configuration',)),
     ('pi_lab.py', 'layer_image', 'str(exc) <- buildkit_reference'): (('invalid-build-input',), ('configuration',)),
     ('pi_lab.py', 'layer_request', "'--from-image always builds: leave out --reuse and --policy reuse'"): (('invalid-arguments',), ('configuration',)),
+    ('pi_lab.py', 'layer_request', "'--from-image needs --image on the command line: a saved default or PI"): (('invalid-build-input',), ('configuration',)),
     ('pi_lab.py', 'layer_request', "'Use an existing reviewed Dockerfile and a dedicated environment-only "): (('invalid-build-input',), ('configuration',)),
     ('pi_lab.py', 'layer_request', 'f"--from-image takes Pi and the packages from its base image: leave ou'): (('invalid-layer-dockerfile',), ('configuration',)),
     ('pi_lab.py', 'layer_request', "f'--from-image needs --dockerfile, a file that starts with FROM {LAYER"): (('invalid-arguments',), ('configuration',)),

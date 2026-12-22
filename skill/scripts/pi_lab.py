@@ -790,6 +790,10 @@ def layer_request(args):
         raise LabError('--from-image always builds: leave out --reuse and --policy reuse', 'invalid-arguments')
     if not args.dockerfile:
         raise LabError(f'--from-image needs --dockerfile, a file that starts with FROM {LAYER_BASE}', 'invalid-arguments')
+    # A saved default and PI_LAB_IMAGE name an image that is in use: taken for the new name, they would move its tag.
+    if args._cli_defaults['keys']['image']['source'] != cli_defaults.COMMAND:
+        raise LabError('--from-image needs --image on the command line: a saved default or PI_LAB_IMAGE does not name '
+                       'the new image', 'invalid-build-input')
     if (not TAGGABLE_NAME.fullmatch(args.image)
             or tagged_name(args.image) in (tagged_name(DEFAULT_IMAGE), tagged_name(args.from_image))):
         raise LabError(f'--from-image needs --image with a tag name of its own, not {args.image!r}: the built-in name '
@@ -4067,7 +4071,7 @@ def parser():
             q.add_argument('--from-image', metavar='ADMITTED',
                            help='Build --dockerfile on top of this admitted local image (default: unset, which starts from no '
                                 'local image). The file starts with FROM pi-base and keeps the Pi release and Node.js of '
-                                'ADMITTED; --image names the new image. Its RUN lines run as root and may use the network, '
+                                'ADMITTED; --image, which has to be given, names the new image. Its RUN lines run as root and may use the network, '
                                 'so pass only a file of your own. Needs Docker Engine '
                                 f'{host_support.LAYERED_ENGINE_TEXT} or later.')
             q.add_argument('--dockerfile', help='Build from this reviewed Dockerfile (default: bundled Dockerfile). '

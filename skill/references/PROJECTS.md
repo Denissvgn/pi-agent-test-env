@@ -89,6 +89,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends shellcheck && r
 USER node
 ```
 
+The command below builds on the image of the qualified Pi release, 1.5.2, under its own name;
+[SUPPORT.md](SUPPORT.md#pi-releases) shows how to build that one.
+
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image \
   --from-image pi-agent-tests:core-1.5.2 \
@@ -114,7 +117,8 @@ is refused with `docker-too-old`; the other commands work on 25.0.
 - The build has the resource limits, the time limit and the pinned BuildKit of every build. Its `RUN` lines
   may use the network and run as root, so build only a file of your own. Keep it in a dedicated directory:
   that directory is the build context unless `--build-context` names another.
-- `--image` names the new image and is required: it cannot be the built-in name or a tag of the base, also
+- `--image` names the new image and has to be on the command line: a saved `image` default or `PI_LAB_IMAGE`
+  does not count. It cannot be the built-in name or a tag of the base, also
   not in another spelling of the same name (`docker.io/`, `docker.io/library/`, `library/`,
   `index.docker.io/`).
 - The new image must pass the probe and the image contract, with the same Pi release and Node.js version as
