@@ -1,0 +1,2 @@
+kind: added
+A new reference page, `references/MODEL-SERVERS.md`, says what the runner needs from a model server, gives a sourced and dated recipe for the llama.cpp server, vLLM, Ollama and LM Studio (none of them qualified; `smoke` is the test), lists the time and token ceilings, the image sizes and the smallest Docker allocation of a first run, and shows what runs in CI with and without a model server.

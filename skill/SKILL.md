@@ -193,6 +193,7 @@ Paths are relative to SKILL_DIR. Pages marked (experimental) need the user's opt
 - Read [TROUBLESHOOTING](references/TROUBLESHOOTING.md) when blocked; [REASON-CODES](references/REASON-CODES.md) to decode a reason.
 - Read [GLOSSARY](references/GLOSSARY.md) for a term; [CLEANUP](references/CLEANUP.md) before deleting anything.
 - Read [SUPPORT](references/SUPPORT.md) for platforms; [EXPERIMENTAL](references/EXPERIMENTAL.md) for what is experimental.
+- Read [MODEL-SERVERS](references/MODEL-SERVERS.md) to set up a model server, for first-run ceilings, and for CI.
 - Read [HARNESSES](references/HARNESSES.md) to install the skill; [SECURITY](references/SECURITY.md) for trust boundaries.
 - Read [IMAGE-CONTRACT](references/IMAGE-CONTRACT.md) before building an image; [RESOURCES](references/RESOURCES.md) for limits and locks.
 - Read [EVALUATION-CONTRACT](references/EVALUATION-CONTRACT.md) for results, scores and `apply`; [EXPERIMENTS](references/EXPERIMENTS.md) for trials.
