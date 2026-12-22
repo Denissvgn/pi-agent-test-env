@@ -33,8 +33,8 @@ setup steps, agents and checks. Arguments that differ between stages are named w
 | `--tmpfs` | `/tmp` as `rw,nosuid,nodev,noexec,size=256m,mode=1777`. It is for tools that ignore `TMPDIR`. It holds no program, counts against the memory limit and disappears with the container. |
 | `--mount` | See [Mounts](#mounts). |
 | `--env` | See [Environment variables](#environment-variables). |
-| `--add-host` | Only with `--host-gateway`: maps `host.docker.internal` to the host gateway. |
-| `--dns` | Only with `--network endpoint-only`: the relay resolves names for the stage. |
+| `--add-host` | With `--host-gateway`: maps `host.docker.internal` to the host gateway. With `--network endpoint-only` an agent or preflight container gets the endpoint's host name mapped to the relay instead. |
+| `--dns` | Only with `--network endpoint-only`, when the engine's resolver would answer for outside names: names the relay, which has no resolver, so they stay unresolved. |
 
 ### Mounts
 

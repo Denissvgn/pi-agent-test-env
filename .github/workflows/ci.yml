@@ -69,6 +69,8 @@ jobs:
           docker pull "$base"
           digest=$(docker image inspect "$base" --format '{{index .RepoDigests 0}}')
           docker build -f tools/ci/Dockerfile --build-arg "PYTHON_IMAGE=$digest" -t pi-agent-ci tools/ci
+      - name: Prove the endpoint-only network on this Docker engine
+        run: python3 tools/ci/egress_proof.py --image pi-agent-ci
       - name: Run container checks
         run: python3 tools/docker_ci.py --image pi-agent-ci --report "$RUNNER_TEMP/ci-report.json" --timeout-seconds 3000
       - name: Upload report

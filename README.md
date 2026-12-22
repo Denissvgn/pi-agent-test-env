@@ -33,7 +33,7 @@ These opt-in features are experimental and outside that qualification:
 - the offline `registry-inspect` and `registry-recover` commands
 - the [operation SDK](skill/references/OPERATION-SDK.md)
 - [transient provider retries](skill/references/PI-COMPATIBILITY.md#transient-provider-retries) for direct endpoints, new in 4.9.1
-- the additions for unattended callers, new in 4.11.0: the `--network endpoint-only` mode (verified on Docker Desktop for macOS only, see [SECURITY.md](skill/references/SECURITY.md)), `verdict` and `usage_summary` in results, the `--max-turns`, `--max-total-tokens` and `--agent-timeout-seconds` options, the lock holder in busy answers, run labels, `leftovers` and `cleanup --run`
+- the additions for unattended callers, new in 4.11.0: the `--network endpoint-only` mode (its proof passed on Docker Desktop for macOS and on hosted Ubuntu 24.04 runners; runs were tried on macOS only, see [SECURITY.md](skill/references/SECURITY.md)), `verdict` and `usage_summary` in results, the `--max-turns`, `--max-total-tokens` and `--agent-timeout-seconds` options, the lock holder in busy answers, run labels, `leftovers` and `cleanup --run`
 
 Qualification applies only to the recorded image, model and configuration; see
 [QUALIFICATION.md](skill/QUALIFICATION.md). Before upgrading, read the upgrade

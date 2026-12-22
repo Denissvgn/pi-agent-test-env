@@ -570,7 +570,9 @@ TABLE = (
     Reason('egress-not-contained', INFRASTRUCTURE,
            'The containment proof of endpoint-only mode failed, so no key entered a container.',
            ('No key entered a container. Read network.proof in the run record, or run `doctor '
-            '--egress-proof`, to see which probe reached what. Do not use endpoint-only on this '
+            '--egress-proof`, to see which probe reached what. If the network could not be created '
+            '(network_create), check that Docker has its macvlan network driver; on Linux it '
+            'needs the kernel modules macvlan and dummy. Do not use endpoint-only on this '
             'Docker engine until the proof passes; update Docker, or choose another network mode '
             'knowing that it does not restrict destinations.')),
     Reason('egress-proof-unavailable', INFRASTRUCTURE,

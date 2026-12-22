@@ -290,10 +290,15 @@ are refused with reason `network-mode-refused` unless `--allow-host-network` is 
 `result.json` and `summary.json` record the choice under `network`, and every stage's
 process record names its `network_mode`.
 
-With `endpoint-only` the runner creates, for each run, one Docker bridge network with
-`--internal`, IPv6 off and no address for the engine host on that bridge, and one relay
-container from the run's image. The relay is attached to that network and to the
-default bridge and runs `runtime/egress_relay.py`: it listens on one port of its
+With `endpoint-only` the runner creates, for each run, one Docker network with
+`--internal`, IPv6 off and the `macvlan` driver without a parent interface, and one relay
+container from the run's image. The members of such a network reach each other; the engine
+host is not on it, and it leads nowhere else. For this Docker needs its `macvlan` driver,
+and on Linux the kernel modules `macvlan` and `dummy`. Where the network cannot be
+created, or Docker made it with another driver, with a parent interface (which a default
+of the Docker daemon can add) or not internal, the run is blocked with
+`egress-not-contained`; no other kind of network is used in its place. The relay is
+attached to that network and to the default bridge and runs `runtime/egress_relay.py`: it listens on one port of its
 address inside the internal network, accepts connections only from that network and
 forwards the bytes to the host and port of the endpoint's container route. It cannot
 be told another destination. It does not parse, log or store the stream, so TLS stays
@@ -315,11 +320,16 @@ and check stages keep their own rule: no network by default, the default bridge 
 Before any key enters a container, a proof runs without the key. A canary listens on
 the default bridge. A control probe on the bridge must reach it. An inside probe,
 started on the internal network with the network options of a stage container, must
-fail to reach the canary, the bridge gateway and, when the engine assigned one, the
-internal network's own gateway (the engine host), must have no IPv6 interface, must
+fail to reach the canary, the bridge gateway (an address of the engine host) and, when
+the engine assigned one, the internal network's gateway address, which nobody on that
+network should own, must have no IPv6 interface, must
 fail to resolve a public host name, and must reach the relay. A refused connection
-counts as reached, and for the two gateway addresses of the engine host so does a
-silent timeout: only the absence of a route passes. Any other result, or a proof
+counts as reached, and for the two gateway addresses so does a silent timeout. A missing route alone does not pass: for the same addresses the inside
+probe also asks the internal network itself, with TCP and with UDP, and only the answer
+that no member of the network owns the address passes. Silence, a refusal, a connection
+or an attempt without a result fails. If the kernel does not permit the TCP attempt to an
+unprivileged process, a stage cannot make it either; the two UDP attempts must
+then still show that nobody owns the address. Any other result, or a proof
 that cannot be completed, blocks the run with reason `egress-not-contained`; the
 results are recorded under `network.proof`. If the engine's resolver answers for an
 outside name on the internal network, or the control probe itself cannot resolve
@@ -342,21 +352,32 @@ features remain its own exposure. The relay connects to whatever the route's nam
 resolves to from the relay, so name resolution on the engine host is trusted. A
 redirect to another host cannot be reached. The relay reaches the endpoint from the
 default bridge, so a model server that is reachable only on another user-defined
-Docker network cannot be used with this mode. The proof shows the observed behaviour
-of the running Docker engine at the start of the run; it is not a guarantee against
-defects of the engine or the kernel, and the engine host and daemon are trusted.
+Docker network cannot be used with this mode. The relay leads to one address and port:
+other services that the endpoint's server offers there are reachable too. Besides that
+port, the relay container's own kernel answers a stage on both of its addresses, the one
+on the internal network and the one on the default bridge: it answers pings and refuses
+connections, and forwards nothing. The proof
+shows the observed behaviour of the running Docker engine at the start of the run, for
+the addresses named above and over IPv4; it does not try every address of the engine
+host, it does not show where else a network of another driver or with a parent interface
+would lead, which is why those are refused by what Docker reports about the network, and
+it cannot show what a member of the network receives without answering. It is
+not a guarantee against defects of the engine or the kernel, and the engine host and
+daemon are trusted.
 The mode is refused with reason `feature-conflict` for experiment commands,
 `--inference-env` and indexed or parallel execution, compiled application plans and
 native tool budgets, which manage their own networks.
 
-Status. The mode is new in this release. It is covered by offline tests with a
-synthetic Docker engine, and its proof, cleanup and a preflight against a stub HTTP
-server were exercised with a real engine on Docker Desktop for macOS (engine 29).
-There the engine host answered on the gateway address of a plain `--internal`
-network, which is why the network is created without that address and why the
-proof checks it. The mode has not yet been exercised on a native Linux engine, on
-the minimum supported Docker version or in a run with a real model, and it is not
-part of the qualification campaign's cells. On every host the per-run proof
+Status. The mode is new in 4.11.0. That version used an internal bridge network, on which
+the engine host is a member, and its proof accepted a missing route; its separation from
+the engine host was weaker than this page said. Do not rely on the mode in that version. The
+network and the checks described here replace it. They are covered by offline tests with
+a synthetic Docker engine. With a real engine, the proof passed and removed what it had
+created on Docker Desktop for macOS (engine 29) and on GitHub's hosted Ubuntu 24.04
+runners, ARM64 and AMD64 (engine 28.0.4). A preflight and runs against a stub HTTP server, the cleanup
+after an interrupted run and a failed proof were exercised on Docker Desktop for macOS
+only. The mode has not yet been exercised on the minimum supported Docker version or in
+a run with a real model, and it is not part of the qualification campaign's cells. On every host the per-run proof
 decides; treat a host where `doctor --egress-proof` has not passed as unproven.
 
 ### Scoped application credentials
