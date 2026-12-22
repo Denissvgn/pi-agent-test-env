@@ -759,12 +759,24 @@ TAGGABLE_NAME = re.compile(r'(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::[0-9]+)?/)?
                            r'(?:/[a-z0-9]+(?:(?:\.|_{1,2}|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?')
 LAYER_REMEDY = ('Change the Dockerfile so that the image keeps the Pi release, the Node.js version and the tools of its base, '
                 'then run the command again; references/PROJECTS.md has an example.')
+LAYER_ENGINE_REMEDY = (f'Upgrade to Docker Engine {host_support.LAYERED_ENGINE_TEXT} or later for `ensure-image '
+                       f'--from-image`; the other commands of this runner work on {host_support.MINIMUM_ENGINE_TEXT}.')
 
 
 def tagged_name(name: str) -> str:
-    """The name as Docker stores it, so that two spellings of one tag compare equal."""
-    name = name.removeprefix('docker.io/').removeprefix('library/')
-    return name if ':' in name.rsplit('/', 1)[-1] else name + ':latest'
+    """The tag as Docker stores it, written in full, so that two spellings of one tag compare equal.
+
+    Docker reads a first part without a dot, a colon or a capital letter, other than localhost, as part of a path
+    on docker.io. It takes index.docker.io for docker.io, puts a path of one part under library/ there, and adds
+    :latest to a name without a tag."""
+    host, slash, path = name.partition('/')
+    if not slash or not (host == 'localhost' or '.' in host or ':' in host or host != host.lower()):
+        host, path = 'docker.io', name
+    if host == 'index.docker.io':
+        host = 'docker.io'
+    if host == 'docker.io' and '/' not in path:
+        path = 'library/' + path
+    return f'{host}/{path}' if ':' in path.rsplit('/', 1)[-1] else f'{host}/{path}:latest'
 
 
 def layer_request(args):
@@ -778,8 +790,8 @@ def layer_request(args):
         raise LabError('--from-image always builds: leave out --reuse and --policy reuse', 'invalid-arguments')
     if not args.dockerfile:
         raise LabError(f'--from-image needs --dockerfile, a file that starts with FROM {LAYER_BASE}', 'invalid-arguments')
-    if (not TAGGABLE_NAME.fullmatch(args.image) or args.image == DEFAULT_IMAGE
-            or tagged_name(args.image) == tagged_name(args.from_image)):
+    if (not TAGGABLE_NAME.fullmatch(args.image)
+            or tagged_name(args.image) in (tagged_name(DEFAULT_IMAGE), tagged_name(args.from_image))):
         raise LabError(f'--from-image needs --image with a tag name of its own, not {args.image!r}: the built-in name '
                        'and the name of the base image stay with the images that carry them', 'invalid-build-input')
     dockerfile = checked_path(Path(args.dockerfile))
@@ -794,20 +806,28 @@ def layer_request(args):
 
 
 def discard_candidate(name: str, existed: set) -> None:
-    """Remove the temporary name of a layered build. The image goes with it only when this command made it."""
+    """Remove the temporary name of a layered build. The image goes with it only when this command made it.
+
+    A name that stays, or may stay, is always reported, under --format json too: nothing else names it."""
+    failed = f'Could not remove the temporary image name {name}'
     try:
         found = command(['docker', 'image', 'inspect', name], required=False)
         if found.returncode:
-            return  # the build loaded nothing
-        data = json.loads(found.stdout)[0]
-        if data['Id'] in existed and len(data.get('RepoTags') or []) < 2:
-            note(f'Kept the temporary name {name}: it is the only name of an image that existed before')
-            return
-        removed = command(['docker', 'image', 'rm', name], timeout=120, required=False)
-        if removed.returncode:
-            note(f'Could not remove the temporary image name {name}: {removed.stderr.strip()}')
+            if 'no such image' in (found.stderr + found.stdout).lower():
+                return  # the build loaded nothing
+            left = f'{failed}: {found.stderr.strip()}'  # Docker did not answer, so the name may be there
+        else:
+            data = json.loads(found.stdout)[0]
+            if data['Id'] in existed and len(data.get('RepoTags') or []) < 2:
+                left = f'Kept the temporary name {name}: it is the only name of an image that existed before'
+            else:
+                removed = command(['docker', 'image', 'rm', name], timeout=120, required=False)
+                if not removed.returncode:
+                    return
+                left = f'{failed}: {removed.stderr.strip()}'
     except LabError as exc:
-        note(f'Could not remove the temporary image name {name}: {exc}')
+        left = f'{failed}: {exc}'
+    print(left, file=sys.stderr)
 
 
 def layer_image(args) -> dict:
@@ -819,6 +839,10 @@ def layer_image(args) -> dict:
     # Read now: a bad file is the caller's to fix before a long build, and says nothing about the image.
     args._checked_environment = environment_for_run(args)
     host = require_host(args)
+    if host_support.engine_too_old_for_layers(host['docker_version']):
+        raise LabError(f'Docker Engine {host["docker_version"]!r} is older than {host_support.LAYERED_ENGINE_TEXT}, '
+                       'which `ensure-image --from-image` needs', 'docker-too-old', LAYER_ENGINE_REMEDY)
+    command(['docker', 'buildx', 'version'])  # before the export, which takes long and much space
     try:
         buildkit_image = buildkit_reference(args)
     except (OSError, ValueError) as exc:
@@ -829,7 +853,12 @@ def layer_image(args) -> dict:
     base = probe_image(plain, args.from_image)
     base_release = admit_image(base)['release']
     require_image_contract(base)
-    size = json.loads(inspect_image(base['id']).stdout)[0]['Size']
+    described = json.loads(inspect_image(base['id']).stdout)[0]
+    size = described['Size']
+    # A base named by id or digest shows its tags only now.
+    if tagged_name(args.image) in {tagged_name(tag) for tag in described.get('RepoTags') or []}:
+        raise LabError(f'--image {args.image!r} is a name of the base image, which stays with it: choose another name',
+                       'invalid-build-input')
     existed = set(command(['docker', 'image', 'ls', '--all', '--quiet', '--no-trunc']).stdout.split())
     scratch = checked_path(Path.home() / '.cache' / 'pi-agent-test-env')
     scratch.mkdir(parents=True, exist_ok=True)
@@ -4039,7 +4068,8 @@ def parser():
                            help='Build --dockerfile on top of this admitted local image (default: unset, which starts from no '
                                 'local image). The file starts with FROM pi-base and keeps the Pi release and Node.js of '
                                 'ADMITTED; --image names the new image. Its RUN lines run as root and may use the network, '
-                                'so pass only a file of your own.')
+                                'so pass only a file of your own. Needs Docker Engine '
+                                f'{host_support.LAYERED_ENGINE_TEXT} or later.')
             q.add_argument('--dockerfile', help='Build from this reviewed Dockerfile (default: bundled Dockerfile). '
                                                 'It must honor PI_VERSION and supply the baseline tools; with --from-image '
                                                 'it starts with FROM pi-base instead and needs neither.')

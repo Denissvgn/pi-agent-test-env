@@ -121,10 +121,12 @@ TABLE = (
            ('This runner needs a local daemon because bind sources must exist on the daemon host. '
             'Run the orchestrator on that host.')),
     Reason('docker-too-old', INFRASTRUCTURE,
-           'The Docker engine is older than 25.0, the minimum of this runner.',
+           ('The Docker engine is older than 25.0, the minimum of this runner, or older than 25.0.3, which '
+            '`ensure-image --from-image` needs.'),
            ('Upgrade Docker Engine or Docker Desktop to 25.0 or later, and the `docker` command itself when it '
             'is older, then re-run `doctor`. (`docker version` shows the version of the engine under Server '
-            'and that of the command under Client; Docker Desktop has its own version number.)')),
+            'and that of the command under Client; Docker Desktop has its own version number.) '
+            '`ensure-image --from-image` needs Engine 25.0.3 or later.')),
     Reason('unsupported-engine', INFRASTRUCTURE,
            'The container engine behind the docker command is Podman, not Docker.',
            ('Install Docker Engine or Docker Desktop and make the `docker` command use it: remove the '

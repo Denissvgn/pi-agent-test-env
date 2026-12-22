@@ -144,7 +144,7 @@ if args[:1] == ['info']:
     if '{{{{.ID}}}}' in args:
         print('fake-daemon')
     else:
-        print(json.dumps({{'ID': 'fake-daemon', 'ServerVersion': '27.0.0', 'OSType': 'linux', 'Architecture': arch,
+        print(json.dumps({{'ID': 'fake-daemon', 'ServerVersion': os.environ.get('FAKE_DOCKER_VERSION', '27.0.0'), 'OSType': 'linux', 'Architecture': arch,
                           'NCPU': 8, 'MemTotal': 16 * 1024 ** 3, 'Warnings': []}}))
 elif args[:2] == ['context', 'show']:
     print('default')

@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import uuid
 from resources import CleanupGuard, deferred_interrupts, memory_bytes
+from host_support import LAYERED_ENGINE_TEXT
 import ownership_registry
 
 class BuildError(ValueError):
@@ -74,7 +75,8 @@ def first_from(text):
     """The image of the first FROM as BuildKit reads the file, or None when another instruction than ARG comes first.
 
     Unlike `dockerfile_references`, which only lists what a receipt shows, this decides whether a build may start:
-    comment lines are dropped before continued lines are joined, and the `escape` parser directive is honoured."""
+    comment lines are dropped before continued lines are joined, nothing is put between the joined parts, and the
+    `escape` parser directive is honoured."""
     lines = text.lstrip('\ufeff').split('\n')
     escape = '\\'
     for line in lines:
@@ -85,11 +87,11 @@ def first_from(text):
             escape = directive[2]
     statement = ''
     for line in lines:
-        part = line.strip()
-        if not part or part.startswith('#'):
+        part = line.rstrip()  # the leading space of a continued line separates it from what stands before it
+        if not part or part.lstrip().startswith('#'):
             continue
         if part.endswith(escape):
-            statement += part[:-1] + ' '
+            statement += part[:-1]
             continue
         words = (statement + part).split()
         statement = ''
@@ -204,11 +206,23 @@ def layout_manifest(layout, platform):
 
     def matches(descriptor):
         named = descriptor.get('platform')
-        attestation = (descriptor.get('annotations') or {}).get('vnd.docker.reference.type') == 'attestation-manifest'
-        return not attestation and (named is None or f"{named.get('os')}/{named.get('architecture')}" == platform)
+        annotations = descriptor.get('annotations') or {}
+        # An attestation, a signature or another referrer says something about an image and is none. The containerd
+        # store saves a referrer as one more entry of index.json, without a platform.
+        if (annotations.get('vnd.docker.reference.type') == 'attestation-manifest'
+                or 'io.containerd.manifest.subject' in annotations):
+            return False
+        return named is None or f"{named.get('os')}/{named.get('architecture')}" == platform
+
+    def listed(path):
+        entries = document(path).get('manifests')
+        if not entries:
+            raise BuildError('The image archive lists no image in its index, as Docker Engine 25.0.0 to 25.0.2 write it '
+                             f'for an image saved by id; `ensure-image --from-image` needs {LAYERED_ENGINE_TEXT} or later')
+        return entries
 
     document(layout / 'oci-layout')
-    entries = document(layout / 'index.json')['manifests']
+    entries = listed(layout / 'index.json')
     for _ in range(3):  # index.json, then at most an image index and a platform index inside it
         found = [entry for entry in entries if matches(entry)]
         if len(found) != 1:
@@ -221,7 +235,7 @@ def layout_manifest(layout, platform):
             return digest
         if kind not in INDEX_TYPES:
             break
-        entries = document(blob)['manifests']
+        entries = listed(blob)
     raise BuildError(f'The image archive holds no image manifest for {platform}')
 
 
@@ -245,8 +259,8 @@ def export_layout(command, image_id, size, folder, platform, timeout):
     except BuildError:
         raise
     except (OSError, ValueError, KeyError, TypeError, AttributeError, tarfile.TarError) as exc:
-        raise BuildError('The archive of `docker image save` cannot be read as an OCI layout, which Docker Engine 25 '
-                         f'or later writes: {exc!r}') from exc
+        raise BuildError('The archive of `docker image save` cannot be read as an OCI layout, which Docker Engine '
+                         f'{LAYERED_ENGINE_TEXT} or later writes: {exc!r}') from exc
 
 
 def layered_build(args, dockerfile, context, command, base_id, size, scratch, tag):

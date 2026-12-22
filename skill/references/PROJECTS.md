@@ -101,16 +101,22 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image \
 `~/.cache/pi-agent-test-env` and hands that directory to the build as `pi-base`. The directory is removed
 after the build, also when the build fails or is interrupted. It takes up to about two and a half times the
 size of the image, which is several gigabytes for a browser image; the command checks the free space first
-and names the need when there is not enough. It needs Docker Engine 25 or later, whose saved archive is an
-OCI image layout.
+and names the need when there is not enough. It needs Docker Engine 25.0.3 or later: the saved archive has
+to be an OCI image layout that lists the image, which 25.0.0 to 25.0.2 do not always write. An older engine
+is refused with `docker-too-old`; the other commands work on 25.0.
 
 - The first `FROM` of the file is `FROM pi-base`; only `ARG` lines and comments may stand before it.
   `--base-image`, `--pi-version` and `--apt-package` are refused with `invalid-layer-dockerfile`: the base
   image decides them. `--reuse` and `--policy reuse` are refused because the command always builds.
+- Only that first `FROM` is checked. A file with several stages yields its last stage, which may start from
+  another image. The receipt still names the base of the first stage in `from_image`, and such a result
+  passes when its Pi release, Node.js version and image contract do.
 - The build has the resource limits, the time limit and the pinned BuildKit of every build. Its `RUN` lines
   may use the network and run as root, so build only a file of your own. Keep it in a dedicated directory:
   that directory is the build context unless `--build-context` names another.
-- `--image` names the new image and is required: it cannot be the built-in name or the name of the base.
+- `--image` names the new image and is required: it cannot be the built-in name or a tag of the base, also
+  not in another spelling of the same name (`docker.io/`, `docker.io/library/`, `library/`,
+  `index.docker.io/`).
 - The new image must pass the probe and the image contract, with the same Pi release and Node.js version as
   the base. `--environment` is checked against the new image only. Otherwise the command fails with
   `image-incompatible` and removes what it built; an image that already had the name keeps it.

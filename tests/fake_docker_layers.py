@@ -10,6 +10,9 @@ It keeps the local images in images.json (name -> id, with '' as the name of an 
     FAKE_DOCKER_NEW_NODE       its Node.js version
     FAKE_DOCKER_NEW_CONTRACT   its image-contract changes, as FAKE_DOCKER_CONTRACT
     FAKE_DOCKER_NEW_PROBE      `fail` or `hang` for its probe
+    FAKE_DOCKER_BUILDX         `missing`: the docker command has no buildx
+    FAKE_DOCKER_RM             `fail` for `image rm`
+    FAKE_DOCKER_LOST           the daemon stops answering `image inspect` of the built name after its probe
 """
 import hashlib
 import io
@@ -74,10 +77,13 @@ def handle(args, state, standin):
         sys.exit(code)
 
     def resolve(name):
+        name = name.rsplit('@', 1)[-1]  # name@digest; the stand-in's digests are its ids
         return name if name in images.values() else images.get(name)
 
     if args[:2] == ['image', 'inspect']:
         name = args[2]
+        if (state / 'lost').exists() and name.endswith(':candidate'):
+            done('Cannot connect to the Docker daemon at unix:///var/run/docker.sock.\n', 1)
         if 'moby/buildkit' in name:
             found = BUILDKIT_ID
         else:
@@ -98,8 +104,12 @@ def handle(args, state, standin):
         images[args[3]] = resolve(args[2])
         done()
     if args[:2] == ['image', 'rm']:
+        if os.environ.get('FAKE_DOCKER_RM') == 'fail':
+            done('Error response from daemon: conflict: unable to remove\n', 1)
         del images[args[2]]
         done()
+    if args[:2] == ['buildx', 'version'] and os.environ.get('FAKE_DOCKER_BUILDX') == 'missing':
+        done("docker: 'buildx' is not a docker command.\n", 1)
     if args[:2] == ['buildx', 'create']:
         (state / 'builder.json').write_text(json.dumps(dict(
             args[index + 1].split('=', 1) for index, word in enumerate(args) if word == '--driver-opt')))
@@ -134,6 +144,8 @@ def handle(args, state, standin):
                 (control / 'environment.json').read_text())['required_commands']}) + '\n')
         if not built:
             return
+        if os.environ.get('FAKE_DOCKER_LOST'):
+            (state / 'lost').touch()
         if os.environ.get('FAKE_DOCKER_NEW_PROBE') == 'fail':
             done('Missing executable: pi\n', 1)
         if os.environ.get('FAKE_DOCKER_NEW_PROBE') == 'hang':

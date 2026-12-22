@@ -14,7 +14,9 @@ import sys
 import tarfile
 import tempfile
 import time
+import types
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1] / 'skill'
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -22,12 +24,16 @@ sys.path.insert(0, str(ROOT / 'runtime'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import builder
 import fake_docker
+import host_support
 import pi_lab
+import reasons
 from fake_docker_layers import ADMITTED, BASE_ID, BUILT_ID, layout
 
 BASE_RELEASE = '1.5.2'
 NEW = 'my-project-agent:dev'
 EXAMPLE = ROOT / 'examples/layered-image/Dockerfile'
+# The spellings that Docker reads as one name on docker.io.
+SPELLINGS = ('', 'library/', 'docker.io/', 'docker.io/library/', 'index.docker.io/', 'index.docker.io/library/')
 HANDLERS = 'import sys\nsys.path.insert(0, %r)\nimport resources\nresources.install_interrupt_handlers()\n' % str(ROOT / 'scripts')
 
 
@@ -135,7 +141,7 @@ class RefusalTests(unittest.TestCase):
         self.assertFalse(case.receipt.exists())
 
     def test_a_first_from_that_is_not_pi_base_is_refused_before_docker(self):
-        for text in ('FROM node:24\n', 'FROM pi-base-tools\n', 'ARG BASE=pi-base\nFROM ${BASE}\n',
+        for text in ('FROM node:24\n', 'FROM pi-base-tools\n', 'FROM pi-base\\\n-tools\n', 'ARG BASE=pi-base\nFROM ${BASE}\n',
                      'RUN true\nFROM pi-base\n', '# a note \\\nFROM node:24\nFROM pi-base\n', 'USER root\n'):
             with self.subTest(text=text):
                 self.refused(Case(self, text), 'invalid-layer-dockerfile')
@@ -153,10 +159,48 @@ class RefusalTests(unittest.TestCase):
         self.refused(Case(self), 'invalid-arguments', dockerfile=False)
 
     def test_the_new_image_needs_a_name_of_its_own(self):
-        for image in (None, pi_lab.DEFAULT_IMAGE, ADMITTED, 'docker.io/library/' + ADMITTED, 'Upper:1',
-                      'name@sha256:' + 'e' * 64):
+        for image in (None, 'Upper:1', 'name@sha256:' + 'e' * 64):
             with self.subTest(image=image):
                 self.refused(Case(self), 'invalid-build-input', image=image)
+
+    def test_no_spelling_of_the_built_in_name_or_of_the_base_name_is_taken(self):
+        for name in (pi_lab.DEFAULT_IMAGE, ADMITTED):
+            for prefix in SPELLINGS:
+                with self.subTest(image=prefix + name):
+                    self.refused(Case(self), 'invalid-build-input', image=prefix + name)
+        self.refused(Case(self), 'invalid-build-input', image=ADMITTED, source='docker.io/library/' + ADMITTED)
+        self.refused(Case(self), 'invalid-build-input', image='index.docker.io/admitted-image',
+                     source='admitted-image:latest')
+
+    def test_a_tag_of_a_base_named_by_id_or_digest_is_refused_before_the_export(self):
+        for source in (BASE_ID, 'admitted-image@' + BASE_ID):
+            for image in [prefix + ADMITTED for prefix in SPELLINGS] + ['also-the-base:2', 'docker.io/library/also-the-base:2']:
+                with self.subTest(source=source[:20], image=image):
+                    case = Case(self)
+                    case.seed({'also-the-base:2': BASE_ID})
+                    self.assertEqual(case.run(image=image, source=source), 2, case.error)
+                    self.assertEqual(case.document['reason'], 'invalid-build-input')
+                    self.assertEqual(case.calls('image', 'save') + case.calls('buildx', 'build') + case.calls('image', 'tag'), [])
+
+    def test_a_base_named_by_id_gives_an_image_of_another_name(self):
+        case = Case(self)
+        self.assertEqual(case.run(source=BASE_ID), 0, case.error)
+        self.assertEqual(case.images(), {ADMITTED: BASE_ID, NEW: BUILT_ID})
+
+    def test_names_that_docker_keeps_apart_stay_apart(self):
+        own = pi_lab.tagged_name('admitted-image:1')
+        self.assertEqual({pi_lab.tagged_name(prefix + 'admitted-image:1') for prefix in SPELLINGS}, {own})
+        for other in ('localhost/admitted-image:1', 'example.org/admitted-image:1', 'host:5000/admitted-image:1',
+                      'Docker.io/library/admitted-image:1', 'docker.io/other/admitted-image:1', 'admitted-image:2'):
+            with self.subTest(name=other):
+                self.assertNotEqual(pi_lab.tagged_name(other), own)
+
+    def test_a_host_without_buildx_is_refused_before_the_export(self):
+        case = Case(self, buildx='missing')
+        self.assertEqual(case.run(), 2, case.error)
+        self.assertIn('buildx', case.error)
+        self.assertEqual(case.calls('image', 'save'), [])
+        self.assertEqual(case.calls('run'), [])
 
     def test_an_invalid_environment_file_is_refused_before_docker_and_not_blamed_on_the_image(self):
         case = Case(self)
@@ -169,7 +213,7 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(case.run(), 2, case.error)
         self.assertEqual(case.document['reason'], 'image-contract-violated')
         self.assertEqual(case.calls('image', 'save'), [])
-        self.assertEqual(case.calls('buildx'), [])
+        self.assertEqual(case.calls('buildx', 'create') + case.calls('buildx', 'build'), [])
 
     def test_too_little_free_space_names_the_need_before_the_export(self):
         case = Case(self, size=10 ** 15)
@@ -197,6 +241,7 @@ class NewImageTests(unittest.TestCase):
         self.assertEqual(len(removed), 1)
         self.assertRegex(removed[0][2], '^pi-agentic-layer-[0-9a-f]{12}:candidate$')
         self.assertFalse(case.receipt.exists())
+        self.assertNotIn('temporary', case.error)
 
     def test_another_pi_release_is_removed_as_incompatible(self):
         self.refused('its Pi release is 1.2.0, the base has 1.5.2', new_release='1.2.0')
@@ -216,6 +261,16 @@ class NewImageTests(unittest.TestCase):
         case.seed({'': self.OLD_ID})  # `image ls` lists it
         self.assertEqual(case.run(), 2, case.error)
         self.assertEqual(case.calls('image', 'rm'), [])
+        self.assertRegex(case.error, 'Kept the temporary name pi-agentic-layer-[0-9a-f]{12}:candidate')
+
+    def test_a_temporary_name_that_cannot_be_removed_is_reported_with_json_output(self):
+        for options, said in (({'rm': 'fail'}, 'conflict: unable to remove'), ({'lost': '1'}, 'Cannot connect to the Docker')):
+            with self.subTest(options=options):
+                case = Case(self, new_release='1.2.0', **options)
+                self.assertEqual(case.run(), 2, case.error)
+                self.assertEqual(case.document['reason'], 'image-incompatible')
+                self.assertRegex(case.error, 'Could not remove the temporary image name '
+                                             'pi-agentic-layer-[0-9a-f]{12}:candidate: .*' + said)
 
 
 class ExportDirectoryTests(unittest.TestCase):
@@ -239,6 +294,7 @@ class ExportDirectoryTests(unittest.TestCase):
         self.existed(case)
         self.assertEqual(case.images(), {ADMITTED: BASE_ID})
         self.assertEqual(len(case.calls('buildx', 'rm')), 1)
+        self.assertNotIn('temporary', case.error)  # the build loaded nothing, so no name is left to report
 
     def interrupt(self, case):
         env = {key: value for key, value in os.environ.items()
@@ -290,6 +346,8 @@ class FirstFromTests(unittest.TestCase):
                 ('# escape=`\nARG A=c:\\\nFROM node:24\nFROM pi-base\n', 'node:24'),
                 ('# a note \\\nFROM node:24\n', 'node:24'),
                 ('ARG A=1 \u2028FROM pi-base\nFROM node:24\n', 'node:24'),
+                ('FROM pi-base\\\n-tools\n', 'pi-base-tools'), ('FROM pi-base\\\n AS tools\n', 'pi-base'),
+                ('FR\\\nOM pi-base \\  \n\n# why\n AS tools\n', 'pi-base'),
                 ('RUN true\nFROM pi-base\n', None), ('', None)):
             with self.subTest(text=text):
                 self.assertEqual(builder.first_from(text), expected)
@@ -369,8 +427,119 @@ class ArchiveTests(unittest.TestCase):
     def test_an_archive_that_is_no_oci_layout_says_which_engine_writes_one(self):
         def save(argv, **options):
             archive(Path(argv[argv.index('--output') + 1]), ('manifest.json', b'[]'))
-        with self.assertRaisesRegex(builder.BuildError, 'Docker Engine 25 or later'):
+        with self.assertRaisesRegex(builder.BuildError, 'Docker Engine 25.0.3 or later'):
             builder.export_layout(save, BASE_ID, 1000, self.root, 'linux/arm64', 60)
+
+    def test_an_index_that_lists_no_image_is_named_and_not_a_type_error(self):
+        # What the classic image store of Docker 25.0.0 to 25.0.2 writes for an image saved by id.
+        for listed in (None, []):
+            with self.subTest(manifests=listed):
+                def save(argv, **options):
+                    archive(Path(argv[argv.index('--output') + 1]), ('oci-layout', b'{}'),
+                            ('index.json', json.dumps({'schemaVersion': 2, 'manifests': listed}).encode()))
+                folder = Path(tempfile.mkdtemp(dir=self.root))
+                with self.assertRaisesRegex(builder.BuildError, 'lists no image .*25.0.0 to 25.0.2.*25.0.3 or later') as raised:
+                    builder.export_layout(save, BASE_ID, 1000, folder, 'linux/arm64', 60)
+                self.assertNotIn('TypeError', str(raised.exception))
+
+    def signature(self, letter):
+        """The entry that the containerd store adds to index.json for a signature of the image."""
+        return self.descriptor(letter, annotations={'io.containerd.manifest.subject': 'sha256:' + '9' * 64},
+                               artifactType='application/vnd.dev.sigstore.bundle.v0.3+json')
+
+    def test_a_signature_beside_the_image_is_not_a_second_image(self):
+        # The index.json of a saved, signed multi-platform image: its image index, then the signature.
+        arm = {'platform': {'os': 'linux', 'architecture': 'arm64'}}
+        source = {'annotations': {'containerd.io/distribution.source.docker.io': 'moby/buildkit'}}
+        attestation = {'annotations': {'vnd.docker.reference.type': 'attestation-manifest'},
+                       'platform': {'os': 'unknown', 'architecture': 'unknown'}}
+        self.layout_of([self.descriptor('1', 'image.index', **source), self.signature('5')],
+                       **{'1': {'manifests': [self.descriptor('2', **arm), self.descriptor('4', **attestation)]},
+                          '2': {}, '4': {}, '5': {}})
+        self.assertEqual(builder.layout_manifest(self.layout, 'linux/arm64'), 'sha256:' + '2' * 64)
+        self.layout_of([self.signature('5'), self.descriptor('2', **source)])  # a signed image of one platform
+        self.assertEqual(builder.layout_manifest(self.layout, 'linux/arm64'), 'sha256:' + '2' * 64)
+
+    def test_two_images_beside_a_signature_are_not_chosen_between(self):
+        self.layout_of([self.descriptor('2'), self.descriptor('3'), self.signature('5')], **{'2': {}, '3': {}, '5': {}})
+        with self.assertRaisesRegex(builder.BuildError, 'holds 2 images'):
+            builder.layout_manifest(self.layout, 'linux/arm64')
+
+    def test_an_archive_larger_than_the_bound_is_refused_before_it_is_unpacked(self):
+        content = layout()[0]
+        def save(argv, **options):
+            Path(argv[argv.index('--output') + 1]).write_bytes(content)
+        # The files in it are within the bound: only the size of the archive itself is above it.
+        with mock.patch.object(builder, 'EXPORT_SLACK', 0), \
+                self.assertRaisesRegex(builder.BuildError, 'larger than 1250 bytes'):
+            builder.export_layout(save, BASE_ID, 1000, self.root, 'linux/arm64', 60)
+        self.assertFalse(self.layout.exists())
+
+    def test_a_second_file_of_the_same_name_is_not_written_over_the_first(self):
+        with self.assertRaises(FileExistsError):
+            self.unpack((self.BLOB, b'first'), (self.BLOB, b'other'))
+        self.assertEqual((self.layout / self.BLOB).read_bytes(), b'first')
+
+    def test_the_save_has_the_time_limit_of_a_build(self):
+        class Stop(Exception):
+            pass
+        limits = {}
+        def command(argv, timeout=30, **options):
+            limits[tuple(argv[1:3])] = timeout
+            raise Stop
+        args = types.SimpleNamespace(platform='linux/arm64',
+                                     resource_report={'effective': {'build': {'timeout_seconds': 1234}}})
+        with self.assertRaises(Stop):
+            builder.layered_build(args, self.root / 'Dockerfile', self.root, command, BASE_ID, 1000, self.root, 'name:1')
+        self.assertEqual(limits, {('image', 'save'): 1234})
+        self.assertEqual(sorted(self.root.glob('layer-*')), [])
+
+
+class EngineVersionTests(unittest.TestCase):
+    """`--from-image` needs Engine 25.0.3; the rest of the runner keeps its floor."""
+
+    def test_an_engine_before_25_0_3_is_refused_before_the_probe_and_the_export(self):
+        for version in ('25.0.0', '25.0.2', '25.0.2+dfsg1', '25.0.0-rc.1'):
+            with self.subTest(version=version):
+                case = Case(self, version=version)
+                self.assertEqual(case.run(), 2, case.error)
+                self.assertEqual(case.document['reason'], 'docker-too-old')
+                said = json.loads(case.error.strip().splitlines()[-1])
+                self.assertIn('older than 25.0.3', said['message'])
+                self.assertIn('25.0.3 or later', said['remedy'])
+                self.assertIn('the other commands of this runner work on 25.0', said['remedy'])
+                self.assertEqual(case.calls('image', 'save') + case.calls('run') + case.calls('buildx'), [])
+
+    def test_25_0_3_and_later_releases_are_accepted(self):
+        for version in ('25.0.3', '27.3.1-rd'):
+            with self.subTest(version=version):
+                case = Case(self, version=version)
+                self.assertEqual(case.run(), 0, case.error)
+        for version in ('25.0.3', '25.0.3-ce', '25.0.8+dfsg1', 'v25.0.5', '25.1.0', '26.0.0', '28.0.0+dfsg'):
+            with self.subTest(version=version):
+                self.assertFalse(host_support.engine_too_old_for_layers(version))
+        # No patch number, or no release at all: proof of nothing, as for the floor of the runner.
+        for version in ('25.0', '0.0.0-dev', '0.0.0-20260101', 'dev', '', None):
+            with self.subTest(version=version):
+                self.assertFalse(host_support.engine_too_old_for_layers(version))
+
+    def test_the_other_commands_keep_the_floor_of_the_runner(self):
+        case = Case(self, version='25.0.0')
+        done = fake_docker.run_command_line(['ensure-image', '--image', ADMITTED, '--policy', 'reuse', '--platform',
+                                             'linux/arm64'], home=case.home, environment=case.environment)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_page_the_help_and_the_reason_name_the_version(self):
+        text = host_support.LAYERED_ENGINE_TEXT
+        self.assertEqual(text, '25.0.3')
+        page = (ROOT / 'references/PROJECTS.md').read_text().split('## A project image on an admitted image', 1)[1]
+        self.assertIn(text, page.split('\n## ', 1)[0])
+        row = reasons.lookup('docker-too-old')
+        self.assertIn(text, row.meaning)
+        self.assertIn(text, row.remedy)
+        case = Case(self)
+        done = fake_docker.run_command_line(['ensure-image', '--help'], home=case.home, environment=case.environment)
+        self.assertIn('Needs Docker Engine ' + text, ' '.join(done.stdout.split()))
 
 
 class ExampleTests(unittest.TestCase):
