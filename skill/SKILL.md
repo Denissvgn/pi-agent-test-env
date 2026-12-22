@@ -192,6 +192,7 @@ Paths are relative to SKILL_DIR. Pages marked (experimental) need the user's opt
 - Read [PROJECTS](references/PROJECTS.md) to adapt a project; [TEST-CONTRACT](references/TEST-CONTRACT.md) to write a plan or judge a run.
 - Read [TROUBLESHOOTING](references/TROUBLESHOOTING.md) when blocked; [REASON-CODES](references/REASON-CODES.md) to decode a reason.
 - Read [GLOSSARY](references/GLOSSARY.md) for a term; [CLEANUP](references/CLEANUP.md) before deleting anything.
+- Read [AUTOMATION](references/AUTOMATION.md) to drive the runner from a program: documents, exit codes, verdict and stop reasons.
 - Read [SUPPORT](references/SUPPORT.md) for platforms; [EXPERIMENTAL](references/EXPERIMENTAL.md) for what is experimental.
 - Read [HARNESSES](references/HARNESSES.md) to install the skill; [SECURITY](references/SECURITY.md) for trust boundaries.
 - Read [IMAGE-CONTRACT](references/IMAGE-CONTRACT.md) before building an image; [RESOURCES](references/RESOURCES.md) for limits and locks.
