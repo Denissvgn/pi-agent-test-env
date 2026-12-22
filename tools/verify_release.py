@@ -70,8 +70,8 @@ def extract(path,destination,expected):
 
 
 def verify(archives,report,repository=REPO,*,test_timeout_seconds=DEFAULT_TEST_TIMEOUT):
-    require(type(test_timeout_seconds) is int and 60<=test_timeout_seconds<=1800,
-            'Test timeout must be an integer in 60..1800 seconds')
+    require(type(test_timeout_seconds) is int and 60<=test_timeout_seconds<=3600,
+            'Test timeout must be an integer in 60..3600 seconds')
     repository = repository.resolve()
     source=repository/'skill';archives=archives.resolve(strict=True);report=report.absolute()
     for root in (source.resolve(),archives):
@@ -154,7 +154,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--archives',required=True,type=Path);parser.add_argument('--report',required=True,type=Path)
     parser.add_argument('--test-timeout-seconds',type=int,default=DEFAULT_TEST_TIMEOUT,
-                        help='Finite extracted-source test budget in 60..1800 seconds (default: 900)')
+                        help='Finite extracted-source test budget in 60..3600 seconds (default: 900)')
     args=parser.parse_args()
     try: result=verify(args.archives,args.report,test_timeout_seconds=args.test_timeout_seconds)
     except (OSError,ValueError,KeyError,TypeError,subprocess.TimeoutExpired,zipfile.BadZipFile) as exc:
