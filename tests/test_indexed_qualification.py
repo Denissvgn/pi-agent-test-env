@@ -63,7 +63,7 @@ class IntentTests(unittest.TestCase):
         self.assertEqual(paths['b-0.87.1-crash'],24)
         self.assertEqual(paths['b-0.87.1-discovery'],26)
         self.assertEqual(derivation['A']['containers'],527)
-        self.assertEqual(derivation['whole']['containers'],1468)
+        self.assertEqual(derivation['whole']['containers'],1470)
         for release in CHARACTERIZED:
             self.assertEqual(paths['a-'+release+'-indexed-serial'],37)
             self.assertEqual(paths['a-'+release+'-legacy-serial'],31)
@@ -74,12 +74,12 @@ class IntentTests(unittest.TestCase):
         unused,manifest=self.frozen();root=self.root/'intent'
         capacity=indexed.predecessor.ownership_registry.RegistryCapacityError('synthetic capacity refusal')
         from unittest.mock import Mock
-        fake=types.SimpleNamespace(load=lambda:[],require_capacity=Mock(side_effect=capacity),close=Mock())
+        fake=types.SimpleNamespace(root=self.root/'registry',load=lambda:[],require_capacity=Mock(side_effect=capacity),close=Mock())
         @contextlib.contextmanager
         def lease(*args,**kwargs):yield fake
         with patch.dict(os.environ),patch.object(indexed.shutil,'which',return_value='/synthetic/docker'),patch.object(indexed.resources,'admission_lock',lease),patch.object(indexed.predecessor,'registry_records',return_value=[]),patch.object(indexed.lab,'command',side_effect=AssertionError('No Docker/model calls')),patch.object(indexed.pi_release,'native',side_effect=AssertionError('No native gate')):
             with self.assertRaises(type(capacity)):indexed.infrastructure(root)
-        fake.require_capacity.assert_called_once_with(1468+196)
+        fake.require_capacity.assert_called_once_with(1470+196)
         state=experiments.read_json(root/'state.json');self.assertEqual(state['phase'],'blocked')
         budget=experiments.read_json(root/'budget.json');self.assertTrue(all(not any(value.values()) for value in budget['counts'].values()))
         self.assertFalse((root/'live-health.json').exists());self.assertFalse((root/'core-0.87.1.json').exists())
@@ -134,12 +134,12 @@ class IntentTests(unittest.TestCase):
     def test_corrected_phase_and_whole_caps_still_charge_before_launch(self):
         self.frozen();root=self.root/'intent';now=time.monotonic()
         counts={p:{'containers':0,'networks':0,'segments':0} for p in ('infrastructure','A','B')}
-        counts['infrastructure']['containers']=17;counts['A']['containers']=526;counts['B']['containers']=924
+        counts['infrastructure']['containers']=19;counts['A']['containers']=526;counts['B']['containers']=924
         indexed.controls.atomic(root/'budget.json',{'phase':'A','whole_deadline':now+100,'phase_deadline':now+50,'docker':'/synthetic/docker','counts':counts})
         indexed_budget.charge(root,'A',['run','--platform','linux/arm64'])
         with self.assertRaises(ValueError):indexed_budget.charge(root,'A',['run','--platform','linux/arm64'])
         current=experiments.read_json(root/'budget.json');self.assertEqual(current['counts']['A']['containers'],527)
-        self.assertEqual(sum(x['containers'] for x in current['counts'].values()),1468)
+        self.assertEqual(sum(x['containers'] for x in current['counts'].values()),1470)
     def test_freeze_is_offline_private_and_tamper_rejects(self):
         result,manifest=self.frozen();self.assertEqual(result['planned_cells'],228);self.assertEqual(len({c['id'] for c in manifest['cell_oracles']}),228)
         text=(self.root/'intent/manifest.json').read_text();self.assertNotIn('synthetic-qualification-a',text);self.assertNotIn('synthetic-qualification-b',text)
@@ -211,7 +211,7 @@ class IntentTests(unittest.TestCase):
         self.assertEqual((result['releases'],result['planned_cells'],result['segments_ceiling']),(['1.2.0'],115,160))
         self.assertEqual(manifest['releases'],['1.2.0']);self.assertEqual(set(manifest['images']),{'core-1.2.0','browser-1.2.0'})
         self.assertEqual((manifest['planned_cells'],manifest['expected_segments']),(115,150))
-        self.assertEqual(manifest['registry_capacity']['new_records_ceiling'],745+98)
+        self.assertEqual(manifest['registry_capacity']['new_records_ceiling'],747+98)
         indexed.verify(self.root/'intent')
         self.assertEqual(indexed.predecessor.primary_core_image(manifest),'sha256:'+'b'*64)
         self.assertEqual(indexed.manifest_releases(manifest),('1.2.0',))

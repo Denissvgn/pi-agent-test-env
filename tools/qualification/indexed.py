@@ -10,7 +10,7 @@ from pathlib import Path
 HERE=Path(__file__).resolve().parent;REPO=HERE.parents[1];SKILL=REPO/'skill'
 sys.path[:0]=[str(SKILL/'scripts'),str(SKILL/'runtime'),str(HERE)]
 import application_credentials,experiments,fixtures,indexed_contract,indexed_experiments
-import inference_catalog,parallel as predecessor,pi_contract,pi_lab as lab,pi_release,provenance
+import inference_catalog,parallel as predecessor,pi_contract,pi_lab as lab,pi_release,provenance,registry_lanes
 import release_contracts,resources,secret_store,service,stage_control as controls
 from tool_repetition import REPEATED_TOOL_CALL_LIMIT
 
@@ -86,7 +86,7 @@ def launch_derivation(rows=None):
     one direct run, and collection B starts one scripted service for those runs.
     """
     count=len({row['release'] for row in rows or matrix()})
-    infrastructure={'image_admission':2*count,'dom_image_probes':count,'dom_workers':count,'overlap_fifo_workers':3,'cancel_workers':2,'owner_loss_workers':2,'routing_authority':1,'routing_broker':1}
+    infrastructure={'image_admission':2*count,'dom_image_probes':count,'dom_workers':count,'overlap_fifo_workers':3,'cancel_workers':2,'owner_loss_workers':2,'registry_lane_workers':2,'routing_authority':1,'routing_broker':1}
     scripted=1 if any(row['lane'] in SERVICE_MODES for row in rows or matrix()) else 0
     totals={'infrastructure':{'containers':sum(infrastructure.values()),'networks':0},'A':{'containers':1,'networks':0},'B':{'containers':1+scripted,'networks':0}}
     details=[]
@@ -200,6 +200,7 @@ def freeze(root,profiles_file,images_file,session,lock_file=None,releases=None):
             'registry_capacity':{'committed_records_limit':predecessor.ownership_registry.MAX_RECORDS,
                 'transient_records_limit':predecessor.ownership_registry.MAX_TRANSIENT_RECORDS,
                 'new_records_ceiling':sum(launch_derivation(rows)['whole'][key] for key in ('containers','networks'))},
+            'registry_lanes':registry_lanes.planned(lease),
             'infrastructure_seconds_ceiling':1200,'infrastructure_active_seconds':960,'A_seconds':10800,'B_seconds':14400,
             'cleanup_seconds_ceiling':240,'whole_seconds':26880,'automatic_retries':0,
             'standalone_invocation_seconds':1800,'batch_invocation_seconds':3600,'resume_invocation_seconds':240,
@@ -210,7 +211,7 @@ def freeze(root,profiles_file,images_file,session,lock_file=None,releases=None):
         controls.atomic(root/'worker.json',WORKER,0o444);controls.atomic(root/'manifest.json',manifest,0o444)
         controls.atomic(root/'integrity.json',{'manifest_sha256':hashlib.sha256((root/'manifest.json').read_bytes()).hexdigest(),'worker_sha256':hashlib.sha256((root/'worker.json').read_bytes()).hexdigest()})
         controls.atomic(root/'state.json',{'phase':'frozen','attempted_batches':[],'batches':[],'segments':0,'remaining_not_run':[r['id'] for r in rows]})
-        return {'qualification':str(root),'releases':list(releases),'planned_cells':counts['planned_cells'],'segments_ceiling':counts['segments_ceiling'],'launches':manifest['launch_derivation']['whole'],'source':manifest['source']['runner'],'scope':raw['scope']}
+        return {'qualification':str(root),'releases':list(releases),'planned_cells':counts['planned_cells'],'segments_ceiling':counts['segments_ceiling'],'launches':manifest['launch_derivation']['whole'],'registry_lanes':manifest['registry_lanes'],'source':manifest['source']['runner'],'scope':raw['scope']}
     except BaseException:
         shutil.rmtree(private);raise
 
@@ -224,6 +225,7 @@ def verify(root):
         'transient_records_limit':predecessor.ownership_registry.MAX_TRANSIENT_RECORDS,
         'new_records_ceiling':sum(launch_derivation(rows)['whole'][key] for key in ('containers','networks'))}
     if manifest.get('registry_capacity')!=expected_capacity:raise ValueError('Frozen registry capacity changed')
+    if manifest.get('registry_lanes')!=registry_lanes.planned(manifest.get('lock_file')):raise ValueError('Frozen registry lanes changed')
     if original_inventory(manifest)!=manifest['original_store_inventory']:raise ValueError('Operator credential store changed')
     if manifest['worker_resources']!=WORKER or manifest['concurrency']!=CONCURRENCY:raise ValueError('Frozen limits changed')
     # Select exactly the frozen lease in-process; an ambient override cannot redirect it.
@@ -364,8 +366,11 @@ def verify_cleanup(root,manifest,authority):
     with resources.admission_lock(lab.default_lock_file(),min(120,manifest['cleanup_seconds_ceiling'])) as registry:
         registry.command=lambda argv:predecessor.command(argv,required=False)
         registry.close()
-    records=predecessor.registry_records();baseline=set(experiments.read_json(root/'registry-baseline.json')['launch_ids'])
-    owned=[r for r in records if r['launch_id'] not in baseline]
+    # Compaction moves released records into the archive; they stay owned and are checked like the others.
+    records={r['launch_id']:r for r in [*registry_lanes.archived_records(lab.default_lock_file()+'.registry'),*predecessor.registry_records()]}
+    registry_lanes.require_known(root,records)
+    baseline=set(experiments.read_json(root/'registry-baseline.json')['launch_ids'])
+    owned=[r for launch_id,r in records.items() if launch_id not in baseline]
     for record in owned:
         predecessor.absence(record['container'],record.get('kind')=='network')
         if record.get('private_store') and Path(record['private_store']).exists():raise RuntimeError('Broker private store retained')
@@ -720,7 +725,7 @@ def infrastructure(root):
     endpoint=manifest['profiles']['a']['configuration']['endpoint']
     try:
         with resources.admission_lock(lab.default_lock_file(),120) as registry:
-            controls.atomic(root/'registry-baseline.json',{'launch_ids':[r['launch_id'] for r in registry.load()]})
+            controls.atomic(root/'registry-baseline.json',{'launch_ids':[r['launch_id'] for r in [*registry_lanes.archived_records(registry.root),*registry.load()]]})
             headroom=registry.require_capacity(manifest['registry_capacity']['new_records_ceiling'])
             controls.atomic(root/'registry-capacity.json',headroom)
         lab_env.save_environment(endpoint);lab_env.confirm_session(manifest['session'],lab_env.fingerprint_of(endpoint))
@@ -736,6 +741,7 @@ def infrastructure(root):
         infrastructure_routes(root,manifest)
         infrastructure_old_client(root)
         predecessor.infrastructure_overlap(root,manifest);predecessor.infrastructure_cancel(root,manifest);predecessor.infrastructure_owner_loss(root,manifest)
+        for lane in manifest['registry_lanes']:registry_lanes.run(lane,root,manifest,qualification_environment(root,manifest,'infrastructure'))
         for label,image in browser_gates(manifest):
             result=predecessor.invoke(root,label,['browser-check','--image',image,'--profile','browser',
                 '--platform','linux/arm64','--browser-sandbox-policy','chromium-userns','--resources',str(root/'worker.json'),'--results-dir',str(root/'dom')],

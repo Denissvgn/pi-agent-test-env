@@ -5,6 +5,7 @@ Maintainer only: infrastructure precedes real-model lanes. Secrets and raw
 observations remain outside published source, in owner-only disposable stores.
 """
 import argparse
+import contextlib
 import copy
 import hashlib
 import json
@@ -718,15 +719,15 @@ def main():
 
 # Infrastructure owner-loss helper is invoked only from the frozen infrastructure
 # gate. It launches key-free sandbox checks under the same real host lease.
-def infrastructure_owner(root,image):
+def infrastructure_owner(root,image,label='owner-loss',workers=2):
     args=lab.parser().parse_args(['run','--image',image,'--platform','linux/arm64','--resources',str(root/'worker.json')])
     owned=[]
     with resources.admission_lock(args.lock_file) as registry:
         registry.command=lambda argv:command(argv,required=False);lab.require_host(args)
         pool=Allocator(CONCURRENCY['aggregate']);weight=parallel_contract.worker_weight(resources.validate_policy(WORKER))
-        for index in range(2):
+        for index in range(workers):
             trial=str(uuid.uuid4());reservation=pool.request(trial,{'generation':registry.generation},weight,30);pool.dispatch()
-            folder=root/'owner-loss'/trial;folder.mkdir(parents=True);workspace=folder/'workspace';control=folder/'control'
+            folder=root/label/trial;folder.mkdir(parents=True);workspace=folder/'workspace';control=folder/'control'
             workspace.mkdir();control.mkdir();lab.control_channels(control,args.uid)
             runtime=lab.state_dir(folder/'state',str(uuid.uuid4()),args.uid);helper=lab.trusted_runtime(folder)
             controls.atomic(control/'task.json',{'argv':['python3','-c','import time;time.sleep(180)'],'cwd':'.'})
@@ -738,36 +739,41 @@ def infrastructure_owner(root,image):
             argv=argv[:2]+['--detach']+argv[2:]+['check']
             record,argv=registry.intent(argv,name,{'generation':registry.generation},folder)
             lab.image_info(image,'linux/arm64');command(argv);owned.append(record)
-        controls.atomic(root/'owner-loss-ready.json',{'containers':[r['container'] for r in owned]})
+        controls.atomic(root/(label+'-ready.json'),{'containers':[r['container'] for r in owned],'launch_ids':[r['launch_id'] for r in owned]})
         time.sleep(180)
 
 
-def infrastructure_owner_loss(root,manifest):
-    image=primary_core_image(manifest)
-    with (root/'owner-loss-owner.log').open('w') as output:
+@contextlib.contextmanager
+def owner_process(root,image,label,workers):
+    """A process that holds the lease and owns running writers; whatever happens, it ends and a fresh admission reconciles them."""
+    with (root/(label+'-owner.log')).open('w') as output:
         # Keep the frozen helper in this source file; no generated code gets promoted.
-        source="import sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);import parallel;parallel.infrastructure_owner(Path(sys.argv[2]),sys.argv[3])"
-        process=subprocess.Popen([sys.executable,'-c',source,str(HERE),str(root),image],stdout=output,stderr=output)
+        source="import sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);import parallel;parallel.infrastructure_owner(Path(sys.argv[2]),sys.argv[3],sys.argv[4],int(sys.argv[5]))"
+        process=subprocess.Popen([sys.executable,'-c',source,str(HERE),str(root),image,label,str(workers)],stdout=output,stderr=output)
         try:
-            deadline=time.monotonic()+30
-            while not (root/'owner-loss-ready.json').exists():
-                if process.poll() is not None or time.monotonic()>=deadline:raise RuntimeError('Infrastructure owner did not launch both writers')
+            deadline=time.monotonic()+30;ready=root/(label+'-ready.json')
+            while not ready.exists():
+                if process.poll() is not None or time.monotonic()>=deadline:raise RuntimeError('Infrastructure owner did not launch every writer')
                 time.sleep(.05)
-            ready=experiments.read_json(root/'owner-loss-ready.json')
-            with_busy=False
-            try:
-                with resources.admission_lock(lab.default_lock_file()):pass
-            except resources.AdmissionError as exc:with_busy=exc.reason=='host-admission-busy'
-            if not with_busy:raise RuntimeError('Native old owner did not hold the shared lease')
-            process.kill();process.wait(timeout=5)
-            # A fresh serial registry-aware client must reconcile the two writers.
-            with resources.admission_lock(lab.default_lock_file()):
-                for name in ready['containers']:absence(name)
-            controls.atomic(root/'infrastructure-owner-loss.json',{'passed':True,'old_lease_busy':True,
-                'owner_killed':True,'new_serial_admission_reconciled':True,'owned_containers':2,'confirmed_absent':True,'pi_invocations':0})
+            yield process,experiments.read_json(ready)
         finally:
             if process.poll() is None:process.kill();process.wait(timeout=5)
             with resources.admission_lock(lab.default_lock_file()):pass
+
+
+def infrastructure_owner_loss(root,manifest):
+    with owner_process(root,primary_core_image(manifest),'owner-loss',2) as (process,ready):
+        with_busy=False
+        try:
+            with resources.admission_lock(lab.default_lock_file()):pass
+        except resources.AdmissionError as exc:with_busy=exc.reason=='host-admission-busy'
+        if not with_busy:raise RuntimeError('Native old owner did not hold the shared lease')
+        process.kill();process.wait(timeout=5)
+        # A fresh serial registry-aware client must reconcile the two writers.
+        with resources.admission_lock(lab.default_lock_file()):
+            for name in ready['containers']:absence(name)
+        controls.atomic(root/'infrastructure-owner-loss.json',{'passed':True,'old_lease_busy':True,
+            'owner_killed':True,'new_serial_admission_reconciled':True,'owned_containers':2,'confirmed_absent':True,'pi_invocations':0})
 
 
 def infrastructure_cancel(root,manifest):
