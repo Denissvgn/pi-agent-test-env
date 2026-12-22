@@ -518,7 +518,7 @@ class ReadinessProbeTests(unittest.TestCase):
                     self.end_headers()
                     self.wfile.write(body)
             running = NumericHTTPServer(('127.0.0.1', 0), Handler)
-            threading.Thread(target=running.serve_forever, daemon=True).start()
+            threading.Thread(target=running.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
             self.addCleanup(running.server_close)
             self.addCleanup(running.shutdown)
             return running

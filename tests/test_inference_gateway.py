@@ -5,9 +5,11 @@ from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import socket
+import ssl
 import sys
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'skill/runtime'))
@@ -19,11 +21,14 @@ class GatewayTests(unittest.TestCase):
     def setUp(self):
         self.upstream_key='synthetic-upstream-value-0123456789';self.token='synthetic-trial-value-9876543210';self.requests=[]
         self.forwarded=threading.Event();self.finish=threading.Event();self.mode='ok';self.model_requests=0;case=self
+        # Set when a slow reply is within a few bytes of its end. It is set before a slow header block is complete.
+        self.slow_reply_nearly_sent=threading.Event()
         class Upstream(BaseHTTPRequestHandler):
             def log_message(self,*unused):pass
             def slow(self,raw):
                 try:
-                    for byte in raw:
+                    for position,byte in enumerate(raw):
+                        if position==len(raw)-8:case.slow_reply_nearly_sent.set()
                         self.wfile.write(bytes([byte]));self.wfile.flush();time.sleep(.02)
                 except (BrokenPipeError,ConnectionResetError):pass
             def wire(self,raw):
@@ -35,6 +40,8 @@ class GatewayTests(unittest.TestCase):
                     return self.slow(b'HTTP/1.0 200 OK\r\nX-Slow: '+b'x'*100+b'\r\n\r\n{}')
                 raw=json.dumps({'data':[{'id':'fixture-model'}]}).encode()
                 if case.mode.startswith('models-'):
+                    # Padding keeps a slow listing on the wire for over two seconds.
+                    if 'slow' in case.mode:raw+=b' '*100
                     self.send_response(200)
                     if case.mode!='models-slow-eof':
                         self.send_header('Content-Length',str(len(raw)+(1 if case.mode=='models-truncated' else 0)))
@@ -64,16 +71,16 @@ class GatewayTests(unittest.TestCase):
                     self.send_header('Content-Length',str(len(raw)+(5 if case.mode=='length-truncated' else 0)))
                     self.send_header('Content-Type','text/event-stream')
                 self.end_headers()
-                if case.mode=='hold':case.finish.wait(3)
+                if case.mode=='hold':case.finish.wait(30)
                 try:self.wfile.write(raw)
                 except BrokenPipeError:pass
         self.upstream=NumericThreadingHTTPServer(('127.0.0.1',0),Upstream)
-        self.thread=threading.Thread(target=self.upstream.serve_forever,daemon=True);self.thread.start()
+        self.thread=threading.Thread(target=self.upstream.serve_forever,kwargs={'poll_interval':0.01},daemon=True);self.thread.start()
         self.config={'endpoint':{'base_url':f'http://127.0.0.1:{self.upstream.server_port}/v1','model':'fixture-model','max_tokens':1024},
                      'upstream_key':self.upstream_key,'tokens':{self.token:'trial-a','synthetic-trial-b-0123456789':'trial-b'},
                      'limits':{'max_inflight':1,'max_pending':2,'queue_wait_seconds':.2,'request_timeout_seconds':2}}
         self.gate=gateway.Gate(self.config['limits']);self.server=numeric(gateway.Server)(('127.0.0.1',0),gateway.handler(self.config,self.gate),4)
-        self.gateway_thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.gateway_thread.start()
+        self.gateway_thread=threading.Thread(target=self.server.serve_forever,kwargs={'poll_interval':0.01},daemon=True);self.gateway_thread.start()
         self.addCleanup(self.close)
     def close(self):
         self.finish.set();self.server.shutdown();self.server.server_close();self.upstream.shutdown();self.upstream.server_close()
@@ -134,6 +141,7 @@ class GatewayTests(unittest.TestCase):
         body=json.dumps({'model':'fixture-model','messages':[],'stream':True,'max_tokens':128}).encode()
         header=f'POST /v1/chat/completions HTTP/1.0\r\nAuthorization: Bearer {self.token}\r\nContent-Length: {len(body)}\r\n\r\n'.encode()
         client.sendall(header+body);self.assertTrue(self.forwarded.wait(2));client.close()
+        self.config['limits']['queue_wait_seconds']=.02
         self.assertEqual(self.request()[0],429);self.assertEqual(len(self.requests),1);self.assertIsNotNone(self.gate.active)
         self.finish.set();deadline=time.monotonic()+3
         while self.gate.active is not None and time.monotonic()<deadline:time.sleep(.01)
@@ -141,16 +149,18 @@ class GatewayTests(unittest.TestCase):
         observations=json.dumps(self.gate.events)
         for secret in (self.upstream_key,self.token,'synthetic prompt'):self.assertNotIn(secret,observations)
     def test_queued_disconnect_is_withdrawn_and_pending_bound_is_hard(self):
-        self.mode='hold'
+        self.mode='hold';self.config['limits'].update(queue_wait_seconds=30,request_timeout_seconds=30)
         first=threading.Thread(target=lambda:self.request(),daemon=True);first.start();self.assertTrue(self.forwarded.wait(2))
         queued=socket.create_connection(('127.0.0.1',self.server.server_port));body=json.dumps({'model':'fixture-model','messages':[],'max_tokens':128}).encode()
         queued.sendall(f'POST /v1/chat/completions HTTP/1.0\r\nAuthorization: Bearer {self.token}\r\nContent-Length: {len(body)}\r\n\r\n'.encode()+body)
-        deadline=time.monotonic()+1
+        deadline=time.monotonic()+5
         while not self.gate.queue and time.monotonic()<deadline:time.sleep(.01)
         self.assertEqual(len(self.gate.queue),1);queued.close()
-        deadline=time.monotonic()+1
+        deadline=time.monotonic()+5
         while self.gate.queue and time.monotonic()<deadline:time.sleep(.01)
         self.assertFalse(self.gate.queue);self.assertEqual(len(self.requests),1)
+        self.assertEqual(self.gate.events[-1]['kind'],'queue_cancelled')
+        self.assertFalse(self.gate.uncertain);self.assertIsNotNone(self.gate.active)
         self.finish.set();first.join(3)
 
     def test_forward_timeout_quarantines_the_slot_and_never_readmits(self):
@@ -181,39 +191,62 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.gate.metrics['completed_requests'],0)
         self.assertEqual(self.request()[0],429)
 
+    def assert_answered_before_the_slow_reply_ended(self):
+        # Sending a slow reply nearly whole takes about two seconds, far beyond the request deadline.
+        self.assertFalse(self.slow_reply_nearly_sent.is_set(),'the gateway waited for the slow reply to end')
+
+    def expire_after_the_reply_started(self):
+        """Request a chat reply and fire the gateway's own deadline watchdog once the reply headers are here.
+
+        The deadline is far away, so a slow host cannot reach it before the slow part of the reply."""
+        watchdogs=[]
+        class Watchdog(threading.Timer):
+            def __init__(timer,interval,function):
+                super().__init__(interval,function);watchdogs.append(timer)
+        timers=types.SimpleNamespace(**vars(threading));timers.Timer=Watchdog
+        self.config['limits']['request_timeout_seconds']=30
+        body=json.dumps({'model':'fixture-model','messages':[],'max_tokens':128}).encode()
+        connection=http.client.HTTPConnection('127.0.0.1',self.server.server_port,timeout=10)
+        self.addCleanup(connection.close)
+        with mock.patch.object(gateway,'threading',timers):
+            connection.request('POST','/v1/chat/completions',body,headers={'Authorization':'Bearer '+self.token})
+            reply=connection.getresponse()
+            self.assertEqual(reply.status,200);self.assertEqual(len(watchdogs),1)
+            self.assertLessEqual(watchdogs[0].interval,30)
+            watchdogs[0].function();reply.read()
+            self.assertEqual(len(watchdogs),1,'reply bytes must not replace the deadline watchdog')
+
     def test_model_list_cumulative_body_deadline(self):
         # Each scenario owns a fresh gateway: quarantine must never be reset to retry.
-        self.mode='models-slow-length';self.config['limits']['request_timeout_seconds']=.15
-        started=time.monotonic();status,body=self.request('GET','/v1/models')
-        self.assertEqual(status,502);self.assertLess(time.monotonic()-started,.8);self.assert_quarantined()
+        self.mode='models-slow-length';self.config['limits']['request_timeout_seconds']=.1
+        status,body=self.request('GET','/v1/models')
+        self.assertEqual(status,502);self.assert_answered_before_the_slow_reply_ended();self.assert_quarantined()
 
     def test_model_list_close_delimited_slow_body_has_absolute_deadline(self):
-        self.mode='models-slow-eof';self.config['limits']['request_timeout_seconds']=.15
-        started=time.monotonic();self.assertEqual(self.request('GET','/v1/models')[0],502)
-        self.assertLess(time.monotonic()-started,.8);self.assert_quarantined()
+        self.mode='models-slow-eof';self.config['limits']['request_timeout_seconds']=.1
+        self.assertEqual(self.request('GET','/v1/models')[0],502)
+        self.assert_answered_before_the_slow_reply_ended();self.assert_quarantined()
 
     def test_model_list_truncated_declared_length_cannot_release_slot(self):
         self.mode='models-truncated';self.assertEqual(self.request('GET','/v1/models')[0],502);self.assert_quarantined()
 
     def test_slow_model_list_headers_are_bounded_before_body(self):
-        self.mode='slow-headers';self.config['limits']['request_timeout_seconds']=.15
-        started=time.monotonic();self.assertEqual(self.request('GET','/v1/models')[0],502)
-        self.assertLess(time.monotonic()-started,.8);self.assert_quarantined()
+        self.mode='slow-headers';self.config['limits']['request_timeout_seconds']=.1
+        self.assertEqual(self.request('GET','/v1/models')[0],502)
+        self.assert_answered_before_the_slow_reply_ended();self.assert_quarantined()
 
     def test_slow_chat_headers_are_bounded_before_body(self):
-        self.mode='slow-headers';self.config['limits']['request_timeout_seconds']=.15
-        started=time.monotonic();self.assertEqual(self.request()[0],502)
-        self.assertLess(time.monotonic()-started,.8);self.assert_quarantined()
+        self.mode='slow-headers';self.config['limits']['request_timeout_seconds']=.1
+        self.assertEqual(self.request()[0],502)
+        self.assert_answered_before_the_slow_reply_ended();self.assert_quarantined()
 
     def test_slow_chunk_metadata_cannot_extend_chat_deadline(self):
-        self.mode='chunk-slow-size';self.config['limits']['request_timeout_seconds']=.15
-        started=time.monotonic();self.assertEqual(self.request()[0],200)
-        self.assertLess(time.monotonic()-started,.8);self.assert_quarantined()
+        self.mode='chunk-slow-size';self.expire_after_the_reply_started()
+        self.assert_answered_before_the_slow_reply_ended();self.assert_quarantined()
 
     def test_slow_final_trailers_cannot_seal_completion_after_deadline(self):
-        self.mode='chunk-slow-trailer';self.config['limits']['request_timeout_seconds']=.15
-        started=time.monotonic();self.assertEqual(self.request()[0],200)
-        self.assertLess(time.monotonic()-started,.8);self.assert_quarantined()
+        self.mode='chunk-slow-trailer';self.expire_after_the_reply_started()
+        self.assert_answered_before_the_slow_reply_ended();self.assert_quarantined()
 
     def test_complete_chunked_trailers_flush_and_release(self):
         self.mode='chunk-complete';status,body=self.request()
@@ -250,31 +283,45 @@ class GatewayTests(unittest.TestCase):
         original=socket.getaddrinfo;entered=threading.Event();release=threading.Event();resolved=threading.Event()
         def delayed(host,port,*args,**kwargs):
             if port==self.upstream.server_port:
-                entered.set();release.wait(2)
+                entered.set();release.wait(30)
                 try:return original(host,port,*args,**kwargs)
                 finally:resolved.set()
             return original(host,port,*args,**kwargs)
-        self.config['limits']['request_timeout_seconds']=.15
+        self.config['limits']['request_timeout_seconds']=.1
         try:
             with mock.patch.object(socket,'getaddrinfo',side_effect=delayed):
-                started=time.monotonic();self.assertEqual(self.request('GET','/v1/models')[0],502)
-                self.assertTrue(entered.is_set());self.assertLess(time.monotonic()-started,.8);self.assert_quarantined()
+                self.assertEqual(self.request('GET','/v1/models')[0],502)
+                # The reply came while resolution was still blocked.
+                self.assertTrue(entered.wait(5));self.assertFalse(resolved.is_set());self.assert_quarantined()
                 release.set();self.assertTrue(resolved.wait(1));time.sleep(.02)
                 self.assertEqual(self.model_requests,0)
         finally:release.set()
 
     def test_real_tls_handshake_gets_only_remaining_setup_budget(self):
-        # The plain loopback authority never completes TLS. Use the actual SSL
-        # handshake, with delayed DNS, to check cumulative setup enforcement.
-        original=socket.getaddrinfo
-        def delayed(host,port,*args,**kwargs):
-            if port==self.upstream.server_port:time.sleep(.06)
-            return original(host,port,*args,**kwargs)
+        # The plain loopback authority never completes TLS. Resolution and TCP
+        # connect spend budget on a controlled clock, so the timeout the real
+        # SSL handshake starts with shows what was left, without a real delay.
+        spent=[0.0];granted=[];port=self.upstream.server_port;handshake=ssl.SSLSocket.do_handshake
+        def resolve(host,target,*args,**kwargs):
+            if target==port:spent[0]+=4
+            return socket.getaddrinfo(host,target,*args,**kwargs)
+        class Connecting(socket.socket):
+            def connect(self,target):
+                super().connect(target)
+                if target[1]==port:spent[0]+=3
+        def observed(wrapped,*args,**kwargs):
+            granted.append(wrapped.gettimeout());wrapped.settimeout(.05)
+            return handshake(wrapped,*args,**kwargs)
+        network=types.SimpleNamespace(**vars(socket));network.getaddrinfo=resolve;network.socket=Connecting
+        clock=types.SimpleNamespace(monotonic=lambda:time.monotonic()+spent[0],sleep=time.sleep)
         self.config['endpoint']['base_url']=self.config['endpoint']['base_url'].replace('http:','https:')
-        self.config['limits']['request_timeout_seconds']=.15
-        with mock.patch.object(socket,'getaddrinfo',side_effect=delayed):
-            started=time.monotonic();self.assertEqual(self.request('GET','/v1/models')[0],502)
-            self.assertLess(time.monotonic()-started,.8);self.assert_quarantined()
+        self.config['limits']['request_timeout_seconds']=10
+        with mock.patch.object(gateway,'socket',network),mock.patch.object(gateway,'time',clock), \
+             mock.patch.object(ssl.SSLSocket,'do_handshake',observed):
+            self.assertEqual(self.request('GET','/v1/models')[0],502)
+            self.assert_quarantined()
+        self.assertEqual(spent[0],7);self.assertEqual(len(granted),1)
+        self.assertGreater(granted[0],0);self.assertLessEqual(granted[0],3)
         self.assertEqual(self.model_requests,0)
 
 

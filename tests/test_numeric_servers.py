@@ -82,7 +82,7 @@ class NumericServerTests(unittest.TestCase):
             with self.subTest(cls=cls.__name__), mock.patch.object(socket, 'getfqdn', side_effect=AssertionError('name lookup')):
                 server = cls(('127.0.0.1', 0), Handler)
                 self.addCleanup(server.server_close)
-                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
                 thread.start()
                 self.addCleanup(server.shutdown)
                 connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)

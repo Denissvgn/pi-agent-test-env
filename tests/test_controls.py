@@ -249,21 +249,22 @@ class DeadlineTests(unittest.TestCase):
             top=Path(td);run,desc=prepare(top,limits={'max_turns':10,'timeout_seconds':1,'max_total_tokens':1000})
             results={}
             def execute():
-                results.update(lab.stream_run([sys.executable,'-u','-c','import time; time.sleep(1.2); print("SURVIVED"); time.sleep(10)'],top/'logs',1,'short-process',stage=(run,desc)))
+                results.update(lab.stream_run([sys.executable,'-u','-c','import time; time.sleep(1.2); print("SURVIVED"); time.sleep(30)'],top/'logs',1,'short-process',stage=(run,desc)))
             thread=threading.Thread(target=execute);thread.start()
             try:
                 time.sleep(.25)
                 self.assertEqual(lab.cmd_extend_budget(args(run=str(run),stage=desc['stage_id'],turns=None,timeout='+1',tokens=None)),0)
-                thread.join(timeout=4)
+                # The child would run for another half minute, so only the extended deadline ends it in time.
+                thread.join(timeout=15)
                 self.assertFalse(thread.is_alive())
                 self.assertEqual(results['effective_limits']['timeout_seconds'],2)
                 self.assertEqual(results['termination_reason'],'timeout')
                 self.assertTrue(results['cleanup_confirmed'])
                 self.assertIn('SURVIVED',(top/'logs/stdout.jsonl').read_text())
                 self.assertGreaterEqual(results['elapsed_seconds'],2)
-                self.assertLess(results['elapsed_seconds'],3)
+                self.assertLess(results['elapsed_seconds'],12)
             finally:
-                thread.join(timeout=4)
+                thread.join(timeout=40)
 
     def test_worker_revision_does_not_renew_timer(self):
         sys.path.insert(0,str((Path(__file__).resolve().parents[1] / 'skill')/'runtime'))
@@ -376,16 +377,20 @@ class DeadlineTests(unittest.TestCase):
         self.assertTrue(result['cleanup_confirmed'])
 
     def test_wait_reports_host_application_and_stale_queued_request_rejection(self):
-        import threading,time,io,contextlib
+        import time,io,contextlib
         import stage_control as controls
         with tempfile.TemporaryDirectory() as td:
             top=Path(td);run,desc=prepare(top)
-            updater=threading.Thread(target=lambda:(time.sleep(.1),controls.process_budget_requests(run,desc)))
-            updater.start();output=io.StringIO()
-            with contextlib.redirect_stdout(output):
-                self.assertEqual(lab.cmd_extend_budget(args(run=str(run),stage=desc['stage_id'],turns='+1',timeout=None,tokens=None,wait_seconds=1)),0)
-            updater.join(timeout=2)
+            # The supervisor's turn comes during the command's first wait, so the order does not depend on a thread.
+            waits=[]
+            def supervise(seconds):
+                if not waits:controls.process_budget_requests(run,desc)
+                waits.append(seconds)
+            output=io.StringIO()
+            with contextlib.redirect_stdout(output),mock.patch.object(lab,'time',mock.Mock(wraps=time,sleep=supervise)):
+                self.assertEqual(lab.cmd_extend_budget(args(run=str(run),stage=desc['stage_id'],turns='+1',timeout=None,tokens=None,wait_seconds=10)),0)
             self.assertEqual(json.loads(output.getvalue())['status'],'applied')
+            self.assertEqual(len(waits),1)
             for _ in range(2):lab.cmd_extend_budget(args(run=str(run),stage=desc['stage_id'],turns='+1',timeout=None,tokens=None))
             controls.process_budget_requests(run,desc)
             responses=[controls.read(p) for p in (controls.budget_path(run,desc).parent/'budget-updates').glob('*.json')]

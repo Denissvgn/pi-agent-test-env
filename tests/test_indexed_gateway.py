@@ -6,7 +6,9 @@ from pathlib import Path
 import sys
 import threading
 import time
+import types
 import unittest
+from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'skill/runtime'))
 import inference_gateway as gateway
 from numeric_server import NumericThreadingHTTPServer, numeric
@@ -29,14 +31,14 @@ class RoutedTests(unittest.TestCase):
                     raw=json.dumps({'reply':name,'echo':case.keys['alpha']+' '+case.keys['beta']}).encode()
                     self.send_response(200);self.send_header('Content-Type',case.content_type);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
             server=NumericThreadingHTTPServer(('127.0.0.1',0),Upstream);case.servers.append(server)
-            threading.Thread(target=server.serve_forever,daemon=True).start();return server
+            threading.Thread(target=server.serve_forever,kwargs={'poll_interval':0.01},daemon=True).start();return server
         routes={}
         for name in ('alpha','beta'):
             server=upstream(name);routes[name]={'endpoint':{'base_url':f'http://127.0.0.1:{server.server_port}/v1','model':'same-fixture-model','max_tokens':64},'upstream_key':self.keys[name]}
         limits={'max_inflight':1,'max_pending':4,'queue_wait_seconds':.5,'request_timeout_seconds':2}
         self.config={'routes':routes,'tokens':{'synthetic-token-a':{'route':'alpha'},'synthetic-token-b':{'route':'beta'}},'limits':limits}
         self.gate=gateway.Gate(limits);self.proxy=numeric(gateway.Server)(('127.0.0.1',0),gateway.handler(self.config,self.gate),6)
-        threading.Thread(target=self.proxy.serve_forever,daemon=True).start();self.servers.append(self.proxy);self.addCleanup(self.close)
+        threading.Thread(target=self.proxy.serve_forever,kwargs={'poll_interval':0.01},daemon=True).start();self.servers.append(self.proxy);self.addCleanup(self.close)
     def close(self):
         for server in self.servers:server.shutdown();server.server_close()
     def request(self,token,method='POST',payload=None):
@@ -190,21 +192,28 @@ class ActivationTests(unittest.TestCase):
     def test_private_acknowledgement_contains_no_capabilities(self):
         self.write(1,['synthetic-scoped-capability']);self.activation.refresh()
         self.assertNotIn('synthetic-scoped-capability',json.dumps(self.observations))
-    def replace_later(self,revision,tokens,delay):
-        # A shared-filesystem replacement as the container sees it: the path is
-        # briefly absent, then the new private file appears atomically.
+    def publish_atomically(self,revision,tokens):
         import os
-        def publish():
-            time.sleep(delay)
-            temp=self.path.with_name('.active.json.tmp')
-            fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-            with os.fdopen(fd,'w') as handle:handle.write(json.dumps({'revision':revision,'tokens':tokens}))
-            os.replace(temp,self.path)
-        thread=threading.Thread(target=publish);thread.start();self.addCleanup(thread.join)
+        temp=self.path.with_name('.active.json.tmp')
+        fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        with os.fdopen(fd,'w') as handle:handle.write(json.dumps({'revision':revision,'tokens':tokens}))
+        os.replace(temp,self.path)
+    def waits(self,on_wait=lambda count:None):
+        """Replace the gateway's sleep: record each wait and run on_wait instead of sleeping."""
+        recorded=[]
+        def sleep(seconds):
+            recorded.append(seconds);on_wait(len(recorded))
+        patch=mock.patch.object(gateway,'time',types.SimpleNamespace(monotonic=time.monotonic,sleep=sleep))
+        patch.start();self.addCleanup(patch.stop);return recorded
     def test_briefly_missing_state_is_observed_after_replacement_without_denial(self):
+        # A shared-filesystem replacement as the container sees it: the path is
+        # briefly absent, then the new private file appears atomically. It appears
+        # during the third wait, so no publisher thread has to win a race.
         self.write(1,['a']);self.assertEqual(self.activation.refresh(),('a',))
-        self.path.unlink();self.replace_later(2,['a','b'],0.02)
+        self.path.unlink()
+        recorded=self.waits(lambda count:self.publish_atomically(2,['a','b']) if count==3 else None)
         self.assertEqual(self.activation.refresh(),('a','b'))
+        self.assertEqual(recorded,[gateway.ACTIVATION_MISSING_DELAY]*3)
         self.assertEqual(self.activation.accepted(),('a','b'))
         self.assertNotIn(None,[o['activation_revision'] for o in self.observations if 'activation_revision' in o])
     def test_persistently_missing_state_still_fails_closed_within_a_bounded_wait(self):
@@ -217,8 +226,9 @@ class ActivationTests(unittest.TestCase):
     def test_malformed_state_is_rejected_without_waiting(self):
         self.write(1,['a']);self.activation.refresh()
         self.path.write_text('{"revision": 2, "tokens": ');self.path.chmod(0o600)
-        started=time.monotonic();self.assertEqual(self.activation.refresh(),())
-        self.assertLess(time.monotonic()-started,gateway.ACTIVATION_MISSING_DELAY*5)
+        recorded=self.waits()
+        self.assertEqual(self.activation.refresh(),())
+        self.assertEqual(recorded,[])
 
 
 if __name__=='__main__':unittest.main()

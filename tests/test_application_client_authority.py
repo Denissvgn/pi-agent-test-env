@@ -1,15 +1,16 @@
 """A04 real local helper processes and mocked Docker boundaries; no live qualification."""
 import argparse
 import copy
+import functools
 import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
 import secrets
+import select
 import shutil
 import socket
-import time
 from types import SimpleNamespace
 import subprocess
 import sys
@@ -74,8 +75,8 @@ class BaseFixture(unittest.TestCase):
         evidence = self.root / ('evidence-' + uuid.uuid4().hex); evidence.mkdir(mode=0o700)
         return json.loads(authority._bootstrap(evidence, code_identity()))
 
-    def process(self, config):
-        process = subprocess.Popen([sys.executable, str(ROOT / 'skill/runtime/application_client_service.py'),
+    def process(self, config, launcher=()):
+        process = subprocess.Popen([sys.executable, *launcher, str(ROOT / 'skill/runtime/application_client_service.py'),
                                     '--listen', '127.0.0.1', '--port', '0'],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    env={'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'PYTHONDONTWRITEBYTECODE': '1'},
@@ -221,6 +222,18 @@ class AuthorityAdmissionTests(BaseFixture):
         self.assertNotIn(KEY_A, repr(helper)); self.assertNotIn(KEY_B, repr(helper))
 
 
+# Runs the real service with its five-second socket timeout shortened to one second.
+SHORT_SOCKET_TIMEOUT_LAUNCHER = '''
+import runpy,socket,sys
+from pathlib import Path
+set_timeout=socket.socket.settimeout
+socket.socket.settimeout=lambda self,value:set_timeout(self,1 if value==5 else value)
+sys.argv=sys.argv[1:]
+sys.path.insert(0,str(Path(sys.argv[0]).parent))
+runpy.run_path(sys.argv[0],run_name='__main__')
+'''
+
+
 class LocalServiceTests(BaseFixture):
     def test_ac16_real_process_receives_private_stdin_and_returns_only_public_metadata(self):
         authority, grant = self.authority(); config = self.configuration(authority)
@@ -288,23 +301,26 @@ class LocalServiceTests(BaseFixture):
         response = connection.getresponse(); self.assertEqual(response.status, 403); response.read(); connection.close()
 
     def test_ac17_stalled_headers_have_a_finite_socket_deadline(self):
-        authority, grant = self.authority(); process, port = self.process(self.configuration(authority))
-        connection = socket.create_connection(('127.0.0.1', port), timeout=7)
+        authority, grant = self.authority()
+        process, port = self.process(self.configuration(authority), launcher=('-c', SHORT_SOCKET_TIMEOUT_LAUNCHER))
+        # The service must close the stalled connection itself; without its deadline this read times out.
+        connection = socket.create_connection(('127.0.0.1', port), timeout=4)
         connection.sendall(b'POST /ipc HTTP/1.1\r\nHost:')
-        started = time.monotonic()
         self.assertEqual(connection.recv(1), b'')
-        self.assertLess(time.monotonic() - started, 6.5)
         connection.close()
         self.assertTrue(self.request(port, grant)['ok'])
 
     def test_ac19_partial_startup_stdout_cannot_block_readiness_indefinitely(self):
         process = subprocess.Popen([sys.executable, '-c',
-            'import sys,time;sys.stdout.write("{");sys.stdout.flush();time.sleep(5)'],
+            'import sys,time;sys.stdout.write("{");sys.stdout.flush();time.sleep(30)'],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
-            started = time.monotonic()
+            self.assertTrue(select.select([process.stdout], [], [], 30)[0], 'the partial line never arrived')
             with self.assertRaises(client.ClientError): client._ready(process, deadline=.1)
-            self.assertLess(time.monotonic() - started, 1)
+            # It gave up on its own deadline: the child is still running and never ended its line.
+            self.assertEqual(process._application_readiness_condition, 'timeout')
+            self.assertEqual(process._application_startup_stdout, b'{')
+            self.assertIsNone(process.poll())
         finally:
             process.terminate(); process.wait(timeout=5); process.stdout.close(); process.stderr.close()
 
@@ -346,6 +362,20 @@ server=service.Server(('127.0.0.1',0),authority)
 print(json.dumps({'schema':1,'status':'ready','port':server.server_port,'business_effects_enabled':False}),flush=True)
 server.serve_forever(poll_interval=.1)
 '''
+
+
+def short_startup_drain():
+    """The helper of these tests keeps its pipes open, so the three seconds spent draining them are only waiting."""
+    return mock.patch.object(client, '_startup_output', functools.partial(client._startup_output, seconds=.1))
+
+
+def short_reap_grace(process):
+    """Where the helper does not end by itself, the owner's five seconds before it kills it are only waiting."""
+    wait = process.wait
+    def first(timeout=None):
+        process.wait = wait
+        return wait(timeout=.1 if timeout == 5 else timeout)
+    process.wait = first
 
 
 class DockerBoundary:
@@ -539,7 +569,7 @@ class OwnedLifecycleTests(BaseFixture):
         boundary=DockerBoundary();boundary.name_missing=True
         with mock.patch.object(client.OwnedHelper,'_bind_container_identity',side_effect=client.ClientError('cleanup_unconfirmed')),\
              mock.patch.object(client,'_send_bootstrap') as bootstrap,mock.patch.object(client.shutil,'rmtree') as purge,\
-             self.assertRaises(client.ClientError) as caught:
+             short_startup_drain(),self.assertRaises(client.ClientError) as caught:
             self.launch(boundary=boundary)
         bootstrap.assert_not_called();purge.assert_not_called()
         error=caught.exception;self.assertEqual(error.application_helper_startup['phase'],'container_identity')
@@ -677,7 +707,9 @@ class OwnedLifecycleTests(BaseFixture):
         # A helper that ended by itself is gone at the first question of the cleanup.
         helper,boundary,registry,pool=self.launch()
         boundary.missing='Le conteneur est introuvable : ';boundary.removed=True
+        short_reap_grace(boundary.process)
         self.assertTrue(helper.cleanup(writers_absent=True)['safe_to_continue'])
+        self.assertIsNotNone(boundary.process.poll())
         self.assertNotIn(['docker','rm','--force','f'*64],boundary.events)
 
     def test_ac20_unknown_writers_or_absence_quarantine_without_purge(self):
@@ -714,7 +746,9 @@ class OwnedLifecycleTests(BaseFixture):
                 helper, boundary, registry, pool = self.launch()
                 boundary.foreign = foreign
                 before = len(boundary.events)
+                short_reap_grace(boundary.process)
                 receipt = helper.cleanup(writers_absent=True)
+                self.assertIsNotNone(boundary.process.poll(), 'the owned local process is reaped all the same')
                 self.assertFalse(receipt['safe_to_continue'])
                 self.assertFalse(any(isinstance(event, list) and event[1:3] == ['rm', '--force']
                                      for event in boundary.events[before:]))
@@ -729,7 +763,7 @@ class OwnedLifecycleTests(BaseFixture):
             with self.subTest(foreign=foreign):
                 boundary = DockerBoundary(); boundary.foreign = foreign
                 try:
-                    with self.assertRaises(client.ClientError): self.launch(boundary=boundary)
+                    with short_startup_drain(), self.assertRaises(client.ClientError): self.launch(boundary=boundary)
                     self.assertFalse(any(isinstance(event, list) and event[1:3] == ['rm', '--force']
                                          for event in boundary.events))
                     self.assertEqual(next(r for r in boundary.records() if r.get('application_helper'))['status'], 'quarantined')

@@ -268,7 +268,7 @@ class AuthenticationTests(unittest.TestCase):
                 self.send_response(200 if valid else 403); self.end_headers()
                 self.wfile.write(json.dumps({'identity': persona if valid else None}).encode())
         server = NumericThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True); thread.start()
         try:
             with tempfile.TemporaryDirectory() as td:
                 code, run, _ = self.run_campaign(Path(td), base_url=f'http://127.0.0.1:{server.server_port}')

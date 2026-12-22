@@ -71,7 +71,7 @@ class QueuedAdmissionTests(unittest.TestCase):
             calls.append((fd, operation))
             return original(fd, operation)
         with mock.patch.object(resources.fcntl, 'flock', side_effect=observed):
-            with resources.admission_lock(self.path, .8) as registry:
+            with resources.admission_lock(self.path, 5) as registry:
                 self.assertIs(ownership_registry.CURRENT.get(), registry)
                 self.assertEqual(registry.lease_fd, calls[0][0])
                 with self.assertRaises(BlockingIOError), self.path.open('a+') as other:
@@ -110,8 +110,9 @@ class QueuedAdmissionTests(unittest.TestCase):
                 def outer(_signum, _frame):
                     raise error
                 signal.signal(signal.SIGALRM, outer)
-                signal.setitimer(signal.ITIMER_REAL, .03)
+                # The alarm is armed inside the block: on a stalled host it may fire before the wait begins.
                 with self.assertRaises(type(error)) as caught:
+                    signal.setitimer(signal.ITIMER_REAL, .03)
                     with resources.admission_lock(self.path, .3):
                         self.fail('outer expired')
                 self.assertIs(caught.exception, error)
@@ -190,9 +191,9 @@ class QueuedAdmissionTests(unittest.TestCase):
             if operation == fcntl.LOCK_EX:
                 signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
                 time.sleep(.04)
-        signal.setitimer(signal.ITIMER_REAL, .02)
         with mock.patch.object(resources.fcntl, 'flock', side_effect=delayed):
             with self.assertRaises(RuntimeError) as caught:
+                signal.setitimer(signal.ITIMER_REAL, .02)
                 with resources.admission_lock(self.path, .4):
                     self.fail('expired outer entered body')
         self.assertIs(caught.exception, error)
@@ -282,7 +283,8 @@ class QueuedAdmissionTests(unittest.TestCase):
         def outer(_signum, _frame):
             self.fail('later outer should not fire')
         signal.signal(signal.SIGALRM, outer)
-        signal.setitimer(signal.ITIMER_REAL, .8)
+        # Far longer than the wait, so what is left of it shows that the timer was put back.
+        signal.setitimer(signal.ITIMER_REAL, 60)
         original = signal.pthread_sigmask
         blocks = []
         error = KeyboardInterrupt()
@@ -299,7 +301,7 @@ class QueuedAdmissionTests(unittest.TestCase):
                     self.fail('interrupted restoration entered body')
         self.assertIs(caught.exception, error)
         self.assert_restored(outer)
-        self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[0], .5)
+        self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[0], 30)
         signal.setitimer(signal.ITIMER_REAL, 0)
         with resources.admission_lock(self.path):
             pass

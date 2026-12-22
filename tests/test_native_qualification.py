@@ -406,7 +406,7 @@ class ServiceTests(unittest.TestCase):
         self.control.write_text(json.dumps(self.settings))
         self.authority = service.Authority(self.control,self.root/'observations.json')
         self.server = NumericThreadingHTTPServer(('127.0.0.1',0),service.handler(self.authority))
-        self.thread = threading.Thread(target=self.server.serve_forever,daemon=True); self.thread.start()
+        self.thread = threading.Thread(target=self.server.serve_forever,kwargs={'poll_interval':0.01},daemon=True); self.thread.start()
         self.addCleanup(self.stop)
         self.base = 'http://127.0.0.1:'+str(self.server.server_port)
 
