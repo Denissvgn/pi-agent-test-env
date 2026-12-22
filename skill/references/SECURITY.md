@@ -372,11 +372,12 @@ Status. The mode is new in 4.11.0. That version used an internal bridge network,
 the engine host is a member, and its proof accepted a missing route; its separation from
 the engine host was weaker than this page said. Do not rely on the mode in that version. The
 network and the checks described here replace it. They are covered by offline tests with
-a synthetic Docker engine, and the proof, cleanup, a preflight and runs against a stub
-HTTP server, an interrupted run and a failed proof were exercised with a real engine on
-Docker Desktop for macOS (engine 29). The mode has not yet been exercised on a native Linux engine, on
-the minimum supported Docker version or in a run with a real model, and it is not
-part of the qualification campaign's cells. On every host the per-run proof
+a synthetic Docker engine. With a real engine, the proof passed and removed what it had
+created on Docker Desktop for macOS (engine 29) and on GitHub's hosted Ubuntu 24.04
+runners, ARM64 and AMD64 (engine 28.0.4). A preflight and runs against a stub HTTP server, the cleanup
+after an interrupted run and a failed proof were exercised on Docker Desktop for macOS
+only. The mode has not yet been exercised on the minimum supported Docker version or in
+a run with a real model, and it is not part of the qualification campaign's cells. On every host the per-run proof
 decides; treat a host where `doctor --egress-proof` has not passed as unproven.
 
 ### Scoped application credentials
