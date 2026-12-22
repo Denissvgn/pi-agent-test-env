@@ -43,7 +43,7 @@ and paste the output between the markers.
 
 With `--format json` (every command that has the option: `run`, `smoke`, `preflight`,
 `doctor`, `ensure-image`, `env`, `status`, `delegate`, `quickstart`, `diff`, `apply`,
-`runs` and `defaults show`), a failure is exactly one JSON object on stderr, except
+`runs`, `defaults show` and `validate-experiment`), a failure is exactly one JSON object on stderr, except
 where the list below says otherwise, with the fields
 `status`, `reason`, `phase`, `message`, `remedy` and `exit_code`, carrying the code
 and remedy of this table. The stdout of `run`, `smoke`, `preflight`, `doctor` and
@@ -204,7 +204,7 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `path-inside-project` | configuration | A path the runner owns (lock file, control or runtime directory) lies inside the project, where agents could change it. | Keep the lock file, the secret store and the evidence directory outside the project; pass a path outside it with --lock-file, --secrets-dir or --results-dir. |
 | `path-unsupported` | configuration | A path contains a comma or a newline, which Docker bind specifications cannot carry. | Move the project or evidence directory to a path without commas or newlines. |
 | `platform-unsupported` | configuration | The selected platform is neither linux/arm64 nor linux/amd64, or the host is native Windows. | Pass --platform linux/arm64 or linux/amd64, matching the Docker daemon and the image. On Windows, run the command inside WSL 2. |
-| `preflight-failed` | configuration | The model endpoint preflight stage failed. | Read preflight/stderr.log in the evidence directory, check the endpoint with `env check`, then re-run; no fallback model is used. |
+| `preflight-failed` | endpoint | The model endpoint preflight failed, and no other code names the cause. | Read preflight/stderr.log in the evidence directory, check the endpoint with `env check`, then re-run; no fallback model is used. |
 | `project-busy` | infrastructure | Another apply is writing to this project. | Wait until the other apply has ended, then try again. |
 | `project-changed` | configuration | The project is not in the state that the run copied. | Restore the state that the run started from, for example with your version control, or run the plan again on the project as it is now. A change that was already applied reports this too. |
 | `project-invalid` | configuration | The --project path is not a directory. | Pass the project directory with --project. |

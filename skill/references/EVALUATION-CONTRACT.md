@@ -181,15 +181,16 @@ Precedence, first match wins:
 | 1 | `cancelled` | `termination.reason` is `cancelled`; the phase is where the run was |
 | 2 | `blocked`; `admission`, `image`, `preflight` or `setup` | no agent stage was launched, and the run was not stopped by one of the stage failures of rows 3 to 6 |
 | 3 | `infrastructure_fault`, `cleanup` | a removal was not confirmed in any stage: `termination.reason` or `trigger` is `cleanup_error`, or a stage receipt has `cleanup_confirmed` false |
-| 4 | `endpoint_unreachable`, `endpoint_auth_failed`, `endpoint_error`; `preflight` or `agent` | the endpoint preflight failed, or an agent stage ended without a verified completion on provider errors that the retry policy did not absorb; the reason is `error` |
-| 5 | `infrastructure_fault`; `agent` or `check`, or the phase the run was in when its controller was lost | the supervisor lost its controller; the runner failed after launch; a stage receipt carries a supervisor fault; a check command could not be started; a scorer could not be executed |
+| 4 | `endpoint_unreachable`, `endpoint_auth_failed`, `endpoint_error`; `preflight` or `agent` | the endpoint preflight failed (before any agent stage, for any reason but `model-not-found` and `context-too-small`), or an agent stage ended without a verified completion on provider errors that the retry policy did not absorb; the reason is `error` |
+| 5 | `infrastructure_fault`; `agent` or `check`, or the phase the run was in when its controller was lost | the supervisor lost its controller; the runner failed after launch; a stage receipt carries a supervisor fault (but not the `recovery_error` of a stage that an interrupt stopped); a check command could not be started; a scorer could not be executed |
 | 6 | `setup_failed`, `setup` | a setup command ended with a failure |
 | 7 | `out_of_memory`; `agent` or `check` | the memory limit killed a stage (`oom`) |
 | 8 | `turn_limit`, `token_limit`, `repeated_tool_call`, `agent_timeout`, `log_limit`; `agent` | `termination.reason` is that limit (`timeout` for `agent_timeout`) |
 | 9 | `protected_input_changed`, `agent` | `protected_inputs.status` is `changed` |
-| 10 | `agent_incomplete`, `agent` | the agent process ended without a verified completion, or a declared completion report is incomplete or invalid |
-| 11 | `check_failed`, `check` | a check ran and returned a failing or partial score, or carries the reason `check-target-missing` |
-| 12 | `pass`, `pass_recovered`, `pass_assisted` | status `PASS`, `RECOVERED`, `ASSISTED` |
+| 10 | `cancelled`, `agent` | `steer --interrupt` stopped an agent before it had ended, and the run has no verified completion; the reason is `interrupted` |
+| 11 | `agent_incomplete`, `agent` | the agent process ended without a verified completion, or a declared completion report is incomplete or invalid |
+| 12 | `check_failed`, `check` | a check ran and returned a failing or partial score, or carries the reason `check-target-missing` |
+| 13 | `pass`, `pass_recovered`, `pass_assisted` | status `PASS`, `RECOVERED`, `ASSISTED` |
 
 A failed record that no row names is `infrastructure_fault` with the reason
 `unclassified`: an unknown failure is never attributed to the model.
@@ -197,7 +198,9 @@ A failed record that no row names is `infrastructure_fault` with the reason
 Rows 2 to 6 share the runs that stop before any agent stage. Such a run keeps
 status `BLOCKED` and exit 2 whatever its outcome: a failed endpoint preflight is
 an endpoint outcome and a failed setup command is `setup_failed`, each with exit
-code 2 in the verdict. `blocked` is the rest. Its phase is taken from
+code 2 in the verdict. `blocked` is the rest, with a preflight that answered
+`model-not-found` or `context-too-small`: the server answered, so the endpoint
+file or the loaded model has to change. Its phase is taken from
 `infrastructure.phase`: `image`, `preflight` and `setup` keep their name and
 every earlier phase is `admission`.
 
@@ -216,8 +219,13 @@ outcome than was recorded:
   recorded reason code (`endpoint-unreachable`, `endpoint-auth-failed`, with
   either separator). A failed preflight without such a code, and every agent
   stage that ended on provider errors, is `endpoint_error`; `chat-failed`,
-  `endpoint-redirected` and `endpoint-error` are read as `endpoint_error` too. Which stage failed is read
+  `endpoint-redirected`, `endpoint-error` and `preflight-failed` are read as `endpoint_error` too. A preflight
+  that fails after an agent stage has run is an endpoint outcome whatever its code. Which stage failed is read
   from the stage rows of `usage_summary`.
+- Whether an interrupt stopped an agent is read from the stage receipt
+  (`interrupts_applied`) and the trace evidence of its last Pi process. An agent
+  whose trace is settled without an abort had ended by itself: the interrupt
+  changes nothing, whether or not the agent had completed its work.
 - Provider errors of an agent stage are the `error` entries of
   `unsuccessful_messages` in the trace evidence of its last Pi process, less the
   attempts in `provider_retries` when the endpoint allows retries. A model
@@ -246,7 +254,8 @@ from the table, whatever was raised: a `LabError`, `EnvError`, `SecretError` or
 wrong, at the place that raises it: a file the caller names that cannot be read
 (a plan, a prompt file, a scorer asset, an agent profile) is that input's code, a
 browser policy the profile cannot use is `browser-policy-invalid`, a failed image
-build is `image-build-failed`, and a malformed `/models` answer is `endpoint-error`.
+build is `image-build-failed`, and a malformed `/models` answer is `endpoint-error`
+(`preflight-failed` when the test container of a preflight receives it).
 Docker that cannot hold the resource limits is `docker-resources-unusable`, and an
 experiment definition that is not valid is `invalid-experiment`.
 Ownership or budget accounting that is unavailable is `accounting-unavailable`,

@@ -70,7 +70,7 @@ COMPUTED = {('egress.py', '_blocker', 'reason'), ('lab_env.py', 'discover', 'rea
             ('delegate.py', 'not_ready', "report.get('reason', '')"), ('lab_env.py', '_must_be_ready', "report.get('reason', '')"), ('lab_env.py', 'health_check', 'reason'),
             ('lab_env.py', 'health_check', "'chat-failed' if reason == 'endpoint-unreachable' else reason"),
             ('parallel_dispatch.py', 'call', "reply['reason']"), ('pi_lab.py', 'docker_failure', 'reason'),
-            ('pi_lab.py', 'read_input', 'code'),
+            ('pi_lab.py', 'read_input', 'code'), ('pi_lab.py', 'preflight_error', 'reason'),
             ('pi_lab.py', 'resolve_endpoint_path', "ENVIRONMENT_STATE_CODES.get(exc.state, 'environment-broken')"),
             ('pi_lab.py', 'validate_plan', 'exc.reason'), ('resources.py', 'admission_diagnostic', 'code'),
             ('resources.py', '_registry_admission', 'code')}
@@ -124,7 +124,7 @@ class TableTests(unittest.TestCase):
         self.assertIn('NAME', reasons.remedy('missing-secret', name='NAME'))
         self.assertIn('<name>', reasons.remedy('missing-secret'))
         self.assertEqual(reasons.codes_with('endpoint'), {'endpoint-auth-failed', 'endpoint-error', 'endpoint-redirected',
-                                                           'endpoint-unreachable', 'chat-failed'})
+                                                           'endpoint-unreachable', 'chat-failed', 'preflight-failed'})
         for value in ('LabError', '', None, 7, ['missing-secret']):
             self.assertIsNone(reasons.lookup(value))
             self.assertEqual((reasons.meaning(value), reasons.remedy(value), reasons.attribution(value)), ('', '', ''))
