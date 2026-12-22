@@ -2,7 +2,8 @@
 
 This page is for a program that calls the runner again and again without a person: a scheduler, a wrapper or a
 CI job. It names the commands to call, the JSON document each one prints, the fields to read and what to do for
-each outcome. The parent agent in a chat reads [SKILL.md](../SKILL.md) instead.
+each outcome. The parent agent in a chat reads [SKILL.md](../SKILL.md) instead. For the model server itself and for an
+example CI job read [MODEL-SERVERS.md](MODEL-SERVERS.md).
 
 The commands run the script `$SKILL_DIR/scripts/pi_lab.py` with `python3`, where `SKILL_DIR` is the folder that holds
 this skill. In the text, a command name such as `diff` stands for that command line. Replace the words in capitals
