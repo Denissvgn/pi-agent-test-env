@@ -5,7 +5,8 @@ Every reviewed release has a separate exact contract in
 checks it before dispatch, and binds the selected contract to the worker and
 every continuation. Unknown, ambiguous and prerelease versions are unsupported.
 Builds still require an explicit Pi pin; no latest release or fallback is selected.
-Pi 1.5.2 has its own contract; see [PI-1.5.2.md](PI-1.5.2.md).
+Pi 1.5.2 and 1.11.0 have their own contracts; see [PI-1.5.2.md](PI-1.5.2.md) and
+[PI-1.11.0.md](PI-1.11.0.md).
 
 ## Inspected upstream identity
 

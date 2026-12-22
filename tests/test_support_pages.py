@@ -152,11 +152,15 @@ class SupportPage(unittest.TestCase):
             self.assertEqual(caught.exception.reason, 'docker-too-old')
             self.assertEqual(lab.require_engine({'ServerVersion': minimum + '.0'}), '')
 
-    def test_the_newest_reviewed_pi_release_is_the_one_the_code_and_the_qualification_name(self):
+    def test_the_newest_reviewed_and_the_qualified_pi_release_are_the_ones_the_code_and_the_qualification_name(self):
         newest = release_contracts.RELEASES[-1]
         text = self.text()
         self.assertEqual(re.search(r'newest reviewed Pi release is (\d+\.\d+\.\d+)', text).group(1), newest)
-        self.assertRegex(squash(read(ROOT / 'QUALIFICATION.md')), rf'Qualified support covers Pi {re.escape(newest)} only')
+        # A release is reviewed before a campaign qualifies it, so the two can differ; then the page has to say so.
+        qualified = re.search(r'Qualified support covers Pi (\d+\.\d+\.\d+) only', squash(read(ROOT / 'QUALIFICATION.md'))).group(1)
+        self.assertIn(qualified, release_contracts.RELEASES)
+        self.assertEqual(re.search(r'one release that is qualified is (\d+\.\d+\.\d+)', text).group(1), qualified)
+        self.assertEqual('reviewed, not yet qualified' in text, newest != qualified)
         # Both ways: the earlier releases the page names are exactly the reviewed ones that the code keeps.
         earlier = re.search(r'Earlier reviewed releases \(([^)]*)\)', text)
         self.assertIsNotNone(earlier)

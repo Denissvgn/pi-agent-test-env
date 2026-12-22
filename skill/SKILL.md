@@ -15,7 +15,8 @@ On a server the user has confirmed, you may delegate, run and report on your own
 
 Version 4.11.0 is stable for the capabilities qualified in 4.5.0: serial, parallel and indexed runs, endpoint files,
 frozen experiments, the fixture lookup tool, application credentials and browser tasks. This release was tested on
-native ARM64 with Pi 1.5.2 only: Pi 0.87.1 and 1.2.0 were deferred and native AMD64 is unqualified. A result never
+native ARM64 with Pi 1.5.2 only: Pi 0.87.1 and 1.2.0 were deferred and native AMD64 is unqualified. The built-in image
+name follows the newest reviewed Pi, now 1.11.0, which is reviewed but not yet qualified. A result never
 carries over to another image, model or configuration ([QUALIFICATION.md](QUALIFICATION.md#stability)). Use an
 experimental feature only when the user asks for it, and report what it produced as unqualified.
 
@@ -197,7 +198,8 @@ Paths are relative to SKILL_DIR. Pages marked (experimental) need the user's opt
 - Read [EVALUATION-CONTRACT](references/EVALUATION-CONTRACT.md) for results, scores and `apply`; [EXPERIMENTS](references/EXPERIMENTS.md) for trials.
 - Read [PARALLEL-AGENTS](references/PARALLEL-AGENTS.md) for two trials at once; [INFERENCE-ENVIRONMENTS](references/INFERENCE-ENVIRONMENTS.md) for named servers.
 - Read [PI-COMPATIBILITY](references/PI-COMPATIBILITY.md) for Pi 0.87.1, reasoning, sampling; [PI-1.2.0](references/PI-1.2.0.md) for 1.2.0.
-- Read [PI-1.5.2](references/PI-1.5.2.md) for Pi 1.5.2; [BROWSER](references/BROWSER.md) for browser tests.
+- Read [PI-1.5.2](references/PI-1.5.2.md) for Pi 1.5.2; [PI-1.11.0](references/PI-1.11.0.md) for 1.11.0, reviewed but not yet qualified.
+- Read [BROWSER](references/BROWSER.md) for browser tests.
 - Read [APPLICATION-CREDENTIALS](references/APPLICATION-CREDENTIALS.md) for app logins; [AGENT-PROFILES](references/AGENT-PROFILES.md) for the fixture tool.
 - Read [PULL-REQUESTS](references/PULL-REQUESTS.md) before a merge or release; [SOURCES](references/SOURCES.md) for upstream sources.
 - Read [APPLICATION-CLIENT](references/APPLICATION-CLIENT.md) (experimental) for typed app actions without keys in the agent.

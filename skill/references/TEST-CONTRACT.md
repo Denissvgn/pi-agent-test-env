@@ -137,7 +137,7 @@ Docker calls. They validate runner logic only. They are never described as a rea
 LLM, browser, Docker, or model-tool acceptance run. Preparation-stage validation
 coverage and omissions are documented in `VALIDATION.md`.
 
-See the reviewed contracts for [Pi 1.2.0](PI-1.2.0.md) and [Pi 1.5.2](PI-1.5.2.md).
+See the reviewed contracts for [Pi 1.2.0](PI-1.2.0.md), [Pi 1.5.2](PI-1.5.2.md) and [Pi 1.11.0](PI-1.11.0.md).
 The earlier protocol is described in the [Pi 0.87.1 JSON specification](https://github.com/earendil-works/pi/blob/f07218c4d4bbc12bef056a7058c3dd49dfe41abe/packages/coding-agent/docs/json.md).
 The release-specific state-machine requirements, example shapes and dated
 qualification scope are in [PI-COMPATIBILITY.md](PI-COMPATIBILITY.md).

@@ -191,8 +191,8 @@ entry loads as written and whether step 3 is needed. Then:
    python3 tools/pi_tools_dump.py --image pi-review:1.6.0 > /tmp/pi-tools-1.6.0.json
    ```
 
-   These two commands were never run against a real image so far: the dump tool was
-   tested with a fake docker only. Compare its first real dump with the upstream sources.
+   Compare the dump with the upstream sources: the first real one, of Pi 1.11.0, agreed
+   with them in every name, description, type and required field.
 
 4. Run the adoption, with `--tools-dump /tmp/pi-tools-1.6.0.json` after step 3:
 
@@ -201,11 +201,11 @@ entry loads as written and whether step 3 is needed. Then:
    ```
 
 5. Update the documentation: record the review in `skill/references/PI-<release>.md`,
-   as [PI-1.5.2.md](skill/references/PI-1.5.2.md) does, and name the release where the
+   as [PI-1.11.0.md](skill/references/PI-1.11.0.md) does, and name the release where the
    reviewed releases are listed. Add a changelog fragment and regenerate
    `skill/MANIFEST.sha256`, because steps 4 and 5 change files under `skill/`.
 
-One hand edit stays: `test_there_are_three_reviewed_releases` in
+One hand edit stays: `test_there_are_four_reviewed_releases` in
 `tests/test_contributor_rules.py` fails after an adoption. Change its number together
 with every sentence of this document that counts the reviewed releases, and compute the
 campaign numbers for all reviewed releases again; the tests beside it check them.
@@ -262,8 +262,8 @@ frozen campaign manifest (the approval file described below) before `run`.
 
 The campaigns qualify the newest reviewed Pi release unless `--release` selects
 others. `--release` may be repeated, and `--release all` selects every reviewed
-release and cannot be combined with a name. With the three reviewed releases,
-`--release all` selects 343 cells and exceeds the planning hard launch ceiling
+release and cannot be combined with a name. With the four reviewed releases,
+`--release all` selects 458 cells and exceeds the planning hard launch ceiling
 (1,600 container launches or 256 networks), so the indexed `freeze` refuses it;
 name one or two releases instead.
 One release is 115 cells, 747 planned container launches and up to 845 registry
