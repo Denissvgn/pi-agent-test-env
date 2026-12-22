@@ -188,9 +188,30 @@ class AutomationPage(unittest.TestCase):
             else:
                 self.assertEqual(shown, [outcomes.OUTCOME_ATTRIBUTION[name]], name)
 
-    def test_every_attribution_has_the_action_the_page_states(self):
-        rows = table(self.text, 'attribution')
-        self.assertEqual({ticks(row[0])[0] for row in rows}, set(outcomes.VERDICT_ATTRIBUTIONS))
+    def test_the_decision_table_names_every_outcome_once_and_every_attribution(self):
+        rows = table(self.text, 'Verdict outcome')
+        named = [name for row in rows for name in ticks(row[0])]
+        self.assertEqual(sorted(named), sorted(outcomes.VERDICT_OUTCOMES))
+        for row in rows:
+            self.assertTrue(clean(row[1]), row)
+
+    def test_every_infrastructure_reason_is_in_exactly_one_of_the_two_lists(self):
+        infrastructure = {reason.code for reason in reasons.TABLE if reason.attribution == reasons.INFRASTRUCTURE}
+        passing = [name for row in table(self.text, 'Reasons that pass by themselves') for name in ticks(row[0])]
+        person = [name for row in table(self.text, 'Group of reasons a person must fix') for name in ticks(row[1])]
+        self.assertEqual(len(passing) + len(person), len(infrastructure))
+        self.assertEqual(sorted(passing + person), sorted(infrastructure))
+        for name in passing:
+            self.assertIn(name, {'host-admission-busy', 'experiment-busy', 'project-busy', 'run-busy'})
+
+    def test_the_preflight_reasons_are_the_four_the_preflight_command_sets(self):
+        source = read(ROOT / 'scripts' / 'pi_lab.py')
+        body = source[source.index('def preflight_only(args):'):source.index('def find_run_dir(args)')]
+        assigned = set(re.findall(r"reason='([a-z-]+)'", body))
+        listed = [name for row in table(self.text, 'reason') for name in ticks(row[0])]
+        self.assertEqual(sorted(listed), sorted(['endpoint-unreachable', 'endpoint-auth-failed', 'model-not-found',
+                                                 'endpoint-redirected']))
+        self.assertEqual(assigned, set(listed))
 
     def test_the_verdict_fields_list_the_attributions_phases_and_schema_of_the_code(self):
         fields = {clean(row[0]): row[1] for row in table(self.text, 'Field')}

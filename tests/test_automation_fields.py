@@ -1,0 +1,432 @@
+"""The fields, arguments and exit codes that the automation page names exist in what the runner really prints.
+
+Every test runs the real command line offline: a fake docker first on PATH (tests/fake_docker.py), a wrapper in front
+of it that changes one stage when a test asks (a failing preflight, a sleeping agent), a temporary HOME, XDG_*, PI_*
+variables and results directory, and a made-up key that only the child's environment carries. The one process that
+a test signals or holds the lease with is a child that the test started itself. Nothing starts a real container or
+contacts a model endpoint.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+import fake_docker
+
+REPOSITORY = Path(__file__).resolve().parents[1]
+SCRIPTS = REPOSITORY / 'skill' / 'scripts'
+ENDPOINT = {'base_url': 'http://model.invalid:8000/v1', 'model': 'test-model', 'context_window': 8192,
+            'max_tokens': 1024, 'api_key_env': 'TEST_FIELDS_API_KEY'}
+PLAN = {'schema': 1, 'required_paths': ['SPEC.md'],
+        'agents': [{'name': 'dev', 'prompt': 'Read the specification', 'require_tools': ['read']}],
+        'checks': [{'name': 'oracle', 'argv': ['true']}]}
+# A docker that delegates to the fake, except for one stage that the environment asks for (WRAP_MODE).
+# The stage is recognised by the operation word after the worker path; the sleeps are short and end by themselves.
+WRAPPER = r'''#!/bin/sh
+case "$*" in
+  *worker.py\ preflight*)
+    case "$WRAP_MODE" in
+      preflight_401) echo "Pi: HTTP 401 Unauthorized from the endpoint" >&2; exit 1 ;;
+      preflight_model) echo "Pi: model id not present in the list of the server" >&2; exit 1 ;;
+      preflight_500) echo "Pi: HTTP 500 Internal Server Error from the endpoint" >&2; exit 1 ;;
+      preflight_sleep) /bin/sleep 30; exit 0 ;;
+    esac ;;
+  *worker.py\ check*)
+    case "$WRAP_MODE" in
+      check_fail) echo "oracle failed" >&2; exit 1 ;;
+    esac ;;
+  *worker.py\ agent*)
+    case "$WRAP_MODE" in
+      agent_sleep) /bin/sleep 30; exit 0 ;;
+    esac ;;
+esac
+exec "$FAKE_REAL_DOCKER" "$@"
+'''
+HOLDER = '''import sys, time
+sys.path.insert(0, %r)
+import resources
+with resources.admission_lock(sys.argv[1]):
+    print('held', flush=True)
+    time.sleep(60)
+''' % str(SCRIPTS)
+EXIT_BY_SIGNAL = 2  # a run signalled during a stage (status INTERRUPTED)
+# The dotted paths of run_result that the page names; each must exist in the pass run.
+RUN_FIELDS = ['status', 'run_id', 'run_dir', 'exit_code', 'verdict.outcome', 'verdict.attribution', 'verdict.phase',
+              'verdict.stage', 'verdict.reason', 'verdict.exit_code', 'termination.reason', 'termination.trigger',
+              'termination.process_exit_code', 'network.mode', 'network.stages', 'changes.added', 'changes.modified',
+              'changes.deleted', 'changes.mode_only', 'changes.type_changed', 'changes.links', 'changes.omitted',
+              'usage_summary.stages', 'infrastructure.status']
+VERDICT_KEYS = {'schema', 'outcome', 'attribution', 'phase', 'stage', 'reason', 'exit_code'}
+TOKEN_KEYS = {'input', 'output', 'total', 'reported'}
+LIMIT_KEYS = {'timeout_seconds', 'max_turns', 'max_total_tokens'}
+STDERR_KEYS = {'status', 'reason', 'phase', 'message', 'remedy', 'exit_code'}
+
+
+def field(document, path):
+    value = document
+    for part in path.split('.'):
+        if not isinstance(value, dict) or part not in value:
+            return None
+        value = value[part]
+    return value
+
+
+def has(document, path):
+    value = document
+    for part in path.split('.'):
+        if not isinstance(value, dict) or part not in value:
+            return False
+        value = value[part]
+    return True
+
+
+class Harness:
+    """One temporary tree: HOME, results, a project and the input files. `docker` False leaves Docker out."""
+
+    def __init__(self, root, docker=True):
+        self.root = Path(root)
+        for name in ('home', 'results', 'project'):
+            (self.root / name).mkdir()
+        (self.root / 'project' / 'SPEC.md').write_text('specification')
+        self.endpoint = self.root / 'endpoint.json'
+        self.endpoint.write_text(json.dumps(ENDPOINT))
+        self.environment = self.root / 'environment.json'
+        self.environment.write_text(json.dumps({'schema': 1, 'required_commands': [], 'probes': []}))
+        self.plan = self.root / 'plan.json'
+        self.plan.write_text(json.dumps(PLAN))
+        self.lease = self.root / 'lease'
+        self.results = self.root / 'results'
+        if docker:
+            bin_dir, self.state, env = fake_docker.install(self.root)
+            real = bin_dir / 'docker'
+            real.rename(bin_dir / 'docker-fake')
+            wrapper = bin_dir / 'docker'
+            wrapper.write_text(WRAPPER)
+            wrapper.chmod(0o755)
+            self.path = str(bin_dir)
+            self.extra = {'FAKE_REAL_DOCKER': str(bin_dir / 'docker-fake'), 'FAKE_DOCKER_STATE': env['FAKE_DOCKER_STATE']}
+        else:
+            empty = self.root / 'empty-bin'
+            empty.mkdir()
+            self.state = self.root / 'fake-state'
+            self.state.mkdir()
+            self.path = str(empty)
+            self.extra = {'FAKE_DOCKER_STATE': str(self.state)}
+
+    def environment_for(self, **extra):
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith(('PI_', 'XDG_', 'DOCKER_')) and key not in ('PATH', 'HOME', 'TMPDIR')}
+        env.update(PATH=self.path, HOME=str(self.root / 'home'), TMPDIR=str(self.root),
+                   XDG_CONFIG_HOME=str(self.root / 'xdg-config'), XDG_STATE_HOME=str(self.root / 'xdg-state'),
+                   XDG_CACHE_HOME=str(self.root / 'xdg-cache'), TEST_FIELDS_API_KEY='made-up-key-123456',
+                   PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=str(SCRIPTS), **self.extra)
+        env.update(extra)
+        return env
+
+    def common(self):
+        return ['--endpoint', str(self.endpoint), '--environment', str(self.environment), '--lock-file', str(self.lease)]
+
+    def command(self, *arguments, env=None, cwd=None, timeout=180):
+        return subprocess.run([sys.executable, str(SCRIPTS / 'pi_lab.py'), *map(str, arguments)],
+                              env=self.environment_for(**(env or {})), cwd=str(cwd or self.root / 'home'),
+                              capture_output=True, text=True, timeout=timeout)
+
+    def start(self, *arguments, env=None):
+        return subprocess.Popen([sys.executable, str(SCRIPTS / 'pi_lab.py'), *map(str, arguments)],
+                                env=self.environment_for(**(env or {})), cwd=str(self.root / 'home'),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+
+    def run(self, mode='', **options):
+        arguments = ['run', '--format', 'json', '--project', self.root / 'project', '--plan', self.plan,
+                     '--results-dir', self.results, *self.common()]
+        for name, value in options.items():
+            arguments += ['--' + name.replace('_', '-'), value]
+        return self.command(*arguments, env={'WRAP_MODE': mode})
+
+
+def document(result):
+    return json.loads(result.stdout)
+
+
+class AutomationFields(unittest.TestCase):
+    """Each command of the page, run once with a fake docker, and the fields the page says it reports."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.temporary = tempfile.TemporaryDirectory()
+        cls.harness = Harness(cls.temporary.name)
+        cls.passed = cls.harness.run()
+        cls.pass_document = document(cls.passed)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temporary.cleanup()
+
+    def test_the_pass_run_has_the_fields_the_page_names(self):
+        self.assertEqual(self.passed.returncode, 0, self.passed.stderr)
+        for path in RUN_FIELDS:
+            with self.subTest(field=path):
+                self.assertTrue(has(self.pass_document, path), path)
+        self.assertEqual(self.pass_document['schema'], 2)
+        self.assertEqual(self.pass_document['document_type'], 'run_result')
+        self.assertEqual(set(self.pass_document['verdict']), VERDICT_KEYS)
+        self.assertEqual(self.pass_document['verdict']['outcome'], 'pass')
+        self.assertEqual(self.pass_document['verdict']['attribution'], 'none')
+
+    def test_every_usage_row_has_the_named_fields_and_agent_rows_the_limits(self):
+        stages = self.pass_document['usage_summary']['stages']
+        self.assertEqual({stage['kind'] for stage in stages}, {'preflight', 'agent', 'check'})
+        for stage in stages:
+            with self.subTest(stage=stage['stage']):
+                self.assertTrue({'stage', 'kind', 'wall_seconds'} <= set(stage))
+                if stage['kind'] == 'agent':
+                    self.assertEqual(set(stage['tokens']), TOKEN_KEYS)
+                    self.assertIsNone(stage['tokens']['total'])
+                    self.assertEqual(set(stage['limits']['plan']), LIMIT_KEYS)
+                    self.assertEqual(set(stage['limits']['effective']), LIMIT_KEYS)
+                    self.assertIn('turns', stage)
+
+    def test_the_change_record_has_the_named_counts(self):
+        changes = self.pass_document['changes']
+        self.assertTrue({'schema', 'added', 'modified', 'deleted', 'mode_only', 'type_changed', 'links',
+                         'omitted'} <= set(changes))
+
+    def test_doctor_without_docker_names_the_reason_in_each_failing_check(self):
+        harness = Harness(tempfile.mkdtemp(), docker=False)
+        try:
+            result = harness.command('doctor', '--format', 'json', '--skip-network', *harness.common())
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stderr, '')
+            report = document(result)
+            self.assertNotIn('reason', report)
+            failing = [check for check in report['checks'] if check['status'] == 'fail']
+            self.assertIn('docker-cli-missing', [check.get('reason') for check in failing])
+            self.assertTrue(all(check.get('remedy') for check in failing if check.get('reason')))
+            self.assertTrue(report['next_steps'])
+        finally:
+            _remove(harness)
+
+    def test_preflight_ensure_image_and_run_without_docker_name_their_reason_where_the_page_says(self):
+        harness = Harness(tempfile.mkdtemp(), docker=False)
+        try:
+            preflight = document(harness.command('preflight', '--format', 'json', '--results-dir', harness.results,
+                                                 *harness.common()))
+            self.assertEqual((preflight['reason'], preflight['remedy'] != ''), ('docker-cli-missing', True))
+            receipt = document(harness.command('ensure-image', '--format', 'json', '--image', 'pi-agent-tests:core-1.11.0',
+                                               '--pi-version', '1.11.0'))
+            self.assertEqual(receipt['reason'], 'docker-cli-missing')
+            run = harness.run()
+            blocked = document(run)
+            self.assertEqual(run.returncode, 2)
+            self.assertEqual(blocked['infrastructure']['reason'], 'docker-cli-missing')
+            self.assertTrue(blocked['infrastructure']['remedy'])
+            self.assertEqual(blocked['verdict']['attribution'], 'infrastructure')
+            self.assertEqual(set(json.loads(run.stderr)), STDERR_KEYS)
+        finally:
+            _remove(harness)
+
+    def test_a_failing_preflight_names_its_reason_and_a_run_maps_it_to_endpoint_error(self):
+        cases = {'preflight_401': 'endpoint-auth-failed', 'preflight_model': 'model-not-found'}
+        for mode, reason in cases.items():
+            with self.subTest(mode=mode):
+                result = self.harness.command('preflight', '--format', 'json', '--results-dir', self.harness.results,
+                                              *self.harness.common(), env={'WRAP_MODE': mode})
+                report = document(result)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(report['reason'], reason)
+                self.assertTrue(report['remedy'])
+                self.assertEqual(report['process']['exit_code'], 1)
+                self.assertIn('Pi:', report['stderr_tail'])
+        run = document(self.harness.run('preflight_401'))
+        self.assertEqual(run['infrastructure']['reason'], 'preflight-failed')
+        self.assertEqual(run['verdict']['outcome'], 'endpoint_error')
+        self.assertEqual(run['verdict']['attribution'], 'endpoint')
+        self.assertEqual(run['verdict']['reason'], 'process_error')
+
+    def test_an_http_500_in_preflight_has_no_reason_no_remedy_and_nothing_on_stderr(self):
+        result = self.harness.command('preflight', '--format', 'json', '--results-dir', self.harness.results,
+                                      *self.harness.common(), env={'WRAP_MODE': 'preflight_500'})
+        report = document(result)
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(has(report, 'reason'))
+        self.assertFalse(has(report, 'remedy'))
+        self.assertEqual(report['process']['exit_code'], 1)
+        self.assertEqual(result.stderr, '')
+
+    def test_a_failed_check_is_check_failed_with_model_attribution(self):
+        run = document(self.harness.run('check_fail'))
+        self.assertEqual(run['status'], 'FAIL')
+        self.assertEqual(run['verdict']['outcome'], 'check_failed')
+        self.assertEqual(run['verdict']['attribution'], 'model')
+        self.assertEqual(run['verdict']['phase'], 'check')
+        self.assertEqual(run['verdict']['reason'], 'task_fail')
+        self.assertIsNone(run['infrastructure']['reason'])
+
+    def test_a_refused_or_invalid_command_gives_a_run_document_without_verdict(self):
+        bad = self.harness.root / 'bad-plan.json'
+        bad.write_text('{not json')
+        invalid = self.harness.command('run', '--format', 'json', '--project', self.harness.root / 'project',
+                                       '--plan', bad, '--results-dir', self.harness.results, *self.harness.common())
+        self.assertEqual(invalid.returncode, 2)
+        self.assertNotIn('verdict', document(invalid))
+        self.assertEqual(json.loads(invalid.stderr)['reason'], 'invalid-plan')
+        refused = self.harness.run(network='host')
+        self.assertEqual(refused.returncode, 2)
+        self.assertNotIn('verdict', document(refused))
+        self.assertEqual(document(refused)['infrastructure']['reason'], 'network-mode-refused')
+        afile = self.harness.root / 'afile'
+        afile.write_text('x')
+        unwritable = self.harness.command('run', '--format', 'json', '--project', self.harness.root / 'project',
+                                          '--plan', self.harness.plan, '--results-dir', afile, *self.harness.common())
+        self.assertNotIn('verdict', document(unwritable))
+        self.assertEqual(document(unwritable)['infrastructure']['reason'], 'evidence_destination_unavailable')
+
+    def test_a_refused_command_line_prints_its_reason_on_stderr_in_json(self):
+        result = self.harness.command('run', '--nope', '--format', 'json')
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(json.loads(result.stderr)['reason'], 'invalid-arguments')
+        text = self.harness.command('run', '--nope')
+        self.assertEqual(text.stdout, '')
+
+    def test_a_busy_lease_names_the_holder_and_preflight_gives_the_same_reason(self):
+        holder = subprocess.Popen([sys.executable, '-c', HOLDER, str(self.harness.lease)], text=True,
+                                  stdout=subprocess.PIPE, env=self.harness.environment_for(), start_new_session=True)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), 'held')
+            run = self.harness.run()
+            busy = document(run)
+            self.assertEqual(run.returncode, 2)
+            self.assertEqual(busy['infrastructure']['reason'], 'host-admission-busy')
+            self.assertEqual(set(busy['infrastructure']['holder']), {'pid', 'op', 'started_unix', 'age_seconds', 'alive'})
+            self.assertEqual(busy['infrastructure']['holder']['pid'], holder.pid)
+            preflight = document(self.harness.command('preflight', '--format', 'json', '--results-dir',
+                                                      self.harness.results, *self.harness.common()))
+            self.assertEqual(preflight['reason'], 'host-admission-busy')
+        finally:
+            holder.kill()
+            holder.wait(timeout=30)
+
+    def page_words(self, command, must):
+        """The words of the first inline command line of the page that starts with `command` and holds `must`, with
+        the placeholders of the page filled in with this test's values. A placeholder the page does not know stays."""
+        values = {'RUN_DIR': self.run_dir, 'RESULTS_DIR': str(self.harness.results),
+                  'PROJECT_DIR': str(self.harness.root / 'project'), 'LOCK_FILE': str(self.harness.lease)}
+        text = (SCRIPTS.parent / 'references' / 'AUTOMATION.md').read_text(encoding='utf-8')
+        for span in re.findall(r'`([^`\n]+)`', text):
+            words = span.split()
+            if words[:1] == [command] and all(item in words for item in must):
+                return [values.get(word, word) for word in words]
+        raise AssertionError(f'the page has no `{command}` line with {must}')
+
+    def test_the_diff_apply_report_and_cleanup_lines_of_the_page_run_as_written(self):
+        self.run_dir = self.pass_document['run_dir']
+        diff = self.harness.command(*self.page_words('diff', ['--run', '--format']))
+        self.assertEqual(diff.returncode, 0, diff.stderr)
+        self.assertEqual(document(diff)['document_type'], 'run_diff')
+        stat = self.harness.command(*self.page_words('diff', ['--run', '--stat']))
+        self.assertEqual(stat.returncode, 0, stat.stderr)
+        check = self.harness.command(*self.page_words('apply', ['--run', '--check']))
+        self.assertEqual(check.returncode, 0, check.stderr)
+        report = self.harness.command(*self.page_words('report', ['--run']))
+        self.assertEqual(report.returncode, 0, report.stderr)
+        cleanup = self.harness.command(*self.page_words('cleanup', ['--run', '--json']))
+        self.assertEqual(document(cleanup)['document_type'], 'run_cleanup')
+        self.assertTrue(document(cleanup)['dry_run'])
+        leftovers = self.harness.command(*self.page_words('leftovers', ['--results-dir', '--json']))
+        self.assertTrue({'leftovers', 'unclassified', 'active_resources'} <= set(document(leftovers)))
+
+    def test_a_run_id_is_refused_where_the_page_says_it_is(self):
+        run_id = self.pass_document['run_id']
+        results = str(self.harness.results)
+        self.assertEqual(document(self.harness.command('diff', '--run', run_id, '--results-dir', results,
+                                                       '--project', self.harness.root / 'project',
+                                                       '--format', 'json'))['reason'], 'run-not-found')
+        self.assertEqual(self.harness.command('report', '--run', run_id, '--results-dir', results).returncode, 2)
+
+    def test_the_receipt_file_is_overwritten(self):
+        receipt = self.harness.root / 'receipt.json'
+        receipt.write_text('OLD CONTENT')
+        result = self.harness.command('ensure-image', '--format', 'json', '--image', 'pi-agent-tests:core-1.11.0',
+                                      '--policy', 'reuse', '--receipt', receipt)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(document(result)['action'], 'reused')
+        self.assertEqual(json.loads(receipt.read_text())['action'], 'reused')
+
+    def test_a_run_signalled_during_its_stage_exits_2_and_a_preflight_signalled_exits_130(self):
+        run = self.harness.start('run', '--format', 'json', '--project', self.harness.root / 'project', '--plan',
+                                 self.harness.plan, '--results-dir', self.harness.results, *self.harness.common(),
+                                 env={'WRAP_MODE': 'agent_sleep'})
+        try:
+            time.sleep(2)
+            self.assertIsNone(run.poll())
+            run.send_signal(signal.SIGINT)
+            out, _ = run.communicate(timeout=120)
+        finally:
+            if run.poll() is None:
+                run.kill()
+        self.assertEqual(run.returncode, EXIT_BY_SIGNAL)
+        signalled = json.loads(out)
+        self.assertEqual(signalled['status'], 'INTERRUPTED')
+        self.assertEqual(signalled['verdict']['outcome'], 'cancelled')
+        self.assertEqual(signalled['verdict']['attribution'], 'operator')
+        self.assertEqual(signalled['termination']['process_exit_code'], 130)
+        preflight = self.harness.start('preflight', '--format', 'json', '--results-dir', self.harness.results,
+                                       *self.harness.common(), env={'WRAP_MODE': 'preflight_sleep'})
+        try:
+            time.sleep(2)
+            preflight.send_signal(signal.SIGINT)
+            out, _ = preflight.communicate(timeout=120)
+        finally:
+            if preflight.poll() is None:
+                preflight.kill()
+        self.assertEqual(preflight.returncode, 130)
+        interrupted = json.loads(out)
+        self.assertEqual((interrupted['status'], interrupted['reason'], interrupted['exit_code']),
+                         ('INTERRUPTED', 'interrupted', 130))
+
+    def test_a_killed_supervisor_leaves_a_run_that_latest_names_and_cleanup_can_clear(self):
+        run = self.harness.start('run', '--format', 'json', '--project', self.harness.root / 'project', '--plan',
+                                 self.harness.plan, '--results-dir', self.harness.results, *self.harness.common(),
+                                 env={'WRAP_MODE': 'agent_sleep'})
+        latest = self.harness.results / 'latest'
+        try:
+            deadline = time.time() + 60
+            while not latest.is_symlink() and time.time() < deadline and run.poll() is None:
+                time.sleep(0.1)
+            time.sleep(1)
+            self.assertIsNone(run.poll())
+            run.kill()
+            run.wait(timeout=30)
+        finally:
+            if run.poll() is None:
+                run.kill()
+        run_dir = str(latest.resolve())
+        self.assertFalse((Path(run_dir) / 'result.json').exists())
+        report = self.harness.command('report', '--run', run_dir, '--results-dir', self.harness.results)
+        self.assertEqual(report.returncode, 2)
+        self.assertIn('no sealed result', report.stderr)
+        dry = document(self.harness.command('cleanup', '--run', run_dir, '--results-dir', self.harness.results,
+                                            '--lock-file', self.harness.lease, '--json'))
+        self.assertEqual((dry['status'], dry['dry_run']), ('DRY_RUN', True))
+        mismatch = document(self.harness.command('cleanup', '--run', run_dir, '--results-dir', self.harness.results,
+                                                 '--lock-file', self.harness.root / 'other-lease', '--json'))
+        self.assertEqual(mismatch['reason'], 'cleanup-lease-mismatch')
+        self.assertIn(str(self.harness.lease), mismatch['remedy'])
+        cleaned = document(self.harness.command('cleanup', '--run', run_dir, '--results-dir', self.harness.results,
+                                                '--lock-file', self.harness.lease, '--json', '--yes'))
+        self.assertEqual(cleaned['status'], 'CLEANED')
+
+
+def _remove(harness):
+    import shutil
+    shutil.rmtree(str(harness.root), ignore_errors=True)
+
+
+if __name__ == '__main__':
+    unittest.main()
