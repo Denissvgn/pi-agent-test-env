@@ -10,20 +10,42 @@ function realOrResolved(p) {
   }
 }
 
+/**
+ * Where an absolute path leads once every link on the way is followed, as a write would follow it: a link whose target
+ * does not exist leads to the place that the write would create. Null for a loop of links.
+ */
+function physicalPath(abs) {
+  const parts = abs.split("/");
+  let at = "/";
+  for (let links = 0; parts.length; ) {
+    const next = path.posix.join(at, parts.shift());
+    let target;
+    try {
+      target = fs.readlinkSync(next);
+    } catch {
+      at = next;
+      continue;
+    }
+    if (++links > 40) return null;
+    if (target.startsWith("/")) at = "/";
+    parts.unshift(...target.split("/"));
+  }
+  return at;
+}
+
 function within(candidate, root) {
   return candidate === root || candidate.startsWith(root + path.sep);
 }
 
 /**
  * Validates that targetPath resolves strictly within workspaceRoot.
- * Performs lexical containment checks and resolves symlinks on existing paths.
+ * Performs lexical containment checks and resolves symlinks, dangling ones too.
  */
 export function isWithinWorkspace(targetPath, cwd, workspaceRoot = "/workspace") {
   if (!targetPath || typeof targetPath !== "string") {
     return false;
   }
   const root = path.resolve(workspaceRoot);
-  const realRoot = realOrResolved(root);
   const baseDir = cwd ? path.resolve(cwd) : root;
   const resolved = path.resolve(baseDir, targetPath);
 
@@ -32,26 +54,28 @@ export function isWithinWorkspace(targetPath, cwd, workspaceRoot = "/workspace")
     return false;
   }
 
-  // Symlink escape check on existing path components
-  try {
-    let current = resolved;
-    while (current !== "/" && current !== ".") {
-      if (fs.existsSync(current)) {
-        const real = fs.realpathSync(current);
-        if (!within(real, root) && !within(real, realRoot)) {
-          return false;
-        }
-        break;
-      }
-      const parent = path.dirname(current);
-      if (parent === current) break;
-      current = parent;
-    }
-  } catch {
-    // If realpath resolution fails, lexical check still holds
-  }
+  // Symlink escape check
+  const real = physicalPath(resolved);
+  return real !== null && (within(real, root) || within(real, realOrResolved(root)));
+}
 
-  return true;
+/**
+ * Every name that Pi's write and edit tools may open for this argument, or null when they do not take it as a plain
+ * path. Pi 1.5.2 drops a leading @ and turns Unicode spaces into plain ones; edit of Pi 1.11.0 looks for a file under
+ * the spellings macOS uses. ~ and file:// are refused instead of resolved here a second time.
+ */
+function toolNames(filePath) {
+  if (typeof filePath !== "string") return null;
+  const names = new Set();
+  for (const spaced of [filePath, filePath.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ")]) {
+    for (const plain of [spaced, spaced.replace(/^@/, "")]) {
+      if (/^(~(\/|$)|file:\/\/)/.test(plain)) return null;
+      for (const form of [plain, plain.normalize("NFD")]) {
+        names.add(form).add(form.replace(/'/g, "\u2019")).add(form.replace(/ (AM|PM)\./gi, "\u202F$1."));
+      }
+    }
+  }
+  return [...names];
 }
 
 /** Directories the Bash guard protects. */
@@ -66,11 +90,16 @@ function isProtectedAncestor(p) {
 }
 
 /**
- * True when targetPath lies under the workspace or under tmpDir (the value of
- * the TMPDIR environment variable by default). A tmpDir of "/" or one inside a
- * protected root is ignored.
+ * True when every file that a write or edit of targetPath may open lies under
+ * the workspace or under tmpDir (the value of the TMPDIR environment variable
+ * by default). A tmpDir of "/" or one inside a protected root is ignored.
  */
 export function isWritablePath(targetPath, cwd, workspaceRoot = "/workspace", tmpDir = process.env.TMPDIR) {
+  const names = toolNames(targetPath);
+  return names !== null && names.every((name) => isWritableName(name, cwd, workspaceRoot, tmpDir));
+}
+
+function isWritableName(targetPath, cwd, workspaceRoot, tmpDir) {
   if (isWithinWorkspace(targetPath, cwd, workspaceRoot)) {
     return true;
   }
@@ -425,20 +454,9 @@ function resolveAgainst(p, cwd) {
   return normalizePath(cwd + "/" + p);
 }
 
-/** realpath of the longest existing ancestor, with the remainder appended. */
+/** The path with its links followed; as written when they form a loop, which no command can open. */
 function realpathPrefix(abs) {
-  let head = abs;
-  let tail = "";
-  for (;;) {
-    try {
-      const real = fs.realpathSync(head);
-      return normalizePath(tail ? real + "/" + tail : real);
-    } catch {
-      if (head === "/") return abs;
-      tail = tail ? path.posix.basename(head) + "/" + tail : path.posix.basename(head);
-      head = path.posix.dirname(head);
-    }
-  }
+  return physicalPath(abs) ?? abs;
 }
 
 function braceExpand(word) {
@@ -1202,7 +1220,7 @@ export default function (pi) {
       if (!isWritablePath(filePath, cwd, WORKSPACE_ROOT)) {
         return {
           block: true,
-          reason: `Security violation: ${label} operation blocked. Target path "${filePath}" resolves outside the project workspace (${WORKSPACE_ROOT}) and the temporary directory. The Pi agent may write only within the project workspace or under TMPDIR.`,
+          reason: `Security violation: ${label} operation blocked. Target path "${filePath}" resolves outside the project workspace (${WORKSPACE_ROOT}) and the temporary directory. The Pi agent may write only within the project workspace or under TMPDIR. Give a plain path, without ~ or file://.`,
         };
       }
     }

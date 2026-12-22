@@ -27,6 +27,9 @@ check `tmp-writable` for the caller's uid and for uid 65534. Native bind behavio
 
 workspace-boundary.mjs adds write/edit lexical/realpath checks (workspace or
 TMPDIR only) and a lexical Bash check that refuses commands writing under `/opt`.
+Write and edit take plain paths: one that starts with `~` or `file://` is refused, and so is a name
+when another spelling that Pi may open leads outside. Both checks judge a link by the place it leads
+to, also when nothing exists there yet.
 `/opt/pi-control/outbox` is mounted writable, so for the outbox that check is
 the only in-container guard. It is not general confinement: a script file or any
 program the agent runs can write any writable mount. Path checks alone are not race-proof host patching.
