@@ -41,6 +41,7 @@ jobs:
       - run: python3 tools/validation/validate_standard.py --self-test
       - run: python3 tools/check_links.py
       - run: python3 tools/pi_release_adopt.py check --against HEAD^1
+      - run: python3 tools/run_tests.py --tier fast
       - run: git diff --exit-code
 
   linux:

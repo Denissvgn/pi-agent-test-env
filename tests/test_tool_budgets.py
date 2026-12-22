@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-import shutil
 import subprocess
 import sys
 from numeric_server import NumericThreadingHTTPServer
@@ -466,7 +465,6 @@ console.log(JSON.stringify({effects,swallowed,abortRequests,scope:'controlled-SD
 '''
 
 
-@unittest.skipUnless(shutil.which('node'), 'Node is required for actual controlled-SDK hook checks')
 class NodeBudgetHookTests(LedgerFixture):
     def sdk(self, scenario, calls, maximum=6):
         ledger = self.ledger(maximum=maximum)

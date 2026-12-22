@@ -498,7 +498,6 @@ class AppendOnlyRuleTests(unittest.TestCase):
                 self.assertEqual([expected in text for text in adopt.append_only_problems(before, after)], [True])
 
 
-@unittest.skipUnless(shutil.which('node'), 'Node is required to load the budget extension')
 class BudgetReleaseListTests(AdoptionFixture):
     PROGRAM = '''
 import {createBudgetGuard} from './skill/runtime/tool-budget.mjs';

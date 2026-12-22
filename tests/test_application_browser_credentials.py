@@ -6,7 +6,6 @@ Docker, Pi, model, application account or external service is used.
 import html
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import unittest
@@ -169,7 +168,6 @@ class ControlledBrowserCredentialTests(unittest.TestCase):
         self.assertEqual(len(self.fixture.requests), 1)
 
 
-@unittest.skipUnless(shutil.which('node'), 'Node required for controlled capture predicate checks')
 class ControlledNativeCaptureContractTests(unittest.TestCase):
     def run_js(self, script):
         result = subprocess.run(['node', '--input-type=module', '-e', script],

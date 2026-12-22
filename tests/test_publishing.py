@@ -111,7 +111,7 @@ class PublishingTests(unittest.TestCase):
                 self.assertEqual(command,0o600 if path.name.endswith('-claude.zip') else None)
             # The verifier expects the same canonical modes from the drifted checkout.
             def passing(argv,cwd,timeout=180):
-                tests='-m' in argv
+                tests=any(str(part).endswith('run_tests.py') for part in argv)
                 return {'command':argv,'cwd':str(cwd),'exit_code':0,'stdout':'','stderr':'\nRan 2 tests in 0.001s\n\nOK\n' if tests else ''}
             with mock.patch.object(verify_release,'run',side_effect=passing):
                 result=verify_release.verify(root/'second',root/'audit.json',repository)
