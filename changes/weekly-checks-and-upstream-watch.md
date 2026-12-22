@@ -1,0 +1,2 @@
+kind: added
+A weekly workflow repeats the full CI matrix and the suite, starts the suite as a background job and with the state and configuration directories exported, reports branch coverage and compares the vendored validator with its upstream head. A daily workflow opens one issue, with the review packet attached to its run, when upstream publishes a Pi release newer than the newest reviewed one. `tools/pi_release_intake.py` sends `GITHUB_TOKEN`, when it is set, to the GitHub API.

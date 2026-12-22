@@ -1,0 +1,70 @@
+name: Upstream Pi watch
+
+# Looks every day for an upstream Pi release that is newer than the newest reviewed one and opens
+# one issue for its review. It adopts nothing. See "Adopting a new Pi release" in CONTRIBUTING.md.
+
+on:
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+    inputs:
+      assume_reviewed:
+        description: For a test, the version X.Y.Z to take as the newest reviewed one; empty means the real one
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# One run at a time: two runs side by side could both find no issue and open one each.
+concurrency:
+  group: pi-upstream
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    env:
+      ASSUME_REVIEWED: ${{ inputs.assume_reviewed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Look for a release without a review issue
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 tools/pi_upstream_watch.py check --assume-reviewed="$ASSUME_REVIEWED" >> "$GITHUB_OUTPUT"
+      # Exit 3 means a complete packet with blocking findings, which the review must see.
+      - name: Prepare the review packet
+        if: ${{ steps.check.outputs.release != '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE: ${{ steps.check.outputs.release }}
+          BASE: ${{ steps.check.outputs.base }}
+        run: |
+          python3 tools/pi_release_intake.py --release "$RELEASE" --base "$BASE" --skip-tarball \
+            --output-dir "$RUNNER_TEMP/packet" || test "$?" -eq 3
+      - name: Upload the packet
+        if: ${{ steps.check.outputs.release != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pi-review-packet
+          path: ${{ runner.temp }}/packet/
+          if-no-files-found: error
+      - name: Open the review issue
+        if: ${{ steps.check.outputs.release != '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE: ${{ steps.check.outputs.release }}
+        run: |
+          python3 tools/pi_upstream_watch.py open --release "$RELEASE" --packet "$RUNNER_TEMP/packet" \
+            --assume-reviewed="$ASSUME_REVIEWED"

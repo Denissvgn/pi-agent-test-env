@@ -100,9 +100,11 @@ class World:
 
     def __init__(self):
         routes = self.routes = {}
+        seen = self.seen = []
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
+                seen.append((self.path, self.headers.get('Authorization')))
                 status, headers, body = routes.get(self.path, (404, {}, b'{}'))
                 self.send_response(status)
                 for name, value in headers.items():
@@ -317,6 +319,52 @@ class PiReleaseIntakeTest(unittest.TestCase):
         self.assertIsNone(upstream.source(BASE_COMMIT, 'packages/missing.ts'))
         with self.assertRaisesRegex(intake.IntakeError, 'HTTP 404'):
             upstream.fetch(self.world.root + '/api/absent', 100)
+
+    def test_the_token_reaches_the_github_api_only(self):
+        api = World()
+        self.addCleanup(api.close)
+        api.routes.update(self.world.routes)
+        api.routes['/api/repos/earendil-works/pi/moved'] = (302, {'Location': self.world.root + '/elsewhere'}, b'')
+        api.routes['/api/repos/earendil-works/pi/near'] = (302, {'Location': api.root + '/api/there'}, b'')
+        for world in (api, self.world):
+            world.json('/elsewhere', {})
+            world.json('/api/there', {})
+
+        def upstream(token):
+            return intake.Upstream(github_api=api.root + '/api', github_raw=self.world.root + '/raw', proxies={},
+                                   github_web=self.world.root + '/web', npm_registry=self.world.root + '/npm', token=token)
+
+        client = upstream('synthetic-token')
+        intake.intake(client, TARGET, baseline())
+        self.assertGreater(len(api.seen), 5)
+        self.assertTrue(all(path.startswith('/api/') and sent == 'Bearer synthetic-token' for path, sent in api.seen), api.seen)
+        self.assertTrue(any(path.startswith('/npm/') for path, _sent in self.world.seen))
+        self.assertTrue(any(path.startswith('/raw/') for path, _sent in self.world.seen))
+        client.api('moved')
+        client.api('near')
+        self.assertEqual(self.world.seen[-1], ('/elsewhere', None))
+        self.assertEqual(api.seen[-1], ('/api/there', None))
+        self.assertEqual({sent for _path, sent in self.world.seen}, {None})
+        api.seen.clear()
+        upstream(None).tag_commit('v' + TARGET)
+        self.assertEqual({sent for _path, sent in api.seen}, {None})
+
+    def test_the_command_takes_the_token_from_the_environment_and_never_repeats_a_bad_one(self):
+        self.assertEqual(intake.token_from({'GITHUB_TOKEN': ' synthetic-token\n'}), 'synthetic-token')
+        self.assertIsNone(intake.token_from({}))
+        self.assertIsNone(intake.token_from({'GITHUB_TOKEN': ''}))
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(intake, 'Upstream') as made, \
+                mock.patch.object(intake, 'intake', side_effect=intake.IntakeError('stopped')), \
+                redirect_stderr(io.StringIO()) as stderr:
+            argv = ['--release', TARGET, '--output-dir', str(Path(temporary) / 'packet')]
+            with mock.patch.dict(intake.os.environ, {'GITHUB_TOKEN': 'synthetic-token'}):
+                self.assertEqual(intake.main(argv), 1)
+            made.assert_called_once_with(token='synthetic-token')
+            with mock.patch.dict(intake.os.environ, {'GITHUB_TOKEN': 'synthetic\ntoken'}):
+                self.assertEqual(intake.main(argv), 1)
+            made.assert_called_once()
+        self.assertIn('GITHUB_TOKEN holds characters', stderr.getvalue())
+        self.assertNotIn('synthetic', stderr.getvalue())
 
     def test_versions_and_output_location_are_checked_before_fetching(self):
         for text in ('7.2', '7.2.0-rc.1', '07.2.0', 'latest', None):

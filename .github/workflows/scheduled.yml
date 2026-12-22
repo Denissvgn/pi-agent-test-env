@@ -1,0 +1,195 @@
+name: Weekly checks
+
+# Checks that are too slow or too noisy for a pull request. No pull request waits for them.
+
+on:
+  schedule:
+    - cron: '17 3 * * 6'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The CI workflow called below has a group of its own that carries this workflow's name, so a weekly
+# run and the CI run of a push never cancel each other. This group must stay different from that one.
+concurrency:
+  group: weekly-checks
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  # CI does not fail when its AMD64 checks do; here they count.
+  amd64:
+    needs: ci
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-ubuntu-24.04-python-3.14
+          path: ${{ runner.temp }}/amd64
+      - name: Require the AMD64 container checks of the CI run to have passed
+        run: |
+          python3 - "$RUNNER_TEMP/amd64/ci-report.json" <<'PY'
+          import json, sys
+          status = json.load(open(sys.argv[1]))['status']
+          print('AMD64 container checks:', status)
+          sys.exit(status != 'pass')
+          PY
+
+  repeat:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    # Three times the 3000 s budget of the suite, plus the image and the other checks.
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build native image
+        run: |
+          set -eu
+          base="python:3.14-slim-bookworm"
+          docker pull "$base"
+          digest=$(docker image inspect "$base" --format '{{index .RepoDigests 0}}')
+          docker build -f tools/ci/Dockerfile --build-arg "PYTHON_IMAGE=$digest" -t pi-agent-ci tools/ci
+      - name: Run the container checks three times
+        run: |
+          failed=0
+          for run in 1 2 3; do
+            python3 tools/docker_ci.py --image pi-agent-ci --report "$RUNNER_TEMP/repeat/run-$run.json" --timeout-seconds 3000 || failed=1
+          done
+          exit "$failed"
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repeat-${{ matrix.runner }}
+          path: ${{ runner.temp }}/repeat/
+          if-no-files-found: warn
+
+  background:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      # The first job is the control: this shell does start a background job with SIGINT ignored.
+      - name: Run the suite as a background job
+        run: |
+          python3 -c 'import signal, sys; sys.exit(signal.getsignal(signal.SIGINT) != signal.SIG_IGN)' &
+          wait "$!"
+          python3 tools/run_tests.py &
+          wait "$!"
+
+  state-directories:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      # The control: the tool writes into both directories when the two variables reach it.
+      - name: See the tool use both directories
+        env:
+          PI_LAB_STATE_DIR: ${{ runner.temp }}/control/state
+          PI_LAB_CONFIG_DIR: ${{ runner.temp }}/control/config
+        run: |
+          python3 skill/scripts/pi_lab.py env save --base-url http://example.invalid/v1 --model control \
+            --context-window 8192 --max-tokens 1024 --no-verify --session control
+          test -n "$(ls -A "$PI_LAB_STATE_DIR")"
+          test -n "$(ls -A "$PI_LAB_CONFIG_DIR")"
+      # Plain discovery, because tools/run_tests.py removes the two variables before the first test.
+      - name: Run the suite with both directories exported
+        env:
+          PI_LAB_STATE_DIR: ${{ runner.temp }}/caller/state
+          PI_LAB_CONFIG_DIR: ${{ runner.temp }}/caller/config
+        run: |
+          mkdir -p "$PI_LAB_STATE_DIR" "$PI_LAB_CONFIG_DIR"
+          python3 -m unittest discover -s tests
+      - name: Require both directories to be empty
+        if: ${{ !cancelled() }}
+        run: |
+          written=$(find "$RUNNER_TEMP/caller/state" "$RUNNER_TEMP/caller/config" -mindepth 1)
+          if test -n "$written"; then
+            echo "A test wrote into the caller's directories:"
+            printf '%s\n' "$written"
+            exit 1
+          fi
+
+  coverage:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      # The wheel for CPython 3.14 on ARM64 Linux.
+      - name: Install coverage.py
+        run: |
+          echo 'coverage==7.18.0 --hash=sha256:57b9a3dbaf80c7d55ee42f56020bec896b2c7ce320bca5a27f339956bf2564a6' > "$RUNNER_TEMP/coverage.txt"
+          python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/coverage.txt"
+      # Covers the code that runs inside the test process, not the commands the tests start. There is no threshold.
+      - name: Run the suite with branch coverage
+        env:
+          COVERAGE_FILE: ${{ runner.temp }}/coverage.data
+        run: |
+          python3 -m coverage run --branch --source=skill/scripts,skill/runtime,tools tools/run_tests.py
+          mkdir "$RUNNER_TEMP/coverage"
+          python3 -m coverage report > "$RUNNER_TEMP/coverage/summary.txt"
+          python3 -m coverage json -o "$RUNNER_TEMP/coverage/coverage.json"
+          python3 -m coverage html -d "$RUNNER_TEMP/coverage/html"
+          tail -n 1 "$RUNNER_TEMP/coverage/summary.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: ${{ runner.temp }}/coverage/
+          if-no-files-found: error
+
+  vendored-validator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A newer upstream is a notice, not a failure; an answer that names no commit fails.
+      - name: Compare the vendored validator with its upstream head
+        run: |
+          pinned=$(python3 -c 'import json; print(json.load(open("tools/validation/toolchain.lock.json"))["upstream_commit"])')
+          head=$(git ls-remote https://github.com/agentskills/agentskills HEAD | cut -f 1)
+          if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "The upstream repository named no commit." >&2
+            exit 1
+          fi
+          if test "$head" = "$pinned"; then
+            echo "The vendored validator is the upstream head, $pinned."
+          else
+            echo "::notice title=Vendored validator::Upstream is at $head; tools/validation pins $pinned."
+          fi
