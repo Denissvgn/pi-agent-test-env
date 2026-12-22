@@ -10,14 +10,16 @@ skill. Replace the words in capitals with real values.
 
 ## Rules for a program
 
-- Pass `--format json`. Then a command prints one document on stdout. A failing command also prints one object on
-  stderr with `status`, `reason`, `phase`, `message`, `remedy` and `exit_code`. Exceptions: `doctor` prints nothing
-  on stderr for a failed check (its reasons are in its checks), and a preflight whose container failed has its reason
-  in the document.
+- Ask for JSON: `--format json` on the five commands below and on `diff`, `--json` on `cleanup` and `leftovers`. A
+  command then prints its document on stdout; where there is none, stop and report. A command that fails can also
+  print one object on stderr with `status`, `reason`, `phase`, `message`, `remedy` and `exit_code`. Read the document
+  first: many failures have no such object, for example a failed `doctor` check, a failed `preflight` container or a
+  `FAIL` run.
 - Without `--format json`, a command line that the parser refuses prints no document: stdout is empty.
 - Read the exit code first, then the document. For `run` and `smoke`, `verdict` says the outcome.
 - Pass the same `--environment FILE` to `doctor`, `preflight`, `smoke` and `run`. Without it `run` probes only the
-  baseline capabilities. Pass the same `--image` to `ensure-image`, `preflight`, `smoke` and `run`, so that a later default does not change the call.
+  baseline capabilities. Pass the same `--image` to `ensure-image`, `doctor`, `preflight`, `smoke` and `run`, so that
+  a later default does not change the call.
 - Give every call its own new results directory (`--results-dir`), for example one per task. A run's `latest` link is
   set only when the run is admitted in that directory. In a directory that holds an earlier run, a run killed before
   its admission leaves the earlier run's `latest` in place, so a program would read that earlier result. In a new
@@ -35,8 +37,8 @@ skill. Replace the words in capitals with real values.
 | Command | `document_type` | `schema` | What it does |
 |---|---|---|---|
 | `ensure-image` | `image_receipt` | 1 | Reuses an admitted image or builds one. `--receipt FILE` also writes the receipt; an existing file is overwritten. |
-| `doctor` | `doctor_report` | 1 | Checks prerequisites. `status` is `READY` or `BLOCKED`; `checks` holds one row per check with `status` `ok`, `warn`, `fail` or `skip`. |
-| `preflight` | `preflight_report` | 1 | Checks model access from the test container. A pass has no `status`: read the exit code. A failure has `reason` and `remedy` when the code names one, and `process.exit_code`. |
+| `doctor` | `doctor_report` | 1 | Checks prerequisites. After its checks `status` is `READY` or `BLOCKED`; `checks` holds one row per check with `status` `ok`, `warn`, `fail` or `skip`. |
+| `preflight` | `preflight_report` | 1 | Checks model access from the test container. A pass has no `status`: read the exit code. A failure has `reason` and `remedy` when the code names one; a failed container also gives `process.exit_code`. |
 | `smoke` | `run_result` | 2 | Runs a built-in tool-use test as one run. The same document as `run`. |
 | `run` | `run_result` | 2 | Runs a plan on a project and records the result. |
 
@@ -45,7 +47,7 @@ skill. Replace the words in capitals with real values.
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --format json --image pi-agent-tests:core-1.11.0 --pi-version 1.11.0
-python3 "$SKILL_DIR/scripts/pi_lab.py" doctor --format json --endpoint ENDPOINT_FILE --environment ENVIRONMENT_FILE --lock-file LOCK_FILE
+python3 "$SKILL_DIR/scripts/pi_lab.py" doctor --format json --image IMAGE --endpoint ENDPOINT_FILE --environment ENVIRONMENT_FILE --lock-file LOCK_FILE
 python3 "$SKILL_DIR/scripts/pi_lab.py" preflight --format json --image IMAGE --endpoint ENDPOINT_FILE --environment ENVIRONMENT_FILE --results-dir RESULTS_DIR --lock-file LOCK_FILE
 python3 "$SKILL_DIR/scripts/pi_lab.py" smoke --format json --image IMAGE --endpoint ENDPOINT_FILE --environment ENVIRONMENT_FILE --results-dir RESULTS_DIR --lock-file LOCK_FILE
 python3 "$SKILL_DIR/scripts/pi_lab.py" run --format json --image IMAGE --project PROJECT_DIR --plan PLAN_FILE --endpoint ENDPOINT_FILE --environment ENVIRONMENT_FILE --results-dir RESULTS_DIR --lock-file LOCK_FILE
@@ -64,9 +66,13 @@ A failed command names its reason in one field, which depends on the document. R
 |---|---|---|---|
 | `image_receipt` (`ensure-image`) | `reason` | `remedy` | Top level, on a failure. |
 | `preflight_report` | `reason` | `remedy` | Top level, only when the code names one. `stderr_tail` holds the end of the container's log. |
-| `run_result` (`run`, `smoke`) | `infrastructure.reason` | `infrastructure.remedy` | Set when the run is blocked. A refused command line (`invalid-arguments`) has no document on stdout: use the stderr object. |
-| `doctor_report` | none at top level | `next_steps`: one line `[check] remedy` for each blocking check | Each check row with `status` `fail` has `reason` when the code names one, and `remedy`. |
+| `run_result` (`run`, `smoke`) | `infrastructure.reason` | `infrastructure.remedy` | Set when the run is blocked. A `run_result` without `verdict` has no `infrastructure.remedy`: read the stderr object. |
+| `doctor_report` | none at top level for a failed check | `next_steps`: one line `[check] remedy` for each blocking check | Each check row with `status` `fail` has `reason` when the code names one, and `remedy`. |
 | `run_cleanup`, `run_leftovers` (refusals) | `reason` | `remedy` | Top level. |
+
+With `--format json` a refused command line still prints the command's own document, with `status` `BLOCKED` and the
+reason `invalid-arguments`. `ensure-image`, `doctor` and `preflight` give `reason` and `remedy` at top level. `run` and
+`smoke` give `infrastructure.reason` and no `verdict`; the remedy is in the stderr object.
 
 `verdict.reason` is a different field. A program decides on `verdict.outcome` and `verdict.attribution`, and reads
 `infrastructure.reason` to choose the row of the reason tables below. `verdict.reason` names where the outcome came
@@ -85,13 +91,13 @@ reason code.
 | 11 | The saved environment is not confirmed for this session. | Stop. A person confirms it. |
 | 12 | The saved environment is broken. | Stop and report `reason` and `detail`. |
 | 70 | Internal error of the runner. | Stop and report it. Do not change the model or options to get past it. |
-| 130 | `preflight` was interrupted by a signal during its container. | Stop. Its document has `status` `INTERRUPTED` and reason `interrupted`. |
+| 130 | A signal stopped `ensure-image`, `doctor`, `preflight`, `cleanup` or `leftovers`. | Stop. The document, where there is one, has `status` `INTERRUPTED`. |
 
 A run that is signalled during a stage exits 2, not 130: its `status` is `INTERRUPTED`, its `verdict` is `cancelled`
 with attribution `operator`, and the exit code of the stage process is `termination.process_exit_code` (130).
 Codes 10 to 12 come from `env status`, `quickstart` and `delegate`; a run reports the same states with its reason
-and exit 2. A run that stops before its stages is `BLOCKED` with exit 2: an invalid plan, a refused network mode, a
-results directory that cannot be written, a missing Docker, or a busy lease. A missing key is exit 3 for `run` too.
+and exit 2. A run that is refused or blocked before its stages is `BLOCKED` with exit 2: an invalid plan, a refused
+network mode, a results directory that cannot be written, a missing Docker, or a busy lease. A missing key is exit 3 for `run` too.
 
 ## Verdict
 
@@ -147,7 +153,7 @@ is listed as experimental in [EXPERIMENTAL.md](EXPERIMENTAL.md).
 
 ## Usage and budgets
 
-Each `run_result` has `usage_summary`, one row for each stage the runner launched, in launch order:
+A `run_result` with a `verdict` has `usage_summary`, one row for each stage the runner launched, in launch order:
 
 ```json
 {"schema": 1, "stages": [
@@ -178,33 +184,51 @@ lease. Calls that must not run together must use the same lease file.
 
 - `--lock-wait-seconds N` waits up to N seconds (0 to 3600; default 0, which fails at once).
 - A busy lease gives `reason` `host-admission-busy` (exit 2). A run document then has `infrastructure.holder` with
-  `pid`, `op`, `started_unix`, `age_seconds` and `alive` (and `run_id` when the holder had one). `preflight` gives
-  the same reason at top level. The holder report is experimental ([EXPERIMENTAL.md](EXPERIMENTAL.md)).
-- `alive` false means that no process with that pid exists: the record is stale, and the operating system has
-  already released the lease. Do not delete the lease file or use another lease to get past a busy result.
+  `pid`, `op`, `started_unix`, `age_seconds` and `alive` (and `run_id` when the holder had one), or `null` when the
+  holder cannot be told. `preflight` gives the same reason at top level. The holder report is experimental
+  ([EXPERIMENTAL.md](EXPERIMENTAL.md)).
+- `alive` false means that no process with that pid exists: the record is stale and does not say who holds the lease.
+  Do not delete the lease file or use another lease to get past a busy result.
 
 ## After a killed supervisor
 
-A killed `run` can leave its containers and networks, and its run directory without a sealed result. The program
+A killed `run` can leave its containers and networks, and a run directory with or without a sealed result. The program
 needs the results directory it passed to that call:
 
 1. `readlink RESULTS_DIR/latest` gives the run directory. If there is no `latest`, no run was admitted in that
-   directory: go to step 2 and stop.
+   directory: do step 2, then stop and report.
 2. `leftovers --results-dir RESULTS_DIR --json` lists the containers and networks that remain, as one `run_leftovers`
    document. It changes nothing.
-3. `cleanup --run RUN_DIR --results-dir RESULTS_DIR --lock-file LOCK_FILE --json` reports the managed Docker resources
+3. Before any `cleanup` with `--yes`, look for `RUN_DIR/result.json`. If it is there and its `infrastructure.reason` is
+   not `controller_lost`, the run had finished: judge it as any other run, with its `exit_code` field as the exit code.
+   In every other case the run is lost.
+4. Clean up after a finished run and a lost one; either can leave containers.
+   `cleanup --run RUN_DIR --results-dir RESULTS_DIR --lock-file LOCK_FILE --json` reports the managed Docker resources
    of that run as one `run_cleanup` document (`dry_run` true). Repeat it with `--yes` to remove them. Pass the lock file
    the run was admitted under. Once a stage has recorded its lease, another lock file is refused with
    `cleanup-lease-mismatch` and the lease to repeat with. Before that the lock file is not compared, so the rule is the
    same file.
-4. After `--yes` the run is sealed: `result.json` exists with `status` `BLOCKED`, and `verdict` is `infrastructure_fault`
-   with reason `controller_lost` (stop and report). `cleanup.json` is written, and `report --run RUN_DIR` works. The run
-   directory stays; only the run's managed containers and networks are removed.
+5. Report a lost run. Do not act on the `verdict` that `cleanup` writes: neither "change the model" nor "retry the
+   endpoint" follows from it. A new run is a new call.
 
-Until step 4, `report`, `diff` and `apply` refuse the run with `run-not-sealed`.
+How `cleanup` ends:
 
-`cleanup` and `leftovers` are experimental ([EXPERIMENTAL.md](EXPERIMENTAL.md)). The steps are those of
-[CLEANUP.md](CLEANUP.md).
+| Exit code and document | Program does |
+|---|---|
+| 0, `status` `DRY_RUN` | Repeat with `--yes`. |
+| 0, `status` `CLEANED` | Go on: the run's managed containers and networks are gone. |
+| 2, `status` `INCOMPLETE`, no `reason` | Stop and report. Not everything was confirmed: see `failed`, `remaining`, `docker_error` and `finalization`. |
+| 130, `status` `INTERRUPTED` | Stop and report. |
+| 2, `status` `BLOCKED`, with `reason` | A refusal. A reason of the first list below: repeat, within the bounded tries. Any other: stop and report. |
+| no document | Stop and report. |
+
+`cleanup` with `--yes` writes `result.json` for a lost run when it can, with `infrastructure.reason` `controller_lost`;
+that is why step 3 comes first and reads the reason. `report`, `diff` and `apply` refuse a run without `result.json`
+with `run-not-sealed`. `cleanup` selects only the managed containers and networks of the run it is given, but its
+admission, like a run's, first removes what dead runs left under the same lease. The run directory stays.
+
+`cleanup` and `leftovers` are experimental ([EXPERIMENTAL.md](EXPERIMENTAL.md)). [CLEANUP.md](CLEANUP.md) covers the
+rest of what the runner keeps on the host.
 
 ## Network modes and the proof record
 
@@ -218,13 +242,14 @@ Until step 4, `report`, `diff` and `apply` refuse the run with `run-not-sealed`.
 | a Docker network name | An existing user-defined network. |
 | `host`, `container:ID` | Refused unless `--allow-host-network` is given: `network-mode-refused`. |
 
-The run document has `network.mode` and, per stage, `network.stages`. For `endpoint-only` the containment proof is in
+A run document has `network.mode` and, per stage, `network.stages`; a run that stopped early can lack both. For `endpoint-only` the containment proof is in
 the run directory as `egress/proof.json`: `passed` (true or false), `failed` (the names of the checks that failed)
 and `incomplete` (the step that could not run). A run whose proof did not pass is blocked before any stage starts.
 
 ## The change record
 
-`run_result` has `changes`, the record of what the run wrote into its workspace:
+`changes` in a `run_result` is the record of what the run wrote into its workspace; a run that stopped early can
+lack it. It has:
 
 - counts: `added`, `modified`, `deleted`, `mode_only`, `type_changed`, `links`;
 - `omitted`: up to 500 entries `{path, rule, kind}` that the hashes leave out, sorted by path, and `omitted_total`
@@ -255,7 +280,7 @@ The `--run` option of `cleanup` takes the run ID or the run directory. `report`,
 name, or another trusted name given with `--reuse`), `built` (`--policy build`, or no image was found; it needs
 `--pi-version` of an exact reviewed release) or `layered` (`--from-image`). Its fields:
 
-- `alias`, `id`, `reference`, `platform`, `created`, `default_user`, `host`;
+- `alias` (only on a `reused` receipt), `id`, `reference`, `platform`, `created`, `default_user`, `host`;
 - `repo_digests`, the Docker `RepoDigests` list. It can be empty for an image built on this host;
 - `release_contract`: `release`, `id`, `revision`, `sha256` of the Pi release the image carries;
 - `image_contract`: `schema`, `uids`, `default_user`, `clauses` (each `passed` or `failed`), `violations`, and
@@ -335,7 +360,7 @@ Every infrastructure reason belongs to exactly one of these two lists. The attri
   (for example an HTTP 500 from the server). It then has `process.exit_code` and `stderr_tail`, and nothing on stderr.
   Stop and report.
 - The stderr object is missing for a failed container of `preflight` and for a `FAIL` run. Read the document.
-- Read the reason fields first. When a command gives an exit code that no row of this page covers, stop and report it.
+- When a command gives an exit code that no row of this page covers, stop and report it.
 
 ## Stop reasons
 

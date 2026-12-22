@@ -164,6 +164,17 @@ class AutomationPage(unittest.TestCase):
             for row in rows:
                 self.assertEqual(len(row), len(header), row)
 
+    def test_every_command_line_of_a_command_that_takes_an_image_passes_one(self):
+        commands = command_options()
+        checked = []
+        for line in command_lines(self.text):
+            words = command_words(line)
+            if '--image' in commands[command_of(words, commands)]:
+                checked.append(words[0])
+                with self.subTest(line=line):
+                    self.assertIn('--image', words)
+        self.assertEqual(set(checked), set(lab.DOCUMENT_TYPES))
+
     def test_the_five_commands_name_the_document_and_schema_the_code_prints(self):
         rows = table(self.text, 'Command')
         self.assertEqual({clean(row[0]) for row in rows}, set(lab.DOCUMENT_TYPES))
@@ -418,6 +429,19 @@ class FailingCommands(unittest.TestCase):
         self.assertEqual(field(document, 'infrastructure.reason'), 'invalid-arguments')
         self.assertIsNone(field(document, 'infrastructure.remedy'))
         self.assertIn('remedy', json.loads(result.stderr))
+
+    def test_each_of_the_five_commands_prints_its_document_for_a_refused_command_line_in_json(self):
+        for command, kind in lab.DOCUMENT_TYPES.items():
+            with self.subTest(command=command):
+                result, document = self.document(command, '--nope')
+                self.assertEqual((result.returncode, document['document_type'], document['status']), (2, kind, 'BLOCKED'))
+                self.assertEqual(json.loads(result.stderr)['reason'], 'invalid-arguments')
+                if kind == 'run_result':
+                    self.assertEqual(field(document, 'infrastructure.reason'), 'invalid-arguments')
+                    self.assertNotIn('verdict', document)
+                else:
+                    self.assertEqual(document['reason'], 'invalid-arguments')
+                    self.assertTrue(document['remedy'])
 
 
 if __name__ == '__main__':

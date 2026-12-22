@@ -2,9 +2,9 @@
 
 Every test runs the real command line offline: a fake docker first on PATH (tests/fake_docker.py), a wrapper in front
 of it that changes one stage when a test asks (a failing preflight, a sleeping agent), a temporary HOME, XDG_*, PI_*
-variables and results directory, and a made-up key that only the child's environment carries. The one process that
-a test signals or holds the lease with is a child that the test started itself. Nothing starts a real container or
-contacts a model endpoint.
+variables and results directory, and a made-up key that only the child's environment carries. The processes that
+a test signals are its own children and the sleeping stand-ins of their stages, by the id each wrote. Nothing starts a
+real container or contacts a model endpoint.
 """
 import copy
 import json
@@ -31,15 +31,36 @@ PLAN = {'schema': 1, 'required_paths': ['SPEC.md'],
         'agents': [{'name': 'dev', 'prompt': 'Read the specification', 'require_tools': ['read']}],
         'checks': [{'name': 'oracle', 'argv': ['true']}]}
 # A docker that delegates to the fake, except for one stage that the environment asks for (WRAP_MODE).
-# The stage is recognised by the operation word after the worker path; the sleeps are short and end by themselves.
+# The stage is recognised by the operation word after the worker path. A sleeping stand-in replaces the shell and
+# writes its process id first, so that a test can end exactly that process. A file `leftover` with a run id makes one
+# container of that run exist until `rm` removes it.
 WRAPPER = r'''#!/bin/sh
+left="$FAKE_DOCKER_STATE/leftover"
 case "$*" in
+  ps\ *label=org.pi-agent-test-env.run*)
+    if [ -f "$left" ]; then
+      case "$*" in
+        *\ -aq\ *) echo cccccccccccc ;;
+        *) printf 'cccccccccccc\tpi-left\trunning\t2026-01-01 00:00:00 +0000 UTC\t1\t%s\n' "$(/bin/cat "$left")" ;;
+      esac
+      exit 0
+    fi ;;
+  rm\ *cccccccccccc)
+    case "$WRAP_MODE" in
+      rm_fail) echo "cannot remove the container" >&2; exit 1 ;;
+      rm_sleep) echo $$ > "$FAKE_DOCKER_STATE/rm.started"; exec /bin/sleep 30 ;;
+    esac
+    /bin/rm -f "$left"; exit 0 ;;
+  *worker.py\ probe*)
+    case "$WRAP_MODE" in
+      probe_sleep) echo $$ > "$FAKE_DOCKER_STATE/probe.started"; exec /bin/sleep 30 ;;
+    esac ;;
   *worker.py\ preflight*)
     case "$WRAP_MODE" in
       preflight_401) echo "Pi: HTTP 401 Unauthorized from the endpoint" >&2; exit 1 ;;
       preflight_model) echo "Pi: model id not present in the list of the server" >&2; exit 1 ;;
       preflight_500) echo "Pi: HTTP 500 Internal Server Error from the endpoint" >&2; exit 1 ;;
-      preflight_sleep) echo started > "$FAKE_DOCKER_STATE/preflight.started"; /bin/sleep 30; exit 0 ;;
+      preflight_sleep) echo $$ > "$FAKE_DOCKER_STATE/preflight.started"; exec /bin/sleep 30 ;;
     esac ;;
   *worker.py\ check*)
     case "$WRAP_MODE" in
@@ -47,7 +68,7 @@ case "$*" in
     esac ;;
   *worker.py\ agent*)
     case "$WRAP_MODE" in
-      agent_sleep) echo started > "$FAKE_DOCKER_STATE/agent.started"; /bin/sleep 30; exit 0 ;;
+      agent_sleep) echo $$ > "$FAKE_DOCKER_STATE/agent.started"; exec /bin/sleep 30 ;;
     esac ;;
 esac
 exec "$FAKE_REAL_DOCKER" "$@"
@@ -65,6 +86,21 @@ fcntl.flock(f, fcntl.LOCK_EX)
 print('held', flush=True)
 time.sleep(60)
 '''
+# A supervisor that stops for good right after it has sealed its record, so that a test can kill it there.
+SEALED_THEN_WAIT = '''import runpy, sys, time
+sys.path.insert(0, %r)
+import outcomes
+marker = sys.argv[1]  # sys.argv is rewritten below
+original = outcomes.Attempt.finalize
+def finalize(self):
+    original(self)
+    open(marker, 'w').close()
+    time.sleep(60)
+outcomes.Attempt.finalize = finalize
+sys.argv = [%r, *sys.argv[2:]]
+runpy.run_path(sys.argv[0], run_name='__main__')
+''' % (str(SCRIPTS), str(SCRIPTS / 'pi_lab.py'))
+LOST = 'controller_lost'  # the infrastructure.reason by which step 3 of the page knows a run that did not finish
 EXIT_BY_SIGNAL = 2  # a run signalled during a stage (status INTERRUPTED)
 # The dotted paths of run_result that the page names; each must exist in the pass run.
 RUN_FIELDS = ['status', 'run_id', 'run_dir', 'exit_code', 'verdict.outcome', 'verdict.attribution', 'verdict.phase',
@@ -175,6 +211,44 @@ def wait_for(predicate, what, timeout=60):
     raise AssertionError('timed out waiting for ' + what)
 
 
+def page_words(command, must, values):
+    """The words of the first inline command line of the page that starts with `command` and holds `must`, with
+    the placeholders of the page filled in from `values`. A placeholder that is not there stays."""
+    text = (SCRIPTS.parent / 'references' / 'AUTOMATION.md').read_text(encoding='utf-8')
+    for span in re.findall(r'`([^`\n]+)`', text):
+        words = span.split()
+        if words[:1] == [command] and all(item in words for item in must):
+            return [values.get(word, word) for word in words]
+    raise AssertionError(f'the page has no `{command}` line with {must}')
+
+
+def stand_in(harness, stage):
+    """The process id of the sleeping stand-in of `stage`, once it has written it."""
+    path = harness.state / (stage + '.started')
+    return int(wait_for(lambda: path.exists() and path.read_text().endswith('\n') and path.read_text(),
+                        f'the {stage} stand-in to run'))
+
+
+def hold_lease(test, harness):
+    """A process of this test holds the host lease, without writing who it is, until the test ends."""
+    holder = subprocess.Popen([sys.executable, '-c', HOLD_FLOCK, str(harness.lease)], stdout=subprocess.PIPE,
+                              text=True, env=harness.environment_for(), start_new_session=True)
+
+    def release():
+        holder.kill()
+        holder.communicate(timeout=30)
+
+    test.addCleanup(release)
+    test.assertEqual(holder.stdout.readline().strip(), 'held')
+    return release
+
+
+def own_harness(test):
+    temporary = tempfile.TemporaryDirectory()
+    test.addCleanup(temporary.cleanup)
+    return Harness(temporary.name)
+
+
 def new_directory(results, before):
     """The run directory that appeared in `results` since `before`, once it has its identity record."""
     found = [name for name in os.listdir(results) if name not in before and name != 'latest'
@@ -246,6 +320,7 @@ class AutomationFields(unittest.TestCase):
             preflight = document(harness.command('preflight', '--format', 'json', '--results-dir', harness.results,
                                                  *harness.common()))
             self.assertEqual((preflight['reason'], preflight['remedy'] != ''), ('docker-cli-missing', True))
+            self.assertNotIn('process', preflight)  # no container ran
             receipt = document(harness.command('ensure-image', '--format', 'json', '--image', 'pi-agent-tests:core-1.11.0',
                                                '--pi-version', '1.11.0'))
             self.assertEqual(receipt['reason'], 'docker-cli-missing')
@@ -255,6 +330,7 @@ class AutomationFields(unittest.TestCase):
             self.assertEqual(blocked['infrastructure']['reason'], 'docker-cli-missing')
             self.assertTrue(blocked['infrastructure']['remedy'])
             self.assertEqual(blocked['verdict']['attribution'], 'infrastructure')
+            self.assertIn('usage_summary', blocked)
             self.assertEqual(set(json.loads(run.stderr)), STDERR_KEYS)
         finally:
             _remove(harness)
@@ -303,6 +379,7 @@ class AutomationFields(unittest.TestCase):
                                        '--plan', bad, '--results-dir', self.harness.results, *self.harness.common())
         self.assertEqual(invalid.returncode, 2)
         self.assertNotIn('verdict', document(invalid))
+        self.assertNotIn('usage_summary', document(invalid))
         self.assertEqual(json.loads(invalid.stderr)['reason'], 'invalid-plan')
         refused = self.harness.run(network='host')
         self.assertEqual(refused.returncode, 2)
@@ -341,16 +418,9 @@ class AutomationFields(unittest.TestCase):
             holder.wait(timeout=30)
 
     def page_words(self, command, must):
-        """The words of the first inline command line of the page that starts with `command` and holds `must`, with
-        the placeholders of the page filled in with this test's values. A placeholder the page does not know stays."""
-        values = {'RUN_DIR': self.run_dir, 'RESULTS_DIR': str(self.harness.results),
-                  'PROJECT_DIR': str(self.harness.root / 'project'), 'LOCK_FILE': str(self.harness.lease)}
-        text = (SCRIPTS.parent / 'references' / 'AUTOMATION.md').read_text(encoding='utf-8')
-        for span in re.findall(r'`([^`\n]+)`', text):
-            words = span.split()
-            if words[:1] == [command] and all(item in words for item in must):
-                return [values.get(word, word) for word in words]
-        raise AssertionError(f'the page has no `{command}` line with {must}')
+        return page_words(command, must, {'RUN_DIR': self.run_dir, 'RESULTS_DIR': str(self.harness.results),
+                                          'PROJECT_DIR': str(self.harness.root / 'project'),
+                                          'LOCK_FILE': str(self.harness.lease)})
 
     def test_the_diff_apply_report_and_cleanup_lines_of_the_page_run_as_written(self):
         self.run_dir = self.pass_document['run_dir']
@@ -384,7 +454,39 @@ class AutomationFields(unittest.TestCase):
                                       '--policy', 'reuse', '--receipt', receipt)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(document(result)['action'], 'reused')
+        self.assertIn('alias', document(result))
         self.assertEqual(json.loads(receipt.read_text())['action'], 'reused')
+
+    def test_a_layered_receipt_has_no_alias(self):
+        harness = own_harness(self)
+        dockerfile = harness.root / 'context' / 'Dockerfile'
+        dockerfile.parent.mkdir()
+        dockerfile.write_text('FROM pi-base\n')
+        result = harness.command('ensure-image', '--format', 'json', '--from-image', 'admitted-image:1', '--image',
+                                 'project-image:1', '--dockerfile', dockerfile, '--lock-file', harness.lease,
+                                 env={'FAKE_DOCKER_LAYERS': '1'})
+        receipt = document(result)
+        self.assertEqual((result.returncode, receipt['action']), (0, 'layered'), result.stdout)
+        self.assertEqual(receipt['reference'], 'project-image:1')
+        self.assertNotIn('alias', receipt)
+
+    def test_the_holder_is_null_when_the_lease_has_no_record(self):
+        harness = own_harness(self)
+        hold_lease(self, harness)
+        busy = document(harness.run())
+        self.assertEqual(busy['infrastructure']['reason'], 'host-admission-busy')
+        self.assertIsNone(busy['infrastructure']['holder'])
+
+    def test_the_egress_proof_record_has_the_named_fields(self):
+        harness = own_harness(self)
+        result = harness.run(network='endpoint-only')
+        blocked = document(result)
+        self.assertEqual(blocked['infrastructure']['reason'], 'egress-not-contained', result.stderr)
+        self.assertEqual(blocked['network']['mode'], 'endpoint-only')
+        proof = json.loads((Path(blocked['run_dir']) / 'egress' / 'proof.json').read_text())
+        self.assertIs(proof['passed'], False)
+        self.assertEqual(proof['failed'], [])
+        self.assertTrue(proof['incomplete'])  # the fake docker stops the proof before its first check
 
     def test_a_run_signalled_during_its_stage_exits_2_and_a_preflight_signalled_exits_130(self):
         run = self.harness.start('run', '--format', 'json', '--project', self.harness.root / 'project', '--plan',
@@ -407,7 +509,7 @@ class AutomationFields(unittest.TestCase):
         preflight = self.harness.start('preflight', '--format', 'json', '--results-dir', self.harness.results,
                                        *self.harness.common(), env={'WRAP_MODE': 'preflight_sleep'})
         try:
-            wait_for(lambda: (self.harness.state / 'preflight.started').exists(), 'the preflight stage to start')
+            stand_in(self.harness, 'preflight')
             preflight.send_signal(signal.SIGINT)
             out, _ = preflight.communicate(timeout=120)
         finally:
@@ -418,40 +520,23 @@ class AutomationFields(unittest.TestCase):
         self.assertEqual((interrupted['status'], interrupted['reason'], interrupted['exit_code']),
                          ('INTERRUPTED', 'interrupted', 130))
 
-    def test_a_killed_supervisor_leaves_a_run_that_latest_names_and_cleanup_can_clear(self):
-        results = self.harness.root / 'results-killed'
-        results.mkdir()
-        run = self.harness.start('run', '--format', 'json', '--project', self.harness.root / 'project', '--plan',
-                                 self.harness.plan, '--results-dir', results, *self.harness.common(),
-                                 env={'WRAP_MODE': 'agent_sleep'})
-        try:
-            # A stage that has recorded its lease: cleanup refuses another lock file from now on (a state, not a time).
-            wait_for(lambda: list(results.glob('*/stages/*/descriptor.json')), 'the first stage to record its lease')
-            self.assertIsNone(run.poll())
-            run.kill()
-            run.wait(timeout=30)
-        finally:
-            if run.poll() is None:
-                run.kill()
-        run_dir = str(os.path.realpath(results / 'latest'))
-        self.assertFalse((Path(run_dir) / 'result.json').exists())
-        report = self.harness.command('report', '--run', run_dir, '--results-dir', results)
-        self.assertEqual(report.returncode, 2)
-        self.assertIn('no sealed result', report.stderr)
-        dry = document(self.harness.command('cleanup', '--run', run_dir, '--results-dir', results,
-                                            '--lock-file', self.harness.lease, '--json'))
-        self.assertEqual((dry['status'], dry['dry_run']), ('DRY_RUN', True))
-        mismatch = document(self.harness.command('cleanup', '--run', run_dir, '--results-dir', results,
-                                                 '--lock-file', self.harness.root / 'other-lease', '--json'))
-        self.assertEqual(mismatch['reason'], 'cleanup-lease-mismatch')
-        self.assertIn(str(self.harness.lease), mismatch['remedy'])
-        cleaned = document(self.harness.command('cleanup', '--run', run_dir, '--results-dir', results,
-                                                '--lock-file', self.harness.lease, '--json', '--yes'))
-        self.assertEqual(cleaned['status'], 'CLEANED')
-        sealed = json.loads((Path(run_dir) / 'result.json').read_text())
-        self.assertEqual((sealed['status'], sealed['verdict']['outcome'], sealed['verdict']['reason']),
-                         ('BLOCKED', 'infrastructure_fault', 'controller_lost'))
-        self.assertEqual(self.harness.command('report', '--run', run_dir, '--results-dir', results).returncode, 0)
+    def test_a_signalled_ensure_image_or_doctor_exits_130(self):
+        commands = {'ensure-image': ['ensure-image', '--image', 'pi-agent-tests:core-1.11.0', '--lock-file'],
+                    'doctor': ['doctor', '--probe-image', '--skip-network', '--lock-file']}
+        for name, arguments in commands.items():
+            with self.subTest(command=name):
+                harness = own_harness(self)
+                run = harness.start(*arguments, harness.lease, '--format', 'json', env={'WRAP_MODE': 'probe_sleep'})
+                try:
+                    stand_in(harness, 'probe')
+                    run.send_signal(signal.SIGINT)
+                    out, _ = run.communicate(timeout=120)
+                finally:
+                    if run.poll() is None:
+                        run.kill()
+                        run.communicate(timeout=60)
+                self.assertEqual(run.returncode, 130)
+                self.assertEqual(json.loads(out)['status'], 'INTERRUPTED')
 
     def start_waiting_run(self, results):
         """A run that waits for the host lease, which a process of this test holds; returns the holder, the run and
@@ -502,6 +587,146 @@ class AutomationFields(unittest.TestCase):
         verdict = outcomes.verdict(record)
         self.assertEqual((verdict['outcome'], verdict['attribution'], verdict['reason']),
                          ('agent_incomplete', 'model', 'interrupted'))
+
+
+class KilledSupervisor(unittest.TestCase):
+    """The steps of the page after a lost supervisor, run with its own command lines against what the runner left."""
+
+    def setUp(self):
+        self.harness = own_harness(self)
+        self.results = self.harness.results
+
+    def run_arguments(self):
+        return ['run', '--format', 'json', '--project', self.harness.root / 'project', '--plan', self.harness.plan,
+                '--results-dir', self.results, *self.harness.common()]
+
+    def kill_in(self, stage):
+        """Kill the supervisor of a run while `stage` runs, then end the stand-in it leaves behind."""
+        run = self.harness.start(*self.run_arguments(), env={'WRAP_MODE': stage + '_sleep'})
+        try:
+            pid = stand_in(self.harness, stage)
+            self.assertIsNone(run.poll())
+            run.kill()
+            run.wait(timeout=30)
+            os.kill(pid, signal.SIGKILL)
+        finally:
+            if run.poll() is None:
+                run.kill()
+            run.communicate(timeout=60)
+        return Path(os.path.realpath(self.results / 'latest'))
+
+    def values(self, run_dir):
+        return {'RUN_DIR': str(run_dir), 'RESULTS_DIR': str(self.results), 'LOCK_FILE': str(self.harness.lease)}
+
+    def cleanup_line(self, run_dir):
+        return page_words('cleanup', ['--run', '--json'], self.values(run_dir))
+
+    def follow_the_page(self):
+        """Steps 1 to 4: returns what step 3 makes of the run, its directory and the end of `cleanup --yes`."""
+        run_dir = Path(os.path.realpath(self.results / 'latest'))
+        listed = self.harness.command(*page_words('leftovers', ['--results-dir', '--json'], self.values(run_dir)))
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        result = run_dir / 'result.json'
+        finished = result.exists() and json.loads(result.read_text())['infrastructure']['reason'] != LOST
+        preview = self.harness.command(*self.cleanup_line(run_dir))
+        self.assertEqual(document(preview)['status'], 'DRY_RUN', preview.stdout)
+        cleaned = self.harness.command(*self.cleanup_line(run_dir), '--yes')
+        return 'finished' if finished else 'lost', run_dir, cleaned
+
+    def assert_lost_and_stays_lost(self, outcome, verdict):
+        """The first pass and a second one call the run lost, although cleanup has written a verdict by then."""
+        decision, run_dir, cleaned = self.follow_the_page()
+        self.assertEqual((decision, document(cleaned)['status'], cleaned.returncode), ('lost', 'CLEANED', 0))
+        sealed = json.loads((run_dir / 'result.json').read_text())
+        self.assertEqual((sealed['status'], sealed['verdict']['outcome']), (outcome, verdict))
+        self.assertEqual(sealed['infrastructure']['reason'], LOST)
+        self.assertEqual(self.follow_the_page()[0], 'lost')
+        page = (SCRIPTS.parent / 'references' / 'AUTOMATION.md').read_text(encoding='utf-8')
+        section = page.split('## After a killed supervisor')[1].split('\n## ')[0]
+        self.assertIn('`' + LOST + '`', section)
+
+    def test_a_run_killed_in_preflight_is_lost_although_cleanup_writes_an_endpoint_error(self):
+        self.kill_in('preflight')
+        # The decision table would answer this outcome with a new preflight: the page says not to act on it.
+        self.assert_lost_and_stays_lost('BLOCKED', 'endpoint_error')
+
+    def test_a_run_killed_in_the_agent_stage_is_lost_although_cleanup_writes_fail(self):
+        run_dir = self.kill_in('agent')
+        self.assertFalse((run_dir / 'result.json').exists())
+        report = self.harness.command('report', '--run', run_dir, '--results-dir', self.results)
+        self.assertEqual(report.returncode, 2)
+        self.assertIn('no sealed result', report.stderr)
+        mismatch = document(self.harness.command('cleanup', '--run', run_dir, '--results-dir', self.results,
+                                                 '--lock-file', self.harness.root / 'other-lease', '--json'))
+        self.assertEqual(mismatch['reason'], 'cleanup-lease-mismatch')
+        self.assertIn(str(self.harness.lease), mismatch['remedy'])
+        self.assert_lost_and_stays_lost('FAIL', 'infrastructure_fault')
+        self.assertEqual(self.harness.command('report', '--run', run_dir, '--results-dir', self.results).returncode, 0)
+
+    def test_a_run_killed_after_its_seal_is_judged_as_any_other_and_cleanup_keeps_its_result(self):
+        marker = self.harness.root / 'sealed'
+        run = subprocess.Popen([sys.executable, '-c', SEALED_THEN_WAIT, str(marker),
+                                *map(str, self.run_arguments())], env=self.harness.environment_for(),
+                               cwd=str(self.harness.root / 'home'), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, start_new_session=True)
+        try:
+            wait_for(marker.exists, 'the supervisor to seal its record')
+            self.assertIsNone(run.poll())
+        finally:
+            run.kill()
+            run.communicate(timeout=60)
+        run_dir = Path(os.path.realpath(self.results / 'latest'))
+        sealed = (run_dir / 'result.json').read_bytes()
+        (self.harness.state / 'leftover').write_text(json.loads(sealed)['run_id'])
+        listed = document(self.harness.command(*page_words('leftovers', ['--results-dir', '--json'],
+                                                           self.values(run_dir))))
+        self.assertEqual([row['run_state'] for row in listed['leftovers']], ['sealed'])
+        decision, _, cleaned = self.follow_the_page()
+        self.assertEqual((decision, document(cleaned)['status'], cleaned.returncode), ('finished', 'CLEANED', 0),
+                         cleaned.stdout)
+        self.assertEqual(document(cleaned)['finalization'], {'action': 'already_sealed'})
+        self.assertFalse((self.harness.state / 'leftover').exists())
+        self.assertEqual((run_dir / 'result.json').read_bytes(), sealed)
+        self.assertEqual(json.loads(sealed)['verdict']['outcome'], 'pass')
+
+    def test_cleanup_ends_as_the_table_of_the_page_says(self):
+        run_dir = self.kill_in('agent')
+        (self.harness.state / 'leftover').write_text(json.loads((run_dir / 'identity.json').read_text())['run_id'])
+        line = self.cleanup_line(run_dir)
+        seen = []
+
+        def note(returncode, out):
+            report = json.loads(out)
+            seen.append((returncode, report['status']))
+            return report
+
+        preview = self.harness.command(*line)
+        note(preview.returncode, preview.stdout)
+        release = hold_lease(self, self.harness)
+        busy = self.harness.command(*line, '--yes')
+        self.assertEqual(note(busy.returncode, busy.stdout)['reason'], 'host-admission-busy')
+        release()
+        stuck = self.harness.command(*line, '--yes', env={'WRAP_MODE': 'rm_fail'})
+        self.assertNotIn('reason', note(stuck.returncode, stuck.stdout))
+        self.assertFalse((run_dir / 'result.json').exists())
+        removal = self.harness.start(*line, '--yes', env={'WRAP_MODE': 'rm_sleep'})
+        try:
+            stand_in(self.harness, 'rm')
+            removal.send_signal(signal.SIGINT)
+            out, _ = removal.communicate(timeout=120)
+        finally:
+            if removal.poll() is None:
+                removal.kill()
+                removal.communicate(timeout=60)
+        self.assertNotIn('reason', note(removal.returncode, out))
+        cleaned = self.harness.command(*line, '--yes')
+        note(cleaned.returncode, cleaned.stdout)
+        refused = self.harness.command('cleanup', '--nope', '--json')
+        self.assertEqual((refused.returncode, refused.stdout), (2, ''))
+        page = (SCRIPTS.parent / 'references' / 'AUTOMATION.md').read_text(encoding='utf-8')
+        rows = [(int(code), status) for code, status in re.findall(r'^\| (\d+), `status` `([A-Z_]+)`', page, re.M)]
+        self.assertEqual(sorted(rows), sorted(seen))
+        self.assertIn('\n| no document |', page)
 
 
 def _remove(harness):
