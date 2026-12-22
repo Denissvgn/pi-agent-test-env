@@ -61,7 +61,7 @@ class MatrixTests(unittest.TestCase):
         counts = indexed.campaign_counts(rows)
         whole = indexed.launch_derivation(rows)['whole']
         self.assertEqual((counts['planned_cells'], counts['segments_ceiling'], counts['expected_segments']), (115, 160, 150))
-        self.assertEqual((whole['containers'], whole['networks'], whole['segments']), (745, 98, 160))
+        self.assertEqual((whole['containers'], whole['networks'], whole['segments']), (747, 98, 160))
         self.assertLessEqual(whole['containers'], CEILING['containers'])
         self.assertLessEqual(whole['networks'], CEILING['networks'])
         self.assertLessEqual(whole['containers'] + whole['networks'], ownership_registry.MAX_RECORDS)

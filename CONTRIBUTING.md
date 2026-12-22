@@ -242,8 +242,8 @@ release and cannot be combined with a name. With the three reviewed releases,
 `--release all` selects 343 cells and exceeds the planning hard launch ceiling
 (1,600 container launches or 256 networks), so the indexed `freeze` refuses it;
 name one or two releases instead.
-One release is 115 cells, 745 planned container launches and up to 843 registry
-records; two are 230 cells, 1,478 launches and up to 1,674 records. The frozen manifest records the selection, and
+One release is 115 cells, 747 planned container launches and up to 845 registry
+records; two are 230 cells, 1,480 launches and up to 1,676 records. The frozen manifest records the selection, and
 its cell, segment and inspection totals are derived from that matrix. A release
 left out is not qualified by the campaign. The images file maps
 `core-<release>` and `browser-<release>` for each selected release to
@@ -257,12 +257,17 @@ changed code before any collection.
 
 Campaigns use the shared host lease and registry by default. When that registry
 is blocked by retained ownership or lacks headroom (the indexed campaign reserves
-up to 843 records of the 8,192 limit for one release and 1,674 for two), pass
+up to 845 records of the 8,192 limit for one release and 1,676 for two), pass
 `--lock-file` to the indexed `freeze` with a fresh absolute path outside the
 qualification root. The frozen
 manifest records it, and every later phase and child command uses it through
 `PI_LAB_LOCK_FILE`. A dedicated lease leaves the shared registry untouched and
 still blocked for ordinary runs; resolve that separately with the owner tools.
+Only on a dedicated lease does the campaign also run `registry-inspect`,
+`registry-recover` and `registry-compact`; `freeze` prints them as
+`registry_lanes`. On the shared lease that list is empty and the campaign does not
+exercise these commands, because a compacted registry is refused by clients
+released before compaction.
 Keep dedicated leases out of `~/.local/state/pi-agent-test-env/` (for example in
 `~/.local/state/pi-agent-qualification/`): on hosts that still use the legacy
 `~/.local/state/pi-agentic-development/` directory, creating the new directory
