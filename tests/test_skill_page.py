@@ -17,6 +17,19 @@ import pi_lab as lab
 
 PAGE = (ROOT / 'SKILL.md').read_text(encoding='utf-8')
 BLOCK = re.compile(r'^```bash\n(.*?)^```$', re.MULTILINE | re.DOTALL)
+# An option that the text names on its own does not say which command it belongs to: this list does, per section.
+LONE_OPTIONS = {
+    'Rules for the parent': {'--allow-failed': ['apply'], '--endpoint': ['run'], '--in-place': ['run'],
+                             '--platform': ['run'], '--yes': ['quickstart']},
+    'Setup once (environment gate)': {'--base-url': ['quickstart'], '--host-gateway': ['env save'],
+                                      '--image-input': ['env save'], '--no-auth': ['quickstart', 'env save'],
+                                      '--reasoning-level': ['env save'], '--yes': ['quickstart']},
+    'Delegate one task': {'--apply': ['delegate'], '--check': ['delegate'], '--format': ['delegate'],
+                          '--protect': ['delegate'], '--run': ['status']},
+    'Run a plan': {'--allow-check-network': ['run'], '--allow-setup-network': ['run'], '--in-place': ['run']},
+    'Controls and recovery': {'--retry-trial': ['experiment-resume']},
+    'Read and report': {'--agent-text': ['report'], '--check': ['apply'], '--yes': ['runs prune']},
+}
 
 
 def command_options():
@@ -69,14 +82,30 @@ class SkillPageTests(unittest.TestCase):
 
     def test_every_command_and_option_in_the_text_exists(self):
         commands = command_options()
-        anywhere = set().union(*commands.values())
-        for span in re.findall(r'`([^`\n]+)`', BLOCK.sub('', PAGE)):
-            words = span.split()
-            command = command_of(words, commands)
-            if command or words[0].startswith('--'):
-                allowed = commands[command] if command else anywhere
-                with self.subTest(span=span):
-                    self.assertEqual([w for w in words if w.startswith('--') and w not in allowed], [])
+        lone = set()
+        for section in re.split(r'^## ', BLOCK.sub('', PAGE), flags=re.MULTILINE):
+            title = section.partition('\n')[0]
+            for span in re.findall(r'`([^`\n]+)`', section):
+                words = span.split()
+                command = command_of(words, commands)
+                options = [word for word in words if word.startswith('--')]
+                if command:
+                    with self.subTest(span=span):
+                        self.assertEqual([option for option in options if option not in commands[command]], [])
+                elif words[0].startswith('--'):
+                    lone.update((title, option) for option in options)
+        # Exactly the listed ones: an option that changes into another one, known elsewhere, is noticed.
+        self.assertEqual(lone, {(title, option) for title, options in LONE_OPTIONS.items() for option in options})
+        for title, options in LONE_OPTIONS.items():
+            for option, about in options.items():
+                for name in about:
+                    with self.subTest(section=title, option=option, command=name):
+                        self.assertIn(option, commands[tuple(name.split())])
+
+    def test_every_code_fence_opens_a_bash_block(self):
+        # The tests of the blocks read bash fences only: a command in any other fence would go unchecked.
+        fences = [line for line in PAGE.splitlines() if line.lstrip().startswith(('```', '~~~'))]
+        self.assertEqual(fences, ['```bash', '```'] * (len(fences) // 2))
 
     def test_every_block_runs_on_its_own(self):
         # A harness shell keeps no variable between calls, the platform depends on the host, and storing a key
