@@ -124,11 +124,20 @@ class CiToolsTests(unittest.TestCase):
 
     @unittest.skipUnless((ROOT / '.github/workflows/ci.yml').exists(), 'workflow is not in source archives')
     def test_workflow_actions_are_pinned_and_permissions_read_only(self):
-        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        actions = re.findall(r'^\s*-?\s*uses:\s*(\S+)', workflow, re.M)
-        self.assertTrue(actions)
-        self.assertTrue(all(re.fullmatch(r'[^@]+@[0-9a-f]{40}', action) for action in actions))
-        self.assertRegex(workflow, r'(?m)^permissions:\n  contents: read\n')
+        workflows = sorted((ROOT / '.github/workflows').glob('*.y*ml'))
+        self.assertGreaterEqual(len(workflows), 5)
+        pins = {}
+        for path in workflows:
+            with self.subTest(workflow=path.name):
+                workflow = path.read_text()
+                actions = re.findall(r'^\s*-?\s*uses:\s*(\S+)', workflow, re.M)
+                self.assertTrue(actions)
+                for action in actions:
+                    if action != './.github/workflows/ci.yml':
+                        self.assertRegex(action, r'^[\w-]+/[\w-]+@[0-9a-f]{40}$')
+                        name, commit = action.split('@')
+                        self.assertEqual(pins.setdefault(name, commit), commit, f'{name} has two pins')
+                self.assertRegex(workflow, r'(?m)^permissions:\n  contents: read\n(?! )')
 
     def test_report_records_python_base_digest(self):
         identity = {'Os': 'linux', 'Architecture': 'arm64', 'Id': 'sha256:image',

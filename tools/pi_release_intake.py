@@ -20,6 +20,7 @@ import copy
 import datetime
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -128,6 +129,14 @@ def _origin(url):
     return parts.scheme, (parts.hostname or '').lower(), parts.port
 
 
+def token_from(environment):
+    """GITHUB_TOKEN, or None when it is not set; a refusal never repeats the value."""
+    token = environment.get('GITHUB_TOKEN', '').strip()
+    if token and not re.fullmatch(r'[!-~]+', token):
+        raise IntakeError('GITHUB_TOKEN holds characters that a request header cannot carry')
+    return token or None
+
+
 class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         checked_url(newurl)
@@ -139,7 +148,8 @@ class Upstream:
 
     def __init__(self, *, repository=UPSTREAM, package=NPM_PACKAGE, github_api=GITHUB_API,
                  github_raw=GITHUB_RAW, github_web=GITHUB_WEB, npm_registry=NPM_REGISTRY,
-                 timeout=TIMEOUT, proxies=None):
+                 timeout=TIMEOUT, proxies=None, token=None):
+        self._token = token
         self.repository, self.package, self.timeout = repository, package, timeout
         self.github_api, self.github_raw, self.github_web, self.npm_registry = (
             checked_url(url).rstrip('/') for url in (github_api, github_raw, github_web, npm_registry))
@@ -151,6 +161,9 @@ class Upstream:
 
     def fetch(self, url, limit, *, headers=None, missing_ok=False):
         request = urllib.request.Request(checked_url(url), headers={'User-Agent': USER_AGENT, **(headers or {})})
+        if self._token and _origin(url) == _origin(self.github_api):
+            # Only the GitHub API sees the token, and a redirect from there does not carry it on.
+            request.add_unredirected_header('Authorization', 'Bearer ' + self._token)
         try:
             with self._opener.open(request, timeout=self.timeout) as response:
                 body = response.read(limit + 1)
@@ -829,7 +842,7 @@ def main(argv=None, upstream=None):
         parse_version(target)
         baseline = reviewed_baseline(arguments.base or newest_reviewed())
         output = _fresh_output(arguments.output_dir)
-        report, draft = intake(upstream or Upstream(), target, baseline,
+        report, draft = intake(upstream or Upstream(token=token_from(os.environ)), target, baseline,
                                check_tarball=not arguments.skip_tarball, repository=REPO)
     except IntakeError as exc:
         print(f'pi_release_intake: {exc}', file=sys.stderr)

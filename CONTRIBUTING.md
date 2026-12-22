@@ -119,7 +119,30 @@ python3 tools/ci/scripted_smoke.py complete --work /tmp/pi-scripted-smoke --plat
 python3 tools/ci/scripted_smoke.py wrong-sequence --work /tmp/pi-scripted-smoke --platform linux/amd64
 ```
 
+The workflow `.github/workflows/scheduled.yml` runs every week and on request the
+checks that are too slow or too noisy for a pull request; no pull request waits for
+it. It is red when one of these fails:
+
+- the whole CI workflow, and its AMD64 container checks, whose failure CI itself ignores;
+- three runs of the container checks in a row, on ARM64 and on AMD64;
+- the suite started as a shell background job;
+- the suite with `PI_LAB_STATE_DIR` and `PI_LAB_CONFIG_DIR` exported, or a test that
+  leaves something in either directory;
+- the suite under coverage.py. The report is an artifact; it covers the code that runs
+  in the test process, not the commands the tests start, and there is no threshold;
+- the look at the upstream head of the vendored validator. A newer head is a notice
+  on the run, not a failure.
+
 ## Adopting a new Pi release
+
+The workflow `.github/workflows/pi-upstream.yml` looks every day at npm's `latest`
+Pi. When it is newer than the newest reviewed release and no issue is titled
+`Review Pi <version>`, it runs the intake below without the tarball, attaches the
+packet to the run and opens that issue. It opens one issue per release and adopts
+nothing. An open issue with the title counts whoever opened it, a closed one only when
+the workflow opened it. A run that gets a wrong answer from npm or GitHub fails and
+opens nothing. For a test, dispatch it with `assume_reviewed` set to an older reviewed
+version.
 
 Start with the read-only intake. It fetches the exact upstream tag, the npm
 package and its provenance, hashes every upstream file that the reviewed
@@ -133,8 +156,9 @@ python3 tools/pi_release_intake.py --release 1.6.0 --output-dir /tmp/pi-intake-1
 Choose a fresh output directory outside `skill/`, `tests/` and `tools/`. The tool
 writes `review-packet.md`, `intake.json` and `draft-contract.json`, using about
 60 requests to public GitHub and npm endpoints; `--skip-tarball` leaves the
-tarball undownloaded and unchecked. It first reproduces the base release's
-recorded commit and pins, checks the downloaded tarball against the registry
+tarball undownloaded and unchecked. When `GITHUB_TOKEN` is set, the tool sends it to
+the GitHub API, and only there, for the higher rate limit. It first reproduces the
+base release's recorded commit and pins, checks the downloaded tarball against the registry
 integrity metadata and compares the provenance commit with the tag. A mismatch
 is a blocking finding and exits with 3. A contract finding marks something the
 base contract cannot carry over unchanged, such as a missing required CLI flag
