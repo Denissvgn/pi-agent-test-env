@@ -192,7 +192,8 @@ TABLE = (
            ('Reuse or build the image: `python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --image '
             '{image} --policy auto ...` (see SKILL.md section 3).')),
     Reason('image-incompatible', CONFIGURATION,
-           'The image reports validator packages that the selected Pi release does not review.',
+           ('The image reports validator packages that the selected Pi release does not review, or a layered '
+            'image does not keep what its base has.'),
            ('The image installs a validator package (TypeBox or pi-schema) at a version the '
             'selected Pi release does not review, or its probe did not report them. Rebuild with '
             '`ensure-image --policy build` from the bundled Dockerfile, or select an image built '
@@ -225,6 +226,12 @@ TABLE = (
             'unsafe Dockerfile or context.'),
            ('Pass --pi-version with an exact version, valid --apt-package specs, and a reviewed '
             'Dockerfile with a dedicated build context that is not / or your home directory.')),
+    Reason('invalid-layer-dockerfile', CONFIGURATION,
+           ('A layered build cannot start: the Dockerfile does not begin with `FROM pi-base`, or an option '
+            'chooses what the base image already decides.'),
+           ('Make `FROM pi-base` the first FROM of the file and leave out --base-image, --pi-version and '
+            '--apt-package: the image named by --from-image brings Pi and the baseline tools, and a RUN line '
+            'installs the rest.')),
     Reason('invalid-environment-file', CONFIGURATION,
            'The --environment file for the image probe is not valid.',
            ('Fix the file to match schema 1 (required_commands and at most 12 probes with the '

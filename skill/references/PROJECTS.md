@@ -66,12 +66,59 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image \
   --resources "$SKILL_DIR/assets/resources/balanced.json"
 ```
 
+A file that only adds tools to an image you already have is shorter: see
+[A project image on an admitted image](#a-project-image-on-an-admitted-image).
+
 The custom Dockerfile must use the provided `PI_VERSION` build argument (or its
 own reviewed equivalent pinned to the same version) and install all baseline
 tools. `BASE_IMAGE`, `WITH_BROWSER`, and `EXTRA_APT_PACKAGES` are also passed; a
 custom file only uses them if it explicitly declares/handles them. Do not assume
 a custom builder inherits the stock Dockerfile's packages or secret exclusions.
 Verify the actual required versions.
+
+## A project image on an admitted image
+
+A project that needs more tools than an admitted image has does not repeat the steps that install Pi and
+the baseline. Its Dockerfile starts from `pi-base`, the image named by `--from-image`
+([examples/layered-image/Dockerfile](../examples/layered-image/Dockerfile)):
+
+```dockerfile
+FROM pi-base
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends shellcheck && rm -rf /var/lib/apt/lists/*
+USER node
+```
+
+```bash
+python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image \
+  --from-image pi-agent-tests:core-1.5.2 \
+  --dockerfile "$SKILL_DIR/examples/layered-image/Dockerfile" \
+  --image my-project-agent:dev
+```
+
+`pi-base` is not a name in any registry. The runner probes the admitted image, checks it against the
+[image contract](IMAGE-CONTRACT.md), saves it with `docker image save` into an owner-only directory under
+`~/.cache/pi-agent-test-env` and hands that directory to the build as `pi-base`. The directory is removed
+after the build, also when the build fails or is interrupted. It takes up to about two and a half times the
+size of the image, which is several gigabytes for a browser image; the command checks the free space first
+and names the need when there is not enough. It needs Docker Engine 25 or later, whose saved archive is an
+OCI image layout.
+
+- The first `FROM` of the file is `FROM pi-base`; only `ARG` lines and comments may stand before it.
+  `--base-image`, `--pi-version` and `--apt-package` are refused with `invalid-layer-dockerfile`: the base
+  image decides them. `--reuse` and `--policy reuse` are refused because the command always builds.
+- The build has the resource limits, the time limit and the pinned BuildKit of every build. Its `RUN` lines
+  may use the network and run as root, so build only a file of your own. Keep it in a dedicated directory:
+  that directory is the build context unless `--build-context` names another.
+- `--image` names the new image and is required: it cannot be the built-in name or the name of the base.
+- The new image must pass the probe and the image contract, with the same Pi release and Node.js version as
+  the base. `--environment` is checked against the new image only. Otherwise the command fails with
+  `image-incompatible` and removes what it built; an image that already had the name keeps it.
+- The receipt (`--receipt`) has the action `layered`, the id and repo digests of the base, the SHA-256 of
+  the Dockerfile and the id of the new image.
+
+Qualification statements apply to the admitted base. A project image is not the image that a campaign
+qualified: it is checked by the probe and the image contract only.
 
 ## One-command first run
 

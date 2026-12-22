@@ -43,7 +43,7 @@ if (_refusal := host_support.refuse_native_windows(sys.platform, sys.argv[1:])) 
 from evidence import analyze
 from resources import configure, requested_policy, thread_environment, admission_lock, admission_diagnostic, AdmissionError, TMP_MOUNT
 import resources
-from builder import limited_build, resolve_base, buildkit_reference, digest_of
+from builder import limited_build, resolve_base, buildkit_reference, digest_of, layered_build, first_from, LAYER_BASE
 import secret_store
 import application_credentials
 import ownership_registry
@@ -754,7 +754,129 @@ def require_image_contract(image: dict, other=None) -> dict:
     return document
 
 
+# A name a build can tag: [host[:port]/]path[:tag], no digest.
+TAGGABLE_NAME = re.compile(r'(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::[0-9]+)?/)?[a-z0-9]+(?:(?:\.|_{1,2}|-+)[a-z0-9]+)*'
+                           r'(?:/[a-z0-9]+(?:(?:\.|_{1,2}|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?')
+LAYER_REMEDY = ('Change the Dockerfile so that the image keeps the Pi release, the Node.js version and the tools of its base, '
+                'then run the command again; references/PROJECTS.md has an example.')
+
+
+def tagged_name(name: str) -> str:
+    """The name as Docker stores it, so that two spellings of one tag compare equal."""
+    name = name.removeprefix('docker.io/').removeprefix('library/')
+    return name if ':' in name.rsplit('/', 1)[-1] else name + ':latest'
+
+
+def layer_request(args):
+    """What `--from-image` takes, judged before Docker is asked anything; returns (Dockerfile, context, SHA-256)."""
+    chosen = [option for option, value in (('--base-image', args.base_image), ('--pi-version', args.pi_version),
+                                           ('--apt-package', args.apt_package)) if value]
+    if chosen:
+        raise LabError(f'--from-image takes Pi and the packages from its base image: leave out {", ".join(chosen)}',
+                       'invalid-layer-dockerfile', remedy('invalid-layer-dockerfile'))
+    if args.policy == 'reuse' or args.reuse:
+        raise LabError('--from-image always builds: leave out --reuse and --policy reuse', 'invalid-arguments')
+    if not args.dockerfile:
+        raise LabError(f'--from-image needs --dockerfile, a file that starts with FROM {LAYER_BASE}', 'invalid-arguments')
+    if (not TAGGABLE_NAME.fullmatch(args.image) or args.image == DEFAULT_IMAGE
+            or tagged_name(args.image) == tagged_name(args.from_image)):
+        raise LabError(f'--from-image needs --image with a tag name of its own, not {args.image!r}: the built-in name '
+                       'and the name of the base image stay with the images that carry them', 'invalid-build-input')
+    dockerfile = checked_path(Path(args.dockerfile))
+    context = checked_path(Path(args.build_context)) if args.build_context else dockerfile.parent
+    if not dockerfile.is_file() or not context.is_dir() or context in (Path('/'), Path.home()):
+        raise LabError('Use an existing reviewed Dockerfile and a dedicated environment-only build context, not / or home', 'invalid-build-input')
+    content = dockerfile.read_bytes()
+    if first_from(content.decode('utf-8', 'replace')) != LAYER_BASE:
+        raise LabError(f'{dockerfile}: the first FROM of a --from-image Dockerfile must be `FROM {LAYER_BASE}`',
+                       'invalid-layer-dockerfile', remedy('invalid-layer-dockerfile'))
+    return dockerfile, context, hashlib.sha256(content).hexdigest()
+
+
+def discard_candidate(name: str, existed: set) -> None:
+    """Remove the temporary name of a layered build. The image goes with it only when this command made it."""
+    try:
+        found = command(['docker', 'image', 'inspect', name], required=False)
+        if found.returncode:
+            return  # the build loaded nothing
+        data = json.loads(found.stdout)[0]
+        if data['Id'] in existed and len(data.get('RepoTags') or []) < 2:
+            note(f'Kept the temporary name {name}: it is the only name of an image that existed before')
+            return
+        removed = command(['docker', 'image', 'rm', name], timeout=120, required=False)
+        if removed.returncode:
+            note(f'Could not remove the temporary image name {name}: {removed.stderr.strip()}')
+    except LabError as exc:
+        note(f'Could not remove the temporary image name {name}: {exc}')
+
+
+def layer_image(args) -> dict:
+    """`ensure-image --from-image`: a project's Dockerfile built on top of an admitted image.
+
+    The result is built under a temporary name and gets the requested one only after it passed its checks, so a
+    failed or interrupted command leaves an image that already had the requested name as it was."""
+    dockerfile, context, dockerfile_sha256 = layer_request(args)
+    # Read now: a bad file is the caller's to fix before a long build, and says nothing about the image.
+    args._checked_environment = environment_for_run(args)
+    host = require_host(args)
+    try:
+        buildkit_image = buildkit_reference(args)
+    except (OSError, ValueError) as exc:
+        raise LabError(str(exc), 'invalid-build-input') from exc
+    # The base is judged by the baseline alone: the project's own tools are what the new image adds.
+    plain = copy.copy(args)
+    plain.environment = plain._checked_environment = None
+    base = probe_image(plain, args.from_image)
+    base_release = admit_image(base)['release']
+    require_image_contract(base)
+    size = json.loads(inspect_image(base['id']).stdout)[0]['Size']
+    existed = set(command(['docker', 'image', 'ls', '--all', '--quiet', '--no-trunc']).stdout.split())
+    scratch = checked_path(Path.home() / '.cache' / 'pi-agent-test-env')
+    scratch.mkdir(parents=True, exist_ok=True)
+    candidate = 'pi-agentic-layer-' + uuid.uuid4().hex[:12] + ':candidate'
+    guard = resources.CleanupGuard()
+    try:
+        guard.open()
+        build_receipt = layered_build(args, dockerfile, context, command, base['id'], size, scratch, candidate)
+        try:
+            receipt = probe_image(args, candidate)
+            for field, label in (('pi', 'Pi release'), ('node', 'Node.js version')):
+                before, after = base['capabilities'].get(field), receipt['capabilities'].get(field)
+                if after != before:
+                    raise LabError(f'its {label} is {after}, the base has {before}', 'image-incompatible')
+            receipt['release_contract'] = admit_image(receipt, base_release)
+            require_image_contract(receipt)
+        except LabError as exc:
+            if exc.reason in ENGINE_REASONS or exc.reason == 'command-failed':
+                raise  # Docker failed or did not answer: that says nothing about the image
+            raise LabError(f'The layered image is refused and not named {args.image}: {exc}',
+                           'image-incompatible', LAYER_REMEDY) from exc
+        command(['docker', 'image', 'tag', receipt['id'], args.image])
+        guard.protect()
+    except BaseException:
+        guard.protect()
+        raise
+    finally:
+        with guard, resources.deferred_interrupts():
+            discard_candidate(candidate, existed)
+    receipt['reference'] = args.image
+    receipt['repo_digests'] = image_info(args.image, args.platform)['repo_digests']
+    receipt.update(schema=1, document_type='image_receipt', action='layered', host=host,
+                   from_image={'reference': args.from_image, 'id': base['id'], 'repo_digests': base['repo_digests']},
+                   dockerfile_sha256=dockerfile_sha256, build_network='allowed',
+                   qualification_note='Qualification statements apply to the admitted base image named in from_image. '
+                                      'This image is checked by the probe and the image contract only.',
+                   buildkit=build_receipt.get('buildkit') or {'image': buildkit_image, 'digest': digest_of(buildkit_image)},
+                   package_list_sha256=receipt['capabilities'].get('package_list_sha256'),
+                   build=build_receipt)
+    if args.receipt:
+        save(checked_path(Path(args.receipt)), receipt)
+    return receipt
+
+
 def ensure_image(args) -> dict:
+    if getattr(args, 'from_image', None) is not None:
+        return layer_image(args)
     if args.pi_version:
         try: release_contracts.contract(args.pi_version)
         except ValueError as exc: raise LabError(str(exc), 'unsupported-pi-release') from exc
@@ -3772,7 +3894,8 @@ def subcommands(root) -> dict:
 
 def format_option(name: str, current) -> bool:
     """Whether the typed option name is --format: exactly, or as an abbreviation that argparse takes for it."""
-    if name == '--format':
+    registered = current._option_string_actions.get(name) if current is not None else None
+    if name == '--format' or (registered is not None and registered.dest == 'format'):
         return True
     options = [option for action in current._actions for option in action.option_strings if option.startswith('--')] \
         if current is not None else []
@@ -3896,7 +4019,10 @@ def parser():
             q.add_argument('--results-dir', default=default_runs_dir(),
                            help='Write browser evidence here (default: per-user runs directory)')
         if name in ('ensure-image', 'run', 'smoke', 'preflight'):
-            q.add_argument('--format', choices=['text', 'json'], default='text', help=FORMAT_HELP)
+            format_action = q.add_argument('--format', choices=['text', 'json'], default='text', help=FORMAT_HELP)
+            if name == 'ensure-image':
+                # `--f` meant --format before --from-image was added, and scripts may still type it.
+                q._option_string_actions['--f'] = format_action
         if name == 'ensure-image':
             q.add_argument('--policy', choices=['auto', 'reuse', 'build'], default='auto',
                            help='Choose reuse or build (default: %(default)s, try reuse before building)')
@@ -3909,8 +4035,14 @@ def parser():
             q.add_argument('--apt-package', action='append', default=[],
                            help='Install an extra APT package in the image. Repeatable (default: no extra packages).')
             q.add_argument('--receipt', help='Write the image admission receipt to this path (default: no receipt file)')
+            q.add_argument('--from-image', metavar='ADMITTED',
+                           help='Build --dockerfile on top of this admitted local image (default: unset, which starts from no '
+                                'local image). The file starts with FROM pi-base and keeps the Pi release and Node.js of '
+                                'ADMITTED; --image names the new image. Its RUN lines run as root and may use the network, '
+                                'so pass only a file of your own.')
             q.add_argument('--dockerfile', help='Build from this reviewed Dockerfile (default: bundled Dockerfile). '
-                                                'It must honor PI_VERSION and supply the baseline tools.')
+                                                'It must honor PI_VERSION and supply the baseline tools; with --from-image '
+                                                'it starts with FROM pi-base instead and needs neither.')
             q.add_argument('--build-context', help='Use this dedicated environment-only build context (default: Dockerfile directory)')
             q.add_argument('--build-cpus', type=float, help='Override the BuildKit CPU ceiling (default: resource policy)')
             q.add_argument('--build-memory', help='Override the BuildKit memory cap with swap disabled (default: resource policy)')
