@@ -191,7 +191,9 @@ class AutomationPage(unittest.TestCase):
     def test_the_decision_table_names_every_outcome_once_and_every_attribution(self):
         rows = table(self.text, 'Verdict outcome')
         named = [name for row in rows for name in ticks(row[0])]
-        self.assertEqual(sorted(named), sorted(outcomes.VERDICT_OUTCOMES))
+        self.assertEqual(set(named), set(outcomes.VERDICT_OUTCOMES))
+        repeated = sorted({name for name in named if named.count(name) > 1})
+        self.assertEqual(repeated, ['agent_incomplete'], 'only the interrupted row and the model row may repeat')
         for row in rows:
             self.assertTrue(clean(row[1]), row)
 

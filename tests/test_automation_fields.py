@@ -6,6 +6,7 @@ variables and results directory, and a made-up key that only the child's environ
 a test signals or holds the lease with is a child that the test started itself. Nothing starts a real container or
 contacts a model endpoint.
 """
+import copy
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,9 @@ import time
 import unittest
 
 import fake_docker
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skill' / 'scripts'))
+import outcomes  # noqa: E402
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 SCRIPTS = REPOSITORY / 'skill' / 'scripts'
@@ -35,7 +39,7 @@ case "$*" in
       preflight_401) echo "Pi: HTTP 401 Unauthorized from the endpoint" >&2; exit 1 ;;
       preflight_model) echo "Pi: model id not present in the list of the server" >&2; exit 1 ;;
       preflight_500) echo "Pi: HTTP 500 Internal Server Error from the endpoint" >&2; exit 1 ;;
-      preflight_sleep) /bin/sleep 30; exit 0 ;;
+      preflight_sleep) echo started > "$FAKE_DOCKER_STATE/preflight.started"; /bin/sleep 30; exit 0 ;;
     esac ;;
   *worker.py\ check*)
     case "$WRAP_MODE" in
@@ -43,7 +47,7 @@ case "$*" in
     esac ;;
   *worker.py\ agent*)
     case "$WRAP_MODE" in
-      agent_sleep) /bin/sleep 30; exit 0 ;;
+      agent_sleep) echo started > "$FAKE_DOCKER_STATE/agent.started"; /bin/sleep 30; exit 0 ;;
     esac ;;
 esac
 exec "$FAKE_REAL_DOCKER" "$@"
@@ -55,6 +59,12 @@ with resources.admission_lock(sys.argv[1]):
     print('held', flush=True)
     time.sleep(60)
 ''' % str(SCRIPTS)
+HOLD_FLOCK = '''import fcntl, sys, time
+f = open(sys.argv[1], 'a+')
+fcntl.flock(f, fcntl.LOCK_EX)
+print('held', flush=True)
+time.sleep(60)
+'''
 EXIT_BY_SIGNAL = 2  # a run signalled during a stage (status INTERRUPTED)
 # The dotted paths of run_result that the page names; each must exist in the pass run.
 RUN_FIELDS = ['status', 'run_id', 'run_dir', 'exit_code', 'verdict.outcome', 'verdict.attribution', 'verdict.phase',
@@ -152,6 +162,24 @@ class Harness:
 
 def document(result):
     return json.loads(result.stdout)
+
+
+def wait_for(predicate, what, timeout=60):
+    """Poll for a state that a test needs (a file, a record) and fail, naming it, when it does not come."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise AssertionError('timed out waiting for ' + what)
+
+
+def new_directory(results, before):
+    """The run directory that appeared in `results` since `before`, once it has its identity record."""
+    found = [name for name in os.listdir(results) if name not in before and name != 'latest'
+             and (Path(results) / name / 'identity.json').exists()]
+    return found[0] if found else None
 
 
 class AutomationFields(unittest.TestCase):
@@ -363,7 +391,7 @@ class AutomationFields(unittest.TestCase):
                                  self.harness.plan, '--results-dir', self.harness.results, *self.harness.common(),
                                  env={'WRAP_MODE': 'agent_sleep'})
         try:
-            time.sleep(2)
+            wait_for(lambda: (self.harness.state / 'agent.started').exists(), 'the agent stage to start')
             self.assertIsNone(run.poll())
             run.send_signal(signal.SIGINT)
             out, _ = run.communicate(timeout=120)
@@ -379,7 +407,7 @@ class AutomationFields(unittest.TestCase):
         preflight = self.harness.start('preflight', '--format', 'json', '--results-dir', self.harness.results,
                                        *self.harness.common(), env={'WRAP_MODE': 'preflight_sleep'})
         try:
-            time.sleep(2)
+            wait_for(lambda: (self.harness.state / 'preflight.started').exists(), 'the preflight stage to start')
             preflight.send_signal(signal.SIGINT)
             out, _ = preflight.communicate(timeout=120)
         finally:
@@ -391,36 +419,89 @@ class AutomationFields(unittest.TestCase):
                          ('INTERRUPTED', 'interrupted', 130))
 
     def test_a_killed_supervisor_leaves_a_run_that_latest_names_and_cleanup_can_clear(self):
+        results = self.harness.root / 'results-killed'
+        results.mkdir()
         run = self.harness.start('run', '--format', 'json', '--project', self.harness.root / 'project', '--plan',
-                                 self.harness.plan, '--results-dir', self.harness.results, *self.harness.common(),
+                                 self.harness.plan, '--results-dir', results, *self.harness.common(),
                                  env={'WRAP_MODE': 'agent_sleep'})
-        latest = self.harness.results / 'latest'
         try:
-            deadline = time.time() + 60
-            while not latest.is_symlink() and time.time() < deadline and run.poll() is None:
-                time.sleep(0.1)
-            time.sleep(1)
+            # A stage that has recorded its lease: cleanup refuses another lock file from now on (a state, not a time).
+            wait_for(lambda: list(results.glob('*/stages/*/descriptor.json')), 'the first stage to record its lease')
             self.assertIsNone(run.poll())
             run.kill()
             run.wait(timeout=30)
         finally:
             if run.poll() is None:
                 run.kill()
-        run_dir = str(latest.resolve())
+        run_dir = str(os.path.realpath(results / 'latest'))
         self.assertFalse((Path(run_dir) / 'result.json').exists())
-        report = self.harness.command('report', '--run', run_dir, '--results-dir', self.harness.results)
+        report = self.harness.command('report', '--run', run_dir, '--results-dir', results)
         self.assertEqual(report.returncode, 2)
         self.assertIn('no sealed result', report.stderr)
-        dry = document(self.harness.command('cleanup', '--run', run_dir, '--results-dir', self.harness.results,
+        dry = document(self.harness.command('cleanup', '--run', run_dir, '--results-dir', results,
                                             '--lock-file', self.harness.lease, '--json'))
         self.assertEqual((dry['status'], dry['dry_run']), ('DRY_RUN', True))
-        mismatch = document(self.harness.command('cleanup', '--run', run_dir, '--results-dir', self.harness.results,
+        mismatch = document(self.harness.command('cleanup', '--run', run_dir, '--results-dir', results,
                                                  '--lock-file', self.harness.root / 'other-lease', '--json'))
         self.assertEqual(mismatch['reason'], 'cleanup-lease-mismatch')
         self.assertIn(str(self.harness.lease), mismatch['remedy'])
-        cleaned = document(self.harness.command('cleanup', '--run', run_dir, '--results-dir', self.harness.results,
+        cleaned = document(self.harness.command('cleanup', '--run', run_dir, '--results-dir', results,
                                                 '--lock-file', self.harness.lease, '--json', '--yes'))
         self.assertEqual(cleaned['status'], 'CLEANED')
+        sealed = json.loads((Path(run_dir) / 'result.json').read_text())
+        self.assertEqual((sealed['status'], sealed['verdict']['outcome'], sealed['verdict']['reason']),
+                         ('BLOCKED', 'infrastructure_fault', 'controller_lost'))
+        self.assertEqual(self.harness.command('report', '--run', run_dir, '--results-dir', results).returncode, 0)
+
+    def start_waiting_run(self, results):
+        """A run that waits for the host lease, which a process of this test holds; returns the holder, the run and
+        its run directory once the run has created it."""
+        holder = subprocess.Popen([sys.executable, '-c', HOLD_FLOCK, str(self.harness.lease)], stdout=subprocess.PIPE,
+                                  text=True, env=self.harness.environment_for(), start_new_session=True)
+        self.assertEqual(holder.stdout.readline().strip(), 'held')
+        before = set(os.listdir(results))
+        run = self.harness.start('run', '--format', 'json', '--project', self.harness.root / 'project', '--plan',
+                                 self.harness.plan, '--results-dir', results, '--lock-wait-seconds', '30',
+                                 *self.harness.common())
+        run_dir = wait_for(lambda: new_directory(results, before), 'the run to create its directory')
+        return holder, run, run_dir
+
+    def test_a_run_killed_while_waiting_for_the_lease_leaves_latest_on_the_earlier_run_in_a_shared_directory(self):
+        # Another run of this directory is admitted first, so that it is the one `latest` names.
+        earlier = document(self.harness.run())['run_dir']
+        self.assertEqual(os.path.realpath(self.harness.results / 'latest'), os.path.realpath(earlier))
+        holder, run, _ = self.start_waiting_run(self.harness.results)
+        try:
+            self.assertIsNone(run.poll())
+            run.kill()
+            run.wait(timeout=30)
+        finally:
+            holder.kill()
+            holder.wait(timeout=30)
+        self.assertEqual(os.path.realpath(self.harness.results / 'latest'), os.path.realpath(earlier))
+        self.assertEqual(json.loads((Path(earlier) / 'result.json').read_text())['status'], 'PASS')
+
+    def test_in_a_new_directory_a_run_killed_while_waiting_leaves_no_latest(self):
+        results = self.harness.root / 'results-waiting'
+        results.mkdir()
+        holder, run, run_dir = self.start_waiting_run(results)
+        try:
+            self.assertIsNone(run.poll())
+            run.kill()
+            run.wait(timeout=30)
+        finally:
+            holder.kill()
+            holder.wait(timeout=30)
+        self.assertFalse(os.path.lexists(results / 'latest'))
+        self.assertFalse((results / run_dir / 'result.json').exists())
+
+    def test_an_interrupted_stage_is_agent_incomplete_with_reason_interrupted(self):
+        record = copy.deepcopy(self.pass_document)
+        record['termination']['reason'] = 'interrupted'
+        record['invocation']['status'] = 'not_verified'
+        verdict = outcomes.verdict(record)
+        self.assertEqual((verdict['outcome'], verdict['attribution'], verdict['reason']),
+                         ('agent_incomplete', 'model', 'interrupted'))
 
 
 def _remove(harness):

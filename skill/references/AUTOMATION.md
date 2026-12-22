@@ -18,6 +18,13 @@ skill. Replace the words in capitals with real values.
 - Read the exit code first, then the document. For `run` and `smoke`, `verdict` says the outcome.
 - Pass the same `--environment FILE` to `doctor`, `preflight`, `smoke` and `run`. Without it `run` probes only the
   baseline capabilities. Pass the same `--image` to `ensure-image`, `preflight`, `smoke` and `run`, so that a later default does not change the call.
+- Give every call its own new results directory (`--results-dir`), for example one per task. A run's `latest` link is
+  set only when the run is admitted in that directory. In a directory that holds an earlier run, a run killed before
+  its admission leaves the earlier run's `latest` in place, so a program would read that earlier result. In a new
+  directory, `latest` can only name a run of that directory; no `latest` means that no run was admitted there. The
+  admission registry is kept beside the lease file, not in the results directory, so a new directory does not change
+  admission. The cost: the `leftovers` command with `--results-dir` lists the containers of that directory's runs only; containers of
+  other runs appear as unclassified (`run_directory_not_found`).
 - Pass the same `--lock-file` to every call that must not run together with another (see [Host lease and busy runs](#host-lease-and-busy-runs)).
 - Never print a key, never read a key file and never pass a key on the command line.
 - Retry only as the tables below say, a bounded number of times with a growing pause, then stop and report the last
@@ -122,13 +129,18 @@ What a program does for each outcome:
 | Verdict outcome | Program does |
 |---|---|
 | `pass`, `pass_recovered`, `pass_assisted` | Go on. Accept the run by your own gate; `pass_recovered` and `pass_assisted` are not plain passes. |
-| `check_failed`, `agent_incomplete`, `protected_input_changed`, `turn_limit`, `token_limit`, `repeated_tool_call`, `agent_timeout`, `log_limit` | Change the model or the task, then start again. Do not run the same model unchanged again. |
+| `agent_incomplete` whose stop reason is interrupted | Stop and report. An interrupt ended the stage (a `steer` with `--interrupt`, or a person). The model did not fail, so do not change it. |
+| `check_failed`, `agent_incomplete` with another stop reason, `protected_input_changed`, `turn_limit`, `token_limit`, `repeated_tool_call`, `agent_timeout`, `log_limit` | Change the model or the task, then start again. Do not run the same model unchanged again. |
 | `endpoint_unreachable` | Retry later with the same model, within the bounded tries. |
 | `endpoint_error` | Call `preflight` once with the same inputs and act on its reason (see [Preflight reasons](#preflight-reasons)). A passing `preflight` means the error was transient: retry later, within the bounded tries. |
 | `endpoint_auth_failed` | Stop and report. A person stores the key. |
 | `setup_failed`, `out_of_memory` | Stop and report. Do not retry until the input changes. |
 | `blocked`, `infrastructure_fault` | Look at `infrastructure.reason`: a code in the first list below means retry later, bounded; any other code means stop and report. |
 | `cancelled` | Stop and report. A person cancelled the run. |
+
+An interrupted stage gives `agent_incomplete` only when no other row applies. Its verdict can instead be
+`protected_input_changed`, `infrastructure_fault` (a lost controller, or a cleanup that was not confirmed) or an endpoint
+or preflight outcome; each has its own row. Read `verdict.outcome` first, then the stop reason (`termination.reason`).
 
 A failed run that no row names is `infrastructure_fault` with reason `unclassified`, never a model failure. `verdict`
 is listed as experimental in [EXPERIMENTAL.md](EXPERIMENTAL.md).
@@ -173,18 +185,23 @@ lease. Calls that must not run together must use the same lease file.
 
 ## After a killed supervisor
 
-When the process that ran `run` is killed, the program does not get a `run_result`. Its containers and networks may
-remain. To find the run and clean up, the program needs the results directory it passed to the call:
+A killed `run` can leave its containers and networks, and its run directory without a sealed result. The program
+needs the results directory it passed to that call:
 
-1. The run creates a symbolic link `latest` in that results directory when it starts. Its target is the run directory.
-   Read it with `readlink RESULTS_DIR/latest`. A directory without `result.json` is a run that did not finish.
+1. `readlink RESULTS_DIR/latest` gives the run directory. If there is no `latest`, no run was admitted in that
+   directory: go to step 2 and stop.
 2. `leftovers --results-dir RESULTS_DIR --json` lists the containers and networks that remain, as one `run_leftovers`
    document. It changes nothing.
 3. `cleanup --run RUN_DIR --results-dir RESULTS_DIR --lock-file LOCK_FILE --json` reports the managed Docker resources
-   of that run as one `run_cleanup` document (`dry_run` true). Repeat it with `--yes` to remove them. The run itself
-   stays, and nothing else is removed. Use the same `--lock-file` as the run was admitted under: otherwise
-   `cleanup-lease-mismatch` gives the lease to repeat with.
-4. `report`, `diff` and `apply` refuse a run without a sealed record (`run-not-sealed`). Start a new run.
+   of that run as one `run_cleanup` document (`dry_run` true). Repeat it with `--yes` to remove them. Pass the lock file
+   the run was admitted under. Once a stage has recorded its lease, another lock file is refused with
+   `cleanup-lease-mismatch` and the lease to repeat with. Before that the lock file is not compared, so the rule is the
+   same file.
+4. After `--yes` the run is sealed: `result.json` exists with `status` `BLOCKED`, and `verdict` is `infrastructure_fault`
+   with reason `controller_lost` (stop and report). `cleanup.json` is written, and `report --run RUN_DIR` works. The run
+   directory stays; only the run's managed containers and networks are removed.
+
+Until step 4, `report`, `diff` and `apply` refuse the run with `run-not-sealed`.
 
 `cleanup` and `leftovers` are experimental ([EXPERIMENTAL.md](EXPERIMENTAL.md)). The steps are those of
 [CLEANUP.md](CLEANUP.md).
@@ -257,8 +274,9 @@ does not count), and a Dockerfile that starts with `FROM pi-base`. It always bui
 The image contract ([IMAGE-CONTRACT.md](IMAGE-CONTRACT.md)) is checked by `ensure-image` and by `doctor --probe-image`
 (row `image-contract`). `ok` passes, `warn` passes with a note (the image's own user is root; the runner starts the
 container as the caller), and `fail` blocks: `reason` `image-contract-violated` (attribution `configuration`), with
-the failed clauses in `detail` and `remedy`. A failed clause changes the exit code; `unobserved` gives the same
-result and needs the current skill.
+the failed clauses in `detail` and `remedy`. A failed clause changes the exit code. If `unobserved` is true, no
+clause could be judged: the clauses fail, `ensure-image` and `doctor` report `image-contract-violated`
+(configuration), and the program stops and reports.
 
 ## Never without a terminal, and what a person must do
 
