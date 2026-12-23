@@ -191,6 +191,7 @@ SITES = {
     ('pi_lab.py', 'layer_request', "f'--from-image needs --dockerfile, a file that starts with FROM {LAYER"): (('invalid-arguments',), ('configuration',)),
     ('pi_lab.py', 'layer_request', "f'--from-image needs --image with a tag name of its own, not {args.ima"): (('invalid-build-input',), ('configuration',)),
     ('pi_lab.py', 'layer_request', "f'{dockerfile}: the first FROM of a --from-image Dockerfile must be `F"): (('invalid-layer-dockerfile',), ('configuration',)),
+    ('pi_lab.py', 'refuse_stored_key_in_templates', "'The endpoint holds an application credential, and a secret never beco"): (('invalid-endpoint',), ('configuration',)),
     ('pi_lab.py', 'require_image_contract', 'image_contract.violation_message(document)'): (('image-contract-violated',), ('configuration',)),
     ('pi_lab.py', 'require_lease_outside_project', "'The host admission lock must remain outside the project'"): (('path-inside-project',), ('configuration',)),
     ('pi_lab.py', '_cmd_extend_budget', "'wait-seconds must be finite and 0..10'"): (('invalid-arguments',), ('configuration',)),

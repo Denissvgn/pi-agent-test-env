@@ -6,6 +6,7 @@ evidence as well, so each lies in the directory of the plan or in the project. A
 variables, but only those that hold an address or a model id for `${NAME}`, and only one whose name says that
 it is a key for `api_key_env`: the first become part of a request, the second is sent to the server.
 """
+import errno
 import os
 from pathlib import Path
 import re
@@ -147,7 +148,13 @@ def read_prompt(base: Path, selected, agent) -> str:
         expected = os.lstat(target)
         if not stat.S_ISREG(expected.st_mode):
             raise refuse('is not a regular file')
-        with os.fdopen(_open_below(root, target), 'rb') as source:
+        try:
+            descriptor = _open_below(root, target)
+        except OSError as exc:  # it was a regular file a moment ago: a link or nothing is there now
+            if exc.errno in (errno.ELOOP, errno.ENOENT, errno.ENOTDIR):
+                raise refuse('was replaced while it was read') from None
+            raise
+        with os.fdopen(descriptor, 'rb') as source:
             opened = os.fstat(source.fileno())
             if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (expected.st_dev, expected.st_ino):
                 raise refuse('was replaced while it was read')

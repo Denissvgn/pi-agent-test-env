@@ -30,11 +30,13 @@ def validate(value):
 def read(reference, store):
     """The store's one reader (secret_store.read_value); a missing key is refused here."""
     try:
-        value = secret_store.read_value(reference, Path(store).expanduser())
+        value = secret_store.read_value(reference, Path(store).expanduser(), remember=False)
     except secret_store.SecretError:
         value = ''
     if not value:
         raise CredentialError('Missing, unreadable or insecure application secret reference: ' + reference)
+    if key_rules.redactable(value):  # a shorter one is refused below; the record would take it for a short key of the endpoint
+        secret_store.remember_secrets([value])
     if len(value) < 16:
         raise CredentialError('Application credentials must contain at least 16 characters')
     return value

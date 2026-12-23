@@ -205,6 +205,7 @@ def resolve(catalog,bindings,session,plan,project,runroot,lab):
         for name,binding in selected.items():
             credentials=application_credentials.resolve(plan,binding['configuration']['endpoint'],keys[name],catalog.store,
                 Path(project),runroot,False,forbidden_roots=[lab.ROOT])
+        contract.secret_free(list(selected.values()),[value for stage in credentials.values() for value in stage.values()])
     return selected,keys,credentials
 
 

@@ -136,7 +136,7 @@ class RuleTests(PlanDirectory):
             target.unlink(missing_ok=True)
             target.write_text('deep')
             with self.subTest(change=change.__name__), swapped(change):
-                self.assertRefused('parts/deep.md', 'cannot be read')
+                self.assertRefused('parts/deep.md', 'was replaced while it was read')
 
     def test_another_file_or_a_fifo_that_takes_its_place_is_refused(self):
         target = self.base / 'parts' / 'deep.md'

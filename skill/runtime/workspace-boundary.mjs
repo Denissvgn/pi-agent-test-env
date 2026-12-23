@@ -1,13 +1,50 @@
+import { isUtf8 } from "node:buffer";
 import path from "node:path";
 import fs from "node:fs";
 
-function realOrResolved(p) {
-  const resolved = path.resolve(p);
-  try {
-    return fs.realpathSync(resolved);
-  } catch {
-    return resolved;
+const PATH_MAX = 4096; // the most bytes of a path that Linux opens, with its final NUL
+
+/** The bytes of a text as a string with one character for each: file names are bytes, and not always UTF-8. */
+function toBytes(text) {
+  return Buffer.from(text).toString("latin1");
+}
+
+/**
+ * Where an absolute path (as bytes) leads once every link on the way is followed, as a write would follow it: a link
+ * whose target does not exist leads to the place that the write would create. Null when that cannot be told: for a loop
+ * of links, a target that is not UTF-8, a path longer than the system opens, and a step that `allowed` refuses.
+ */
+function followLinks(abs, allowed = () => true) {
+  if (abs.length >= PATH_MAX) return null;
+  let parts = abs.split("/");
+  let at = "/";
+  for (let links = 0; parts.length; ) {
+    const part = parts.shift();
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      at = path.posix.dirname(at);
+      continue;
+    }
+    const next = at === "/" ? "/" + part : at + "/" + part;
+    if (!allowed(next)) return null;
+    let target;
+    try {
+      target = fs.readlinkSync(Buffer.from(next, "latin1"), "buffer");
+    } catch {
+      at = next;
+      continue;
+    }
+    const rest = [target.toString("latin1"), ...parts].join("/");
+    if (++links > 40 || !isUtf8(target) || at.length + rest.length >= PATH_MAX) return null;
+    if (rest.startsWith("/")) at = "/";
+    parts = rest.split("/");
   }
+  return at;
+}
+
+function physicalPath(abs) {
+  const at = followLinks(toBytes(abs));
+  return at === null ? null : Buffer.from(at, "latin1").toString();
 }
 
 function within(candidate, root) {
@@ -16,14 +53,13 @@ function within(candidate, root) {
 
 /**
  * Validates that targetPath resolves strictly within workspaceRoot.
- * Performs lexical containment checks and resolves symlinks on existing paths.
+ * Performs lexical containment checks and resolves symlinks, dangling ones too.
  */
 export function isWithinWorkspace(targetPath, cwd, workspaceRoot = "/workspace") {
   if (!targetPath || typeof targetPath !== "string") {
     return false;
   }
   const root = path.resolve(workspaceRoot);
-  const realRoot = realOrResolved(root);
   const baseDir = cwd ? path.resolve(cwd) : root;
   const resolved = path.resolve(baseDir, targetPath);
 
@@ -32,26 +68,28 @@ export function isWithinWorkspace(targetPath, cwd, workspaceRoot = "/workspace")
     return false;
   }
 
-  // Symlink escape check on existing path components
-  try {
-    let current = resolved;
-    while (current !== "/" && current !== ".") {
-      if (fs.existsSync(current)) {
-        const real = fs.realpathSync(current);
-        if (!within(real, root) && !within(real, realRoot)) {
-          return false;
-        }
-        break;
-      }
-      const parent = path.dirname(current);
-      if (parent === current) break;
-      current = parent;
-    }
-  } catch {
-    // If realpath resolution fails, lexical check still holds
-  }
+  // Symlink escape check
+  const real = physicalPath(resolved);
+  return real !== null && (within(real, root) || within(real, physicalPath(root) ?? root));
+}
 
-  return true;
+/**
+ * Every name that Pi's write and edit tools may open for this argument, or null when they do not take it as a plain
+ * path. Pi 1.5.2 drops a leading @ and turns Unicode spaces into plain ones; edit of Pi 1.11.0 looks for a file under
+ * the spellings macOS uses. ~ and file:// are refused instead of resolved here a second time.
+ */
+function toolNames(filePath) {
+  if (typeof filePath !== "string") return null;
+  const names = new Set();
+  for (const spaced of [filePath, filePath.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ")]) {
+    for (const plain of [spaced, spaced.replace(/^@/, "")]) {
+      if (/^(~(\/|$)|file:\/\/)/.test(plain)) return null;
+      for (const form of [plain, plain.normalize("NFD")]) {
+        names.add(form).add(form.replace(/'/g, "\u2019")).add(form.replace(/ (AM|PM)\./gi, "\u202F$1."));
+      }
+    }
+  }
+  return [...names];
 }
 
 /** Directories the Bash guard protects. */
@@ -66,17 +104,32 @@ function isProtectedAncestor(p) {
 }
 
 /**
- * True when targetPath lies under the workspace or under tmpDir (the value of
- * the TMPDIR environment variable by default). A tmpDir of "/" or one inside a
- * protected root is ignored.
+ * True when every file that a write or edit of targetPath may open lies under
+ * the workspace or under tmpDir (the value of the TMPDIR environment variable
+ * by default). A tmpDir of "/", one inside a protected root and one that is a
+ * link itself, which the agent could have put there, are ignored.
  */
 export function isWritablePath(targetPath, cwd, workspaceRoot = "/workspace", tmpDir = process.env.TMPDIR) {
+  const names = toolNames(targetPath);
+  return names !== null && names.every((name) => isWritableName(name, cwd, workspaceRoot, tmpDir));
+}
+
+function isLink(abs) {
+  try {
+    return fs.lstatSync(abs).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function isWritableName(targetPath, cwd, workspaceRoot, tmpDir) {
   if (isWithinWorkspace(targetPath, cwd, workspaceRoot)) {
     return true;
   }
   if (typeof tmpDir === "string" && path.isAbsolute(tmpDir)) {
-    const tmp = realOrResolved(tmpDir);
-    if (tmp === "/" || underProtected(tmp) || underProtected(path.resolve(tmpDir))) {
+    const lexical = path.resolve(tmpDir);
+    const tmp = physicalPath(lexical);
+    if (tmp === null || tmp === "/" || underProtected(tmp) || underProtected(lexical) || isLink(lexical)) {
       return false;
     }
     return isWithinWorkspace(targetPath, cwd, tmpDir);
@@ -90,6 +143,8 @@ export function isWritablePath(targetPath, cwd, workspaceRoot = "/workspace", tm
 // ---------------------------------------------------------------------------
 
 const UNKNOWN = "\u0001"; // stands for an expansion whose value is not known
+const UNREADABLE = "\u0002"; // follows quoted bytes that are not text, or that depend on the locale
+const quoting = { reading: "marked", doubt: false }; // how $'...' is read now, and whether a mark was due
 const MAX_DEPTH = 12;
 const MAX_CANDIDATES = 1024;
 
@@ -219,7 +274,7 @@ class ShellParser {
         parts.push(this.parseBacktick(subs, false));
       } else if (ch === "~" && this.i === start && !stopAtBrace) {
         let j = this.i + 1;
-        while (j < s.length && /[A-Za-z0-9_.-]/.test(s[j])) j++;
+        while (j < s.length && /[A-Za-z0-9_.+-]/.test(s[j])) j++;
         parts.push({ t: "tilde", user: s.slice(this.i + 1, j), q: false });
         this.i = j;
       } else {
@@ -257,21 +312,48 @@ class ShellParser {
   parseAnsiC() {
     const s = this.s;
     let out = "";
+    let bytes = "";
+    const units = quoting.reading === "units";
+    const add = (text) => { bytes += units ? text : toBytes(text); };
+    // Each mark stays where the doubt is: a nested shell script takes the text apart.
+    const flush = (doubt) => {
+      const text = Buffer.from(bytes, "latin1");
+      const broken = !units && !isUtf8(text);
+      const mark = quoting.reading === "marked" ? UNREADABLE : "";
+      out += (units ? bytes : broken ? text.toString().replaceAll("\ufffd", "\ufffd" + mark) : text.toString()) + (doubt ? mark : "");
+      quoting.doubt ||= broken || doubt;
+      bytes = "";
+    };
     const map = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
     while (this.i < s.length) {
-      const ch = s[this.i];
-      if (ch === "'") { this.i++; return out; }
-      if (ch === "\\" && this.i + 1 < s.length) {
-        const n = s[this.i + 1];
-        let m;
-        if (map[n] !== undefined) { out += map[n]; this.i += 2; }
-        else if ((m = /^x([0-9a-fA-F]{1,2})/.exec(s.slice(this.i + 1)))) { out += String.fromCharCode(parseInt(m[1], 16)); this.i += 1 + m[0].length; }
-        else if ((m = /^[uU]([0-9a-fA-F]{1,8})/.exec(s.slice(this.i + 1)))) { out += String.fromCodePoint(Math.min(parseInt(m[1], 16), 0x10ffff)); this.i += 1 + m[0].length; }
-        else if ((m = /^[0-7]{1,3}/.exec(s.slice(this.i + 1)))) { out += String.fromCharCode(parseInt(m[0], 8)); this.i += 1 + m[0].length; }
-        else { out += "\\" + n; this.i += 2; }
-      } else {
-        out += ch;
+      const ch = String.fromCodePoint(s.codePointAt(this.i));
+      if (ch === "'") {
         this.i++;
+        flush(false);
+        return out;
+      }
+      if (ch !== "\\" || this.i + 1 >= s.length) {
+        add(ch);
+        this.i += ch.length;
+        continue;
+      }
+      const n = String.fromCodePoint(s.codePointAt(this.i + 1));
+      const code = /^(?:x([0-9a-fA-F]{1,2})|([0-7]{1,3})|[uU]([0-9a-fA-F]{1,8}))/.exec(s.slice(this.i + 1, this.i + 10));
+      if (map[n] !== undefined) {
+        bytes += map[n];
+        this.i += 2;
+      } else if (code) {
+        const value = code[3] ? parseInt(code[3], 16) : (code[1] ? parseInt(code[1], 16) : parseInt(code[2], 8)) & 0xff;
+        const wide = code[3] && value > 0x7f;
+        if (wide) add(String.fromCodePoint(Math.min(value, 0x10ffff)));
+        else bytes += String.fromCharCode(value);
+        // NUL ends the text, and how a code point is written depends on the locale.
+        if (wide || value === 0) flush(true);
+        this.i += 1 + code[0].length;
+      } else {
+        add("\\" + n);
+        if (n === "c" || n === "x") flush(true);
+        this.i += 1 + n.length;
       }
     }
     throw new ShellParseError("unterminated $' quote");
@@ -425,20 +507,24 @@ function resolveAgainst(p, cwd) {
   return normalizePath(cwd + "/" + p);
 }
 
-/** realpath of the longest existing ancestor, with the remainder appended. */
-function realpathPrefix(abs) {
-  let head = abs;
-  let tail = "";
-  for (;;) {
-    try {
-      const real = fs.realpathSync(head);
-      return normalizePath(tail ? real + "/" + tail : real);
-    } catch {
-      if (head === "/") return abs;
-      tail = tail ? path.posix.basename(head) + "/" + tail : path.posix.basename(head);
-      head = path.posix.dirname(head);
-    }
-  }
+/** The name by which a process reaches its own working directory: it leads elsewhere for the command than here. */
+const PROC_CWD = /^\/proc\/[^/]+(\/task\/[^/]+)?\/cwd$/;
+
+/**
+ * True when a path (absolute, as bytes) passes through a protected root on its way, so that a command which acts on
+ * the last link itself and one which writes through it are both seen, or when nobody can tell where it leads.
+ */
+function leadsToProtected(abs, ancestorOk = false) {
+  const real = followLinks(abs, (step) => !underProtected(step) && !PROC_CWD.test(step));
+  return real === null || (ancestorOk && isProtectedAncestor(real));
+}
+
+/** The absolute paths that p may stand for: with its .. as written, and with each .. taking away the name before it. */
+function readings(p, cwd) {
+  const plain = resolveAgainst(p, cwd);
+  if (plain === null) return [];
+  const written = p.startsWith("/") ? p : cwd + "/" + p;
+  return written.includes("..") ? [plain, written] : [plain];
 }
 
 function braceExpand(word) {
@@ -481,6 +567,8 @@ function globToRegExp(pattern) {
     if (c === "*") re += ".*";
     else if (c === "?") re += ".";
     else if (c === "[") {
+      // Classes such as [[:alpha:]] and a leading ] are not read here: anything may match from there on.
+      if (/^\[[!^]?(\]|.*\[[:.=])/s.test(pattern.slice(i))) { re += ".*"; break; }
       const close = pattern.indexOf("]", i + 2);
       if (close < 0) { re += "\\["; continue; }
       let cls = pattern.slice(i + 1, close);
@@ -496,72 +584,107 @@ function globToRegExp(pattern) {
   }
 }
 
+/** Whether a shell may expand the pattern to this file name (as bytes). */
+function globMayMatch(pattern) {
+  const text = globToRegExp(pattern);
+  const bytes = globToRegExp(toBytes(pattern));
+  const loose = globToRegExp(pattern.replace(/[?[].*/s, "*"));
+  return (name) => {
+    const raw = Buffer.from(name, "latin1");
+    // ? stands for a character or for a byte, as the locale says; what it is in broken text is left open.
+    return text.test(raw.toString()) || bytes.test(name) || (!isUtf8(raw) && loose.test(raw.toString()));
+  };
+}
+
 function globMayHitProtected(abs, ancestorOk) {
-  const comps = abs.split("/").filter(Boolean);
+  const plain = normalizePath(abs).split("/").filter(Boolean);
   for (const root of PROTECTED_ROOTS) {
     const rc = root.split("/").filter(Boolean);
-    const n = Math.min(comps.length, rc.length);
+    const n = Math.min(plain.length, rc.length);
     let match = true;
-    for (let k = 0; k < n; k++) if (!globToRegExp(comps[k]).test(rc[k])) { match = false; break; }
-    if (match && (comps.length >= rc.length || ancestorOk)) return true;
+    for (let k = 0; k < n; k++) if (!globToRegExp(plain[k]).test(rc[k])) { match = false; break; }
+    if (match && (plain.length >= rc.length || ancestorOk)) return true;
   }
   // Expand against the filesystem to catch symlinks into a protected root.
-  let bases = ["/"];
+  let bases = [""];
   let count = 0;
-  for (const comp of comps) {
+  for (const comp of abs.split("/").filter(Boolean)) {
     const next = [];
+    const mayMatch = hasGlob(comp) ? globMayMatch(comp) : null;
     for (const base of bases) {
-      if (hasGlob(comp)) {
+      if (mayMatch) {
         let entries = [];
-        try { entries = fs.readdirSync(base); } catch { entries = []; }
-        const re = globToRegExp(comp);
-        for (const e of entries) if (re.test(e)) next.push(path.posix.join(base, e));
+        try { entries = fs.readdirSync(Buffer.from(base || "/", "latin1"), "latin1"); } catch { entries = []; }
+        for (const e of entries) if (mayMatch(e)) next.push(base + "/" + e);
       } else {
-        next.push(path.posix.join(base, comp));
+        next.push(base + "/" + toBytes(comp));
       }
       count += next.length;
       if (count > 4096) return true;
     }
     bases = next;
   }
-  return bases.some((b) => underProtected(realpathPrefix(b)));
+  return bases.some((b) => leadsToProtected(b));
 }
 
 /**
  * True when the shell word p (already expanded) names a protected path, or with
  * ancestorOk an ancestor of one, after brace expansion, ~ and cwd resolution,
- * slash collapsing, . and .. resolution, glob matching and symlink resolution
- * of the existing prefix. A path whose value depends on an unknown expansion is
- * protected only when its known directory prefix already is.
+ * slash collapsing, . and .. resolution, glob matching and symlink resolution.
+ * A .. is taken both ways: as the system does, from where a link leads, and as
+ * cd does, by dropping the name before it. A path whose value depends on an
+ * unknown expansion is protected only when its known directory prefix is, or
+ * what is left of it when the expansion is empty.
  */
 function isProtectedPath(p, cwd, ancestorOk = false) {
   if (typeof p !== "string" || p === "") return false;
+  if (p.includes(UNREADABLE)) return true;
   if (p.includes(UNKNOWN)) {
     const prefix = p.slice(0, p.indexOf(UNKNOWN));
     const dir = prefix.includes("/") ? prefix.slice(0, prefix.lastIndexOf("/") + 1) : "";
-    const abs = dir === "" ? cwd : resolveAgainst(dir, cwd);
-    if (abs === null) return false;
-    return underProtected(abs) || underProtected(realpathPrefix(abs));
+    if (readings(dir, cwd).some((abs) => leadsToProtected(toBytes(abs)))) return true;
+    // An unset variable leaves the rest of the word.
+    return !p.startsWith(UNKNOWN) && isProtectedPath(p.replaceAll(UNKNOWN, ""), cwd);
   }
   for (const candidate of braceExpand(p)) {
-    const abs = resolveAgainst(candidate, cwd);
-    if (abs === null) continue;
-    if (hasGlob(abs)) {
-      if (globMayHitProtected(abs, ancestorOk)) return true;
-      continue;
+    for (const abs of readings(candidate, cwd)) {
+      // A pattern that matches nothing stands for itself.
+      if (leadsToProtected(toBytes(abs), ancestorOk) || (hasGlob(abs) && globMayHitProtected(abs, ancestorOk))) return true;
+      if (ancestorOk && isProtectedAncestor(abs)) return true;
     }
-    if (underProtected(abs) || (ancestorOk && isProtectedAncestor(abs))) return true;
-    const real = realpathPrefix(abs);
-    if (underProtected(real) || (ancestorOk && isProtectedAncestor(real))) return true;
   }
   return false;
+}
+
+/**
+ * The working directory after cd and the like. ctx.directories says how it is read, see isBlockedCommand; one that
+ * cannot be told counts as protected.
+ */
+function changedDirectory(p, st, ctx, physical) {
+  if (p.includes(UNREADABLE)) return PROTECTED_ROOTS[0] + "/-";
+  const plain = resolveAgainst(p, st.cwd);
+  if (plain === null) return null;
+  const tried = ctx.directories === "failed" || (ctx.directories === "matched" && !hasGlob(p));
+  if (tried && !isDirectory(plain)) return st.cwd;
+  if (ctx.directories !== "physical" || !physical) return plain;
+  if (hasGlob(p) && isProtectedPath(p, st.cwd)) return PROTECTED_ROOTS[0] + "/-";
+  return physicalPath(readings(p, st.cwd).pop()) ?? PROTECTED_ROOTS[0] + "/-";
+}
+
+function isDirectory(abs) {
+  try {
+    return fs.statSync(abs).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 /** True when free text (inline code, a pipeline) mentions a protected absolute path. */
 function mentionsProtected(text) {
   if (typeof text !== "string") return false;
   const tokens = text.match(/(?<![A-Za-z0-9_.~$}\-])\/[^\s'"`;,(){}<>|&=\\*?[\]]*/g) || [];
-  return tokens.some((t) => isProtectedPath(t, "/"));
+  // A longer token is data, such as an encoded picture: no system call takes it as a path.
+  return tokens.some((t) => (Buffer.byteLength(t) >= PATH_MAX ? underProtected(normalizePath(t)) : isProtectedPath(t, "/")));
 }
 
 // ---------------------------------------------------------------------------
@@ -570,7 +693,8 @@ function mentionsProtected(text) {
 
 function lookupVar(part, st, ctx) {
   const name = part.name;
-  const base = st.vars.has(name) ? st.vars.get(name) : ctx.env[name];
+  const directory = ctx.directories === "named" ? undefined : { PWD: st.cwd, OLDPWD: st.oldpwd }[name];
+  const base = st.vars.has(name) ? st.vars.get(name) : directory ?? ctx.env[name];
   const set = base !== undefined;
   const nonEmpty = set && base !== "";
   const argValue = () => (part.arg ? expandString(part.arg, st, ctx) : "");
@@ -590,7 +714,8 @@ function lookupVar(part, st, ctx) {
 function partValue(part, st, ctx) {
   if (part.t === "lit") return part.s;
   if (part.t === "tilde") {
-    if (part.user) return UNKNOWN;
+    const directory = ctx.directories === "named" ? undefined : { "+": st.cwd, "-": st.oldpwd }[part.user];
+    if (part.user) return directory ?? UNKNOWN;
     return ctx.env.HOME ?? UNKNOWN;
   }
   if (part.t === "var") return lookupVar(part, st, ctx);
@@ -887,7 +1012,7 @@ function analyzeArgv(argv, cmd, st, ctx, flags) {
     const chdir = optValues(opts, spec.chdir || []);
     if (chdir.length) {
       st2 = cloneState(st);
-      st2.cwd = resolveAgainst(chdir[chdir.length - 1], st.cwd);
+      st2.cwd = changedDirectory(chdir[chdir.length - 1], st, ctx, true);
     }
     if (name === "env") {
       if (st2 === st) st2 = cloneState(st);
@@ -927,13 +1052,13 @@ function analyzeArgv(argv, cmd, st, ctx, flags) {
   }
 
   if (name === "cd" || name === "pushd") {
-    const positional = args.filter((a) => !/^-[LPe@]+$/.test(a));
+    const positional = args.filter((a) => !/^-[LPe@]+$/.test(a) && (a !== "--" || ctx.directories === "named"));
     const target = positional[0];
     let next;
     if (target === undefined) next = ctx.env.HOME ? normalizePath(ctx.env.HOME) : null;
     else if (target === "-") next = st.oldpwd;
-    else if (target.includes(UNKNOWN)) next = mentionsProtected(cmd.raw) ? PROTECTED_ROOTS[0] : null;
-    else next = resolveAgainst(target, st.cwd);
+    else if (target.includes(UNKNOWN)) next = mentionsProtected(cmd.raw) ? PROTECTED_ROOTS[0] : ctx.directories === "failed" ? st.cwd : null;
+    else next = changedDirectory(target, st, ctx, args.some((a) => /^-[Le@]*P/.test(a)));
     if (name === "pushd") st.stack.push(st.cwd);
     st.oldpwd = st.cwd;
     st.cwd = next;
@@ -1036,8 +1161,13 @@ function analyzeArgv(argv, cmd, st, ctx, flags) {
     if (name === "rsync" && optValues(opts, ["T", "temp-dir", "partial-dir", "backup-dir", "log-file"]).some((v) => prot(v))) return true;
     if (name === "install" && hasOpt(opts, ["d", "directory"])) return pos.some((p) => prot(p));
     if (name === "rsync" && hasOpt(opts, ["remove-source-files"])) return pos.some((p) => prot(p));
-    if (targetDirs.length) return false; // with -t DIR every operand is a source
-    return pos.length > 0 && prot(pos[pos.length - 1]);
+    if (name === "cp" || name === "scp") {
+      // Into a directory, they write through a link that has the name of the source there.
+      const sources = targetDirs.length ? pos : pos.slice(0, -1);
+      const directories = targetDirs.length ? targetDirs : pos.slice(-1);
+      if (directories.some((d) => sources.some((s) => prot(d + "/" + path.posix.basename(s))))) return true;
+    }
+    return !targetDirs.length && pos.length > 0 && prot(pos[pos.length - 1]);
   }
 
   if (name === "dd") return args.some((a) => a.startsWith("of=") && prot(a.slice(3)));
@@ -1160,9 +1290,9 @@ function analyzeArgv(argv, cmd, st, ctx, flags) {
  * skipped to find the real command. Shell -c strings, eval, trap, here-documents
  * fed to a shell and find -exec commands are analysed recursively. Paths are
  * expanded (known variables, ~, braces, globs) and normalised (repeated slashes,
- * . and .., symlinks of existing prefixes) before comparison, and the working
- * directory is tracked through cd, pushd and popd: in a protected directory
- * only read-only commands may run.
+ * . and .., symbolic links) before comparison, and the working
+ * directory is tracked through cd, pushd, popd and options such as env -C: in a
+ * protected directory only read-only commands may run.
  *
  * Reading or running files under /opt (cat /opt/x, python3 /opt/pi-lab/v.py)
  * stays allowed, and quoted text such as "a > /opt/b" is not a redirection.
@@ -1174,9 +1304,21 @@ export function isBlockedCommand(command, cwd = "/workspace", env = process.env)
   if (typeof command !== "string") {
     return false;
   }
-  const st = { cwd: cwd ? normalizePath(path.resolve(cwd)) : "/workspace", oldpwd: null, stack: [], vars: new Map() };
   const ctx = { depth: 0, env: env || {}, mentions: mentionsProtected(command) };
-  return analyzeScript(command, st, ctx);
+  // Four readings of the working directory: by name, with $PWD and ~- not known; with links followed first where the
+  // command asks for that (cd -P, env -C); with a change to a directory that is not there as a failed one; and the
+  // same, but with a pattern as a directory that is there.
+  const blocked = () => ["named", "physical", "failed", "matched"].some((directories) => {
+    const st = { cwd: cwd ? normalizePath(path.resolve(cwd)) : "/workspace", oldpwd: null, stack: [], vars: new Map() };
+    return analyzeScript(command, st, { ...ctx, directories });
+  });
+  // A mark refuses the word it is in, but can hide what follows it, as in the end word of a here-document. So a
+  // command with one is also read without marks, and with every byte as a character of its own.
+  quoting.doubt = false;
+  return ["marked", "plain", "units"].some((reading) => {
+    quoting.reading = reading;
+    return (reading === "marked" || quoting.doubt) && blocked();
+  });
 }
 
 /**
@@ -1202,7 +1344,7 @@ export default function (pi) {
       if (!isWritablePath(filePath, cwd, WORKSPACE_ROOT)) {
         return {
           block: true,
-          reason: `Security violation: ${label} operation blocked. Target path "${filePath}" resolves outside the project workspace (${WORKSPACE_ROOT}) and the temporary directory. The Pi agent may write only within the project workspace or under TMPDIR.`,
+          reason: `Security violation: ${label} operation blocked. Target path "${filePath}" resolves outside the project workspace (${WORKSPACE_ROOT}) and the temporary directory. The Pi agent may write only within the project workspace or under TMPDIR. Give a plain path, without ~ or file://.`,
         };
       }
     }

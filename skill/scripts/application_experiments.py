@@ -333,6 +333,9 @@ def prepare(path,destination,lab,endpoint_path=None,session=None,catalog=None,*,
             rows=[{**pair,'trial_id':str(uuid.uuid4()),'project':next(case['project'] for case in definition['cases'] if case['name']==pair['case'])} for pair in pairs]
             private=_private_admit(rows,root,definition['credential_store'],lab,session,catalog)
             if credentials.Redactor(private['redaction_values']).contains(c.canonical(definition['raw'])):raise ApplicationExperimentError()
+        else:
+            references={name for case in definition['cases'] for name in case['source']['application']['credentials'].values()}
+            indexed_contract.secret_free([variant['bindings'] for variant in definition['variants']],lab.stored_values(references,store))
         files={};receipts={};compiled_by_pair={}
         with tempfile.TemporaryDirectory(prefix='pi-application-experiment-') as temporary:
             scratch=Path(temporary).resolve()
