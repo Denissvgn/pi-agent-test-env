@@ -76,8 +76,6 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'runtime'
 # The name says which Pi release the image is for: the newest reviewed one (an earlier name was pi-agent-tests:core).
 DEFAULT_IMAGE = 'pi-agent-tests:core-%s' % release_contracts.RELEASES[-1]
-# The one release that is qualified with this version (references/SUPPORT.md says the same).
-QUALIFIED_PI_RELEASE = '1.5.2'
 DEFAULT_VERSION = ''  # Builds require an explicitly selected, verified Pi version.
 TOOLS = {'read', 'write', 'edit', 'bash', 'grep', 'find', 'ls'}
 EXCLUDES = {'.git', '.pi', '.agents', '.pi-runtime', '.pi-lab', 'node_modules',
@@ -909,12 +907,24 @@ def layer_image(args) -> dict:
     return receipt
 
 
+def qualified_release() -> str | None:
+    """The reviewed Pi release that QUALIFICATION.md names as the qualified one; None when it names none.
+
+    The page is read, not copied here: it is updated after a campaign, and a change in this folder would need another."""
+    try:
+        page = ' '.join((ROOT / 'QUALIFICATION.md').read_text(encoding='utf-8').replace('`', '').split())
+    except (OSError, UnicodeError):
+        return None
+    named = re.search(r'Qualified support covers Pi (\d+\.\d+\.\d+) only', page)
+    return named[1] if named and named[1] in release_contracts.RELEASES else None
+
+
 def say_unqualified(receipt: dict) -> None:
     """One note, in the receipt and for the terminal, when the image carries a Pi release that is not qualified."""
-    release = receipt['release_contract']['release']
-    if release != QUALIFIED_PI_RELEASE:
+    release, qualified = receipt['release_contract']['release'], qualified_release()
+    if qualified and release != qualified:
         receipt['qualification_note'] = (f'Pi {release} is reviewed, not qualified with this version; the qualified release '
-                                         f'is Pi {QUALIFIED_PI_RELEASE} (--pi-version {QUALIFIED_PI_RELEASE}).')
+                                         f'is Pi {qualified} (--pi-version {qualified}).')
         note(receipt['qualification_note'])
 
 

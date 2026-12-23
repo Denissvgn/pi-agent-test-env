@@ -31,10 +31,9 @@ import reasons  # noqa: E402
 import release_contracts  # noqa: E402
 
 NEWEST = release_contracts.RELEASES[-1]
-QUALIFIED = lab.QUALIFIED_PI_RELEASE
+OLDER = release_contracts.RELEASES[-2]  # a reviewed release that the built-in name is not for
 NAME = 'pi-agent-tests:core-'
 KEY = 'made-up-key-' + 'k' * 24
-UNQUALIFIED = f'Pi {NEWEST} is reviewed, not qualified'
 PROJECT_FILES = SKILL / 'examples' / 'python-project'
 PLAN = SKILL / 'assets' / 'python-feature.plan.json'
 
@@ -157,45 +156,85 @@ def session_of(done):
 
 
 class ReleaseTests(Machine):
-    def test_the_qualified_release_is_the_one_that_the_qualification_names(self):
-        page = ' '.join((SKILL / 'QUALIFICATION.md').read_text().split())
-        self.assertEqual(QUALIFIED, re.search(r'Qualified support covers Pi (\d+\.\d+\.\d+) only', page)[1])
-
     def test_quickstart_with_a_release_gives_its_name_label_and_receipt_and_later_commands_use_it(self):
-        self.assertNotEqual(QUALIFIED, NEWEST)
-        done = self.quickstart('--yes', '--pi-version', QUALIFIED)
-        self.assertEqual(self.names(), {NAME + QUALIFIED: QUALIFIED})
-        self.assertEqual(self.labelled(NAME + QUALIFIED), QUALIFIED)
-        self.assertEqual(self.saved_default(), NAME + QUALIFIED)
-        self.assertEqual(self.ran_on(), {QUALIFIED})
-        self.assertIn(f'4/7 image: built {NAME}{QUALIFIED} (Pi {QUALIFIED}, ', done.stdout)
-        self.assertNotIn('not qualified', done.stdout + done.stderr)
-        receipt = json.loads(self.pi('ensure-image', '--pi-version', QUALIFIED).stdout)
+        done = self.quickstart('--yes', '--pi-version', OLDER)
+        self.assertEqual(self.names(), {NAME + OLDER: OLDER})
+        self.assertEqual(self.labelled(NAME + OLDER), OLDER)
+        self.assertEqual(self.saved_default(), NAME + OLDER)
+        self.assertEqual(self.ran_on(), {OLDER})
+        self.assertIn(f'4/7 image: built {NAME}{OLDER} (Pi {OLDER}, ', done.stdout)
+        receipt = json.loads(self.pi('ensure-image', '--pi-version', OLDER).stdout)
         self.assertEqual((receipt['action'], receipt['alias'], receipt['release_contract']['release']),
-                         ('reused', NAME + QUALIFIED, QUALIFIED))
-        self.assertNotIn('qualification_note', receipt)
+                         ('reused', NAME + OLDER, OLDER))
         self.ran_on()
-        self.assertEqual(self.run_and_delegate(session_of(done)), {QUALIFIED})
-
-    def test_the_unqualified_newest_release_is_named_once(self):
-        done = self.quickstart('--yes')
-        self.assertEqual((done.stdout + done.stderr).count('not qualified'), 1, done.stderr)
-        self.assertIn(UNQUALIFIED, done.stderr)
-        again = self.quickstart('--yes', '--format', 'json')
-        document = json.loads(again.stdout)
-        self.assertEqual(again.stderr, '')
-        self.assertEqual(again.stdout.count('not qualified'), 1)
-        self.assertIn(UNQUALIFIED, document['steps'][3]['detail']['qualification_note'])
-        receipt = self.pi('ensure-image')
-        self.assertEqual(receipt.stderr.count('not qualified'), 1, receipt.stderr)
-        self.assertIn(UNQUALIFIED, json.loads(receipt.stdout)['qualification_note'])
-        later = self.pi('run', '--session', session_of(done), '--project', str(self.project), '--plan', str(PLAN))
-        self.assertNotIn('not qualified', later.stdout + later.stderr)
+        self.assertEqual(self.run_and_delegate(session_of(done)), {OLDER})
 
     def test_an_unreviewed_release_is_refused_before_docker_or_the_server(self):
         done = self.quickstart('--yes', '--pi-version', '9.9.9', code=2)
         self.assertIn('[unsupported-pi-release]', done.stderr)
         self.assertEqual((self.server.keys, fake_docker.read_lines(self.state / 'used.jsonl'), self.names()), ([], [], {}))
+
+
+class QualificationTests(Machine):
+    """The note on a release that is not the qualified one, on copies of the skill whose page says so."""
+
+    def skill_that_names(self, release):
+        """A copy whose QUALIFICATION.md names this release as qualified, or has no such sentence (None)."""
+        skill = self.top / f'skill-{release}'
+        shutil.copytree(SKILL, skill)
+        page = skill / 'QUALIFICATION.md'
+        text = re.sub(r'Qualified support covers\s+Pi', 'Support covers Pi', page.read_text(encoding='utf-8'))
+        if release:
+            text += f'\nQualified support covers Pi\n{release} only.\n'  # the page wraps its lines
+        page.write_text(text, encoding='utf-8')
+        return skill
+
+    def said_once(self, skill, release, qualified):
+        line = f'Pi {release} is reviewed, not qualified with this version; the qualified release is Pi {qualified} '
+        done = self.quickstart('--yes', '--pi-version', release, skill=skill)
+        self.assertEqual((done.stdout + done.stderr).count('not qualified'), 1, done.stderr)
+        self.assertIn(line, done.stderr)
+        again = self.quickstart('--yes', '--pi-version', release, '--format', 'json', skill=skill)
+        self.assertEqual(again.stderr, '')
+        self.assertEqual(again.stdout.count('not qualified'), 1)
+        self.assertIn(line, json.loads(again.stdout)['steps'][3]['detail']['qualification_note'])
+        receipt = self.pi('ensure-image', '--pi-version', release, skill=skill)
+        self.assertEqual(receipt.stderr.count('not qualified'), 1, receipt.stderr)
+        self.assertIn(line, json.loads(receipt.stdout)['qualification_note'])
+        later = self.pi('run', '--session', session_of(done), '--project', str(self.project), '--plan', str(PLAN),
+                        skill=skill)
+        self.assertNotIn('not qualified', later.stdout + later.stderr)
+
+    def not_said(self, skill, release):
+        done = self.pi('ensure-image', '--pi-version', release, skill=skill)
+        self.assertNotIn('not qualified', done.stdout + done.stderr)
+        self.assertNotIn('Traceback', done.stderr)
+        self.assertNotIn('qualification_note', json.loads(done.stdout))
+
+    def test_a_newest_release_that_is_not_qualified_is_named_once(self):
+        skill = self.skill_that_names(OLDER)
+        self.said_once(skill, NEWEST, OLDER)
+        self.not_said(skill, OLDER)
+
+    def test_once_the_newest_release_is_qualified_the_older_one_is_named(self):
+        skill = self.skill_that_names(NEWEST)
+        self.said_once(skill, OLDER, NEWEST)
+        self.not_said(skill, NEWEST)
+
+    def test_without_the_sentence_the_page_or_a_reviewed_release_nothing_is_said_and_nothing_fails(self):
+        no_page = self.skill_that_names(OLDER)
+        (no_page / 'QUALIFICATION.md').unlink()
+        unreadable = self.skill_that_names(NEWEST)
+        (unreadable / 'QUALIFICATION.md').write_bytes(b'\xff Qualified support covers Pi 0 only')
+        for case, skill in (('no sentence', self.skill_that_names(None)), ('no page', no_page),
+                            ('not text', unreadable), ('not a reviewed release', self.skill_that_names('9.9.9'))):
+            with self.subTest(case=case):
+                for release in (OLDER, NEWEST):
+                    self.not_said(skill, release)
+
+    def test_the_page_of_this_version_names_a_release_that_the_runner_reads(self):
+        page = ' '.join((SKILL / 'QUALIFICATION.md').read_text(encoding='utf-8').replace('`', '').split())
+        self.assertEqual(lab.qualified_release(), re.search(r'Qualified support covers Pi (\d+\.\d+\.\d+) only', page)[1])
 
 
 class SettingTests(Machine):
@@ -209,51 +248,51 @@ class SettingTests(Machine):
                 variables = {'PI_LAB_IMAGE': other} if layer == 'PI_LAB_IMAGE' else {}
                 if not variables:
                     self.saved_default(other)
-                done = self.pi('ensure-image', '--pi-version', QUALIFIED, **variables)
+                done = self.pi('ensure-image', '--pi-version', OLDER, **variables)
                 receipt = json.loads(done.stdout)
-                self.assertEqual(receipt['reference'], NAME + QUALIFIED)
-                self.assertEqual(self.names(), {other: NEWEST, NAME + QUALIFIED: QUALIFIED})
+                self.assertEqual(receipt['reference'], NAME + OLDER)
+                self.assertEqual(self.names(), {other: NEWEST, NAME + OLDER: OLDER})
                 origin = layer if variables else str(Path(self.environment['PI_LAB_CONFIG_DIR']) / 'defaults.json')
-                self.assertIn(f'{origin} sets image to {other}, a name for Pi {NEWEST}. Pi {QUALIFIED} goes under '
-                              f'{NAME}{QUALIFIED}; {other} and that setting stay, so pass --image {NAME}{QUALIFIED} to later '
+                self.assertIn(f'{origin} sets image to {other}, a name for Pi {NEWEST}. Pi {OLDER} goes under '
+                              f'{NAME}{OLDER}; {other} and that setting stay, so pass --image {NAME}{OLDER} to later '
                               'commands.', done.stderr)
 
     def test_an_image_under_such_a_name_that_holds_the_release_is_reused_not_built(self):
-        self.have(NAME + NEWEST, QUALIFIED)  # as an earlier version could leave it
-        done = self.pi('ensure-image', '--pi-version', QUALIFIED, '--policy', 'reuse', PI_LAB_IMAGE=NAME + NEWEST)
+        self.have(NAME + NEWEST, OLDER)  # as an earlier version could leave it
+        done = self.pi('ensure-image', '--pi-version', OLDER, '--policy', 'reuse', PI_LAB_IMAGE=NAME + NEWEST)
         receipt = json.loads(done.stdout)
-        self.assertEqual((receipt['action'], receipt['alias']), ('reused', NAME + QUALIFIED))
+        self.assertEqual((receipt['action'], receipt['alias']), ('reused', NAME + OLDER))
         self.assertEqual(fake_docker.read_lines(self.state / 'builds.jsonl'), [])
 
     def test_a_name_that_says_no_release_is_still_built_under_and_the_change_is_said(self):
         self.have('my-image:1', NEWEST)
-        done = self.pi('ensure-image', '--pi-version', QUALIFIED, PI_LAB_IMAGE='my-image:1')
-        self.assertEqual(self.names(), {'my-image:1': QUALIFIED})
-        self.assertIn(f'my-image:1 holds Pi {NEWEST} now; this build gives the name to an image of Pi {QUALIFIED}.',
+        done = self.pi('ensure-image', '--pi-version', OLDER, PI_LAB_IMAGE='my-image:1')
+        self.assertEqual(self.names(), {'my-image:1': OLDER})
+        self.assertIn(f'my-image:1 holds Pi {NEWEST} now; this build gives the name to an image of Pi {OLDER}.',
                       done.stderr)
 
     def test_quickstart_says_which_saved_default_it_replaced(self):
-        line = f'The saved default image was {NAME}{QUALIFIED} and is now {NAME}{NEWEST}.'
-        self.have(NAME + QUALIFIED, QUALIFIED)
-        self.saved_default(NAME + QUALIFIED)
+        line = f'The saved default image was {NAME}{OLDER} and is now {NAME}{NEWEST}.'
+        self.have(NAME + OLDER, OLDER)
+        self.saved_default(NAME + OLDER)
         done = self.quickstart('--yes')
         self.assertEqual(done.stdout.splitlines().count(line), 1, done.stdout)
         self.assertEqual(self.saved_default(), NAME + NEWEST)
         self.assertNotIn('saved default image was', self.quickstart('--yes').stdout)  # nothing is replaced again
-        self.saved_default(NAME + QUALIFIED)
+        self.saved_default(NAME + OLDER)
         document = json.loads(self.quickstart('--yes', '--format', 'json').stdout)
         self.assertEqual(document['steps'][3]['detail']['notes'], [line])
 
     def test_quickstart_says_when_a_variable_keeps_another_image_for_later_commands(self):
-        other = NAME + QUALIFIED
-        self.have(other, QUALIFIED)
+        other = NAME + OLDER
+        self.have(other, OLDER)
         done = self.quickstart('--yes', PI_LAB_IMAGE=other)
         line = (f'PI_LAB_IMAGE makes run and delegate take {other}, not {NAME}{NEWEST}: pass --image {NAME}{NEWEST} '
                 'to them, or remove that setting.')
         self.assertEqual(done.stdout.splitlines().count(line), 1, done.stdout)
         self.assertEqual(self.ran_on(), {NEWEST})
         session = session_of(done)
-        self.assertEqual(self.run_and_delegate(session, PI_LAB_IMAGE=other), {QUALIFIED})  # what the line says
+        self.assertEqual(self.run_and_delegate(session, PI_LAB_IMAGE=other), {OLDER})  # what the line says
         advised = next(row.split('Next: ')[-1].strip() for row in done.stdout.splitlines() if ' run --project DIR' in row)
         self.shell(advised.replace('DIR', shlex.quote(str(self.project))).replace('pi-plan.json', shlex.quote(str(PLAN))),
                    PI_LAB_IMAGE=other, PI_LAB_SESSION=session)
@@ -284,8 +323,8 @@ class PrintedCommandTests(Machine):
         return done
 
     def test_in_text_it_confirms_the_session_of_the_caller_and_keeps_the_release(self):
-        done = self.paste('--pi-version', QUALIFIED, format_json=False)
-        self.assertEqual(self.names(), {NAME + QUALIFIED: QUALIFIED})
+        done = self.paste('--pi-version', OLDER, format_json=False)
+        self.assertEqual(self.names(), {NAME + OLDER: OLDER})
         self.assertIn('7/7 run: PASS', done.stdout)
 
     def test_in_json_it_confirms_the_session_of_the_caller(self):
