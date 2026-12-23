@@ -204,7 +204,7 @@ class AutomationPage(unittest.TestCase):
         named = [name for row in rows for name in ticks(row[0])]
         self.assertEqual(set(named), set(outcomes.VERDICT_OUTCOMES))
         repeated = sorted({name for name in named if named.count(name) > 1})
-        self.assertEqual(repeated, ['agent_incomplete'], 'only the interrupted row and the model row may repeat')
+        self.assertEqual(repeated, [])
         for row in rows:
             self.assertTrue(clean(row[1]), row)
 
@@ -217,14 +217,9 @@ class AutomationPage(unittest.TestCase):
         for name in passing:
             self.assertIn(name, {'host-admission-busy', 'experiment-busy', 'project-busy', 'run-busy'})
 
-    def test_the_preflight_reasons_are_the_four_the_preflight_command_sets(self):
-        source = read(ROOT / 'scripts' / 'pi_lab.py')
-        body = source[source.index('def preflight_only(args):'):source.index('def find_run_dir(args)')]
-        assigned = set(re.findall(r"reason='([a-z-]+)'", body))
+    def test_the_preflight_reasons_are_the_codes_a_preflight_can_read_from_its_container(self):
         listed = [name for row in table(self.text, 'reason') for name in ticks(row[0])]
-        self.assertEqual(sorted(listed), sorted(['endpoint-unreachable', 'endpoint-auth-failed', 'model-not-found',
-                                                 'endpoint-redirected']))
-        self.assertEqual(assigned, set(listed))
+        self.assertEqual(sorted(listed), sorted(lab.PREFLIGHT_REASONS))
 
     def test_the_verdict_fields_list_the_attributions_phases_and_schema_of_the_code(self):
         fields = {clean(row[0]): row[1] for row in table(self.text, 'Field')}

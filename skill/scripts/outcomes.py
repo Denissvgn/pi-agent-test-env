@@ -175,7 +175,10 @@ BLOCKED_INFRASTRUCTURE=reasons.codes_with(reasons.INFRASTRUCTURE)
 # Reason codes that name the model endpoint; either spelling of the separator is read.
 ENDPOINT_REASONS={'endpoint-unreachable':'endpoint_unreachable','endpoint-auth-failed':'endpoint_auth_failed',
                   'endpoint-error':'endpoint_error','chat-failed':'endpoint_error',
-                  'endpoint-redirected':'endpoint_error'}
+                  'endpoint-redirected':'endpoint_error','preflight-failed':'endpoint_error'}
+# What a preflight can find wrong in the endpoint file although the server answered: before any agent such a run is
+# blocked, as the caller has to act.
+PREFLIGHT_INPUT_REASONS=('model-not-found','context-too-small')
 LIMIT_OUTCOMES={'turn_limit':'turn_limit','token_limit':'token_limit','repeated_tool_call':'repeated_tool_call',
                 'timeout':'agent_timeout','log_limit':'log_limit'}
 INFRASTRUCTURE_PHASES={'image':'image','preflight':'preflight','setup':'setup','agents':'agent','finished':'check'}
@@ -214,6 +217,17 @@ def _trace(process):
 def _completed(process):
     evidence=_section(process,'evidence')
     return evidence.get('completion_verified',evidence.get('agent_invocation_verified')) is True
+
+
+def _stopped_on_request(process):
+    """An interrupt that was asked for reached the agent of this stage before it had finished.
+
+    An agent that had ended by itself, well or not, was not stopped: its trace is settled without an abort."""
+    if not process.get('interrupts_applied') or _completed(process):return False
+    trace=_trace(process)
+    if not _section(trace,'events').get('agent_settled'):return True
+    return ('aborted' in (trace.get('unsuccessful_messages') or [])
+            or 'Pi settled with aborted work; no clean completion' in (trace.get('policy_errors') or []))
 
 
 def _provider_errors(process):
@@ -276,7 +290,8 @@ def _derive(record):
     endpoint=ENDPOINT_REASONS.get((code or '').replace('_','-')) if infra.get('status')=='failed' else None
     stage=_text(last.get('stage')) or ''
     preflight=(infra.get('status')=='failed' and failed_process and last.get('kind')=='preflight'
-               and (stage=='preflight' or stage.startswith('preflight-')))
+               and (stage=='preflight' or stage.startswith('preflight-'))
+               and not (prelaunch and code in PREFLIGHT_INPUT_REASONS))
     lost=trigger=='controller_lost' or code=='controller_lost' or 'controller_interruption' in record
     setup=prelaunch and failed_process and infra.get('phase')=='setup'
     # 2. Blocked before any agent stage was launched.
@@ -287,7 +302,8 @@ def _derive(record):
         return 'infrastructure_fault','cleanup',_label(unconfirmed) or _text(last.get('stage')) or _label((agents or [None])[-1]),'cleanup_error'
     # 4. The model endpoint: a failed preflight, or provider errors the retry policy did not absorb.
     if endpoint or preflight:
-        return endpoint or 'endpoint_error','preflight',stage if preflight else latest('preflight'),code if endpoint else reason
+        named=endpoint or code in PREFLIGHT_INPUT_REASONS
+        return endpoint or 'endpoint_error','preflight',stage if preflight else latest('preflight'),code if named else reason
     provider=next((row for row in agents if _provider_errors(process(row))>0 and not _completed(process(row))),None)
     if provider is not None:
         return 'endpoint_error','agent',_label(provider),_provider_failure_reason(process(provider)) or _text(process(provider).get('termination_reason')) or reason
@@ -300,7 +316,9 @@ def _derive(record):
         return 'infrastructure_fault',phase,latest(phase),code
     for phase,rows in (('agent',agents),('check',checks)):
         for row in rows:
-            fault=next((name for name in SUPERVISOR_FAULTS if process(row).get(name)),None)
+            # A stage that an interrupt stopped may have no session to continue from: the interrupt is its cause.
+            fault=next((name for name in SUPERVISOR_FAULTS if process(row).get(name)
+                        and not (name=='recovery_error' and _stopped_on_request(process(row)))),None)
             if fault:return 'infrastructure_fault',phase,_label(row),fault
     unstarted=next((row for row in checks if _unstarted(process(row)) and not _target_missing(row)),None)
     if unstarted is not None:return 'infrastructure_fault','check',_label(unstarted),'check_not_started'
@@ -327,16 +345,22 @@ def _derive(record):
     # 9. Protected inputs changed.
     if _section(record,'protected_inputs').get('status')=='changed':
         return 'protected_input_changed','agent',_label(agents[0]) if len(agents)==1 else None,'protected_inputs_changed'
-    # 10. The agent process ended without a verified completion.
-    if launched and invocation.get('status') not in ('verified','recovered'):
+    # 10. An interrupt that a person or program asked for stopped the agent.
+    unfinished=launched and invocation.get('status') not in ('verified','recovered')
+    stopped=next((row for row in agents if _stopped_on_request(process(row))),None)
+    if unfinished and stopped is not None:return 'cancelled','agent',_label(stopped),'interrupted'
+    # 11. The agent process ended without a verified completion.
+    if unfinished:
         open_stage=next((row for row in agents if not _completed(process(row))),None)
-        return 'agent_incomplete','agent',_label(open_stage) or _label((agents or [None])[-1]) or latest('agent'),reason
+        # An interrupt that came after the agent had ended by itself is not what stopped it.
+        ended='process_error' if reason=='interrupted' else reason
+        return 'agent_incomplete','agent',_label(open_stage) or _label((agents or [None])[-1]) or latest('agent'),ended
     unreported=next((row for row in _rows(_section(record,'application_completion'),'stages')
                      if row.get('status') in ('incomplete','invalid')),None)
     if launched and unreported is not None:
         owner=next((row for row in agents if row.get('name')==unreported.get('stage')),None)
         return 'agent_incomplete','agent',_label(owner),'application_completion_'+unreported['status']
-    # 11. A check ran and failed, or the agent removed what the check needs.
+    # 12. A check ran and failed, or the agent removed what the check needs.
     missing=next((row for row in checks if _target_missing(row)),None)
     if missing is not None or scoring.get('reason')=='check-target-missing':
         return 'check_failed','check',_label(missing),'check-target-missing'
@@ -344,7 +368,7 @@ def _derive(record):
     if scoring.get('status')=='completed' and task in ('fail','partial'):
         failing=next((row for row in checks if _section(row,'scorer').get('task_status') in ('fail','partial')),None)
         return 'check_failed','check',_label(failing),'task_'+task
-    # 12. The pass outcomes follow the sealed status.
+    # 13. The pass outcomes follow the sealed status.
     passed={'PASS':'pass','RECOVERED':'pass_recovered','ASSISTED':'pass_assisted'}.get(record.get('status'))
     if passed:return passed,None,None,reason
     # A failed gate that no row names is never billed to the model.

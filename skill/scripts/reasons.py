@@ -328,8 +328,8 @@ TABLE = (
            'The filesystem isolation probe failed in the selected image.',
            ('Read boundary/stderr.log in the evidence directory; select an image and Docker engine '
             'that pass the isolation probe.')),
-    Reason('preflight-failed', CONFIGURATION,
-           'The model endpoint preflight stage failed.',
+    Reason('preflight-failed', ENDPOINT,
+           'The model endpoint preflight failed, and no other code names the cause.',
            ('Read preflight/stderr.log in the evidence directory, check the endpoint with `env '
             'check`, then re-run; no fallback model is used.')),
     Reason('browser-probe-failed', CONFIGURATION,

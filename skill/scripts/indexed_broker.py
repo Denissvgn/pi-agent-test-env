@@ -20,7 +20,10 @@ def preflight(args,lab):
     except Exception as exc:
         attempt.fail(exc);report=attempt.finalize()
         import json
-        print(json.dumps(report));return 2
+        print(json.dumps(report))
+        # Not for the preflight that an indexed health check runs inside another command.
+        if lab.json_output() and lab.OUTPUT['op']=='preflight':lab.emit_failure(exc,exit_code=2)
+        return 2
 
 
 def health(args,catalog):

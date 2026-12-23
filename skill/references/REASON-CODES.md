@@ -43,7 +43,7 @@ and paste the output between the markers.
 
 With `--format json` (every command that has the option: `run`, `smoke`, `preflight`,
 `doctor`, `ensure-image`, `env`, `status`, `delegate`, `quickstart`, `diff`, `apply`,
-`runs` and `defaults show`), a failure is exactly one JSON object on stderr, except
+`runs`, `defaults show` and `validate-experiment`), a failure is exactly one JSON object on stderr, except
 where the list below says otherwise, with the fields
 `status`, `reason`, `phase`, `message`, `remedy` and `exit_code`, carrying the code
 and remedy of this table. The stdout of `run`, `smoke`, `preflight`, `doctor` and
@@ -67,13 +67,13 @@ A refusal is documented on stdout and on stderr (`run`, `smoke`, `preflight`, `e
 whose report is its one document with its `status` and every failed check with its reason and
 remedy, and every `env` command, whose document carries `state` and `reason` and whose exit
 codes are 2, 10, 11 and 12; `env new-session` and `env path` print one bare value) or on stderr
-only (`status`). A usage error adds a document on stdout only for `doctor`, `ensure-image`,
+only (`status` and `validate-experiment`). A usage error adds a document on stdout only for `doctor`, `ensure-image`,
 `preflight`, `smoke`, `run` and `delegate`.
 A signal (SIGINT, SIGTERM, SIGHUP, SIGQUIT) that stops a command under `--format json` ends it with exit
 code 130, the failure object with status `INTERRUPTED`, reason `interrupted` and exit code 130 on stderr, and,
 for the commands that have a document on a usage error, `diff`, `apply` and `runs`, that document (unless it
-printed it already) with the same status and reason; `env`, `status`, `quickstart` and `defaults show` leave
-the object only. This holds for every command except a run that has started: `run`, `smoke` and `delegate`
+printed it already) with the same status and reason; `env`, `status`, `quickstart`, `defaults show` and
+`validate-experiment` leave the object only. This holds for every command except a run that has started: `run`, `smoke` and `delegate`
 seal it as `INTERRUPTED`, exit with code 2 and print one document and no failure object, as the run
 documents say. The `run_result` of an interrupted run has therefore two shapes: sealed, `INTERRUPTED` with
 exit code 2, for a run that had started; unsealed, `INTERRUPTED` with exit code 130, `infrastructure.reason` `interrupted` and
@@ -204,7 +204,7 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `path-inside-project` | configuration | A path the runner owns (lock file, control or runtime directory) lies inside the project, where agents could change it. | Keep the lock file, the secret store and the evidence directory outside the project; pass a path outside it with --lock-file, --secrets-dir or --results-dir. |
 | `path-unsupported` | configuration | A path contains a comma or a newline, which Docker bind specifications cannot carry. | Move the project or evidence directory to a path without commas or newlines. |
 | `platform-unsupported` | configuration | The selected platform is neither linux/arm64 nor linux/amd64, or the host is native Windows. | Pass --platform linux/arm64 or linux/amd64, matching the Docker daemon and the image. On Windows, run the command inside WSL 2. |
-| `preflight-failed` | configuration | The model endpoint preflight stage failed. | Read preflight/stderr.log in the evidence directory, check the endpoint with `env check`, then re-run; no fallback model is used. |
+| `preflight-failed` | endpoint | The model endpoint preflight failed, and no other code names the cause. | Read preflight/stderr.log in the evidence directory, check the endpoint with `env check`, then re-run; no fallback model is used. |
 | `project-busy` | infrastructure | Another apply is writing to this project. | Wait until the other apply has ended, then try again. |
 | `project-changed` | configuration | The project is not in the state that the run copied. | Restore the state that the run started from, for example with your version control, or run the plan again on the project as it is now. A change that was already applied reports this too. |
 | `project-invalid` | configuration | The --project path is not a directory. | Pass the project directory with --project. |
