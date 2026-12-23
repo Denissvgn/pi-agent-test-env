@@ -96,6 +96,7 @@ class SuccessTests(unittest.TestCase):
         self.assertEqual(receipt['release_contract']['release'], BASE_RELEASE)
         self.assertEqual(receipt['repo_digests'], ['my-project-agent@' + BUILT_ID])
         self.assertIn('admitted base', receipt['qualification_note'])
+        self.assertNotIn('name_note', receipt)
         self.assertEqual(case.images(), {ADMITTED: BASE_ID, NEW: BUILT_ID})
 
         # What was exported is the admitted image by id, and the build got its manifest as pi-base and no
@@ -110,6 +111,21 @@ class SuccessTests(unittest.TestCase):
         self.assertEqual(build['index']['manifests'][0]['digest'], digest)
         self.assertIn('layout/blobs/sha256/' + digest.split(':')[1], build['files'])
         self.assertNotIn('image.tar', build['files'])
+
+    def test_a_name_that_moves_from_an_image_of_another_release_is_said_in_text_and_in_json(self):
+        old = 'sha256:' + 'e' * 64
+        sentence = f'{NEW} now names an image of Pi {BASE_RELEASE}; it held Pi 1.2.0 before.'
+        for form in ('json', 'text'):
+            with self.subTest(format=form):
+                case = Case(self)
+                case.seed({NEW: old})
+                (case.state / 'labels.json').write_text(json.dumps({old: {pi_lab.PI_VERSION_LABEL: '1.2.0'}}))
+                argv = case.argv() if form == 'json' else [word for word in case.argv() if word not in ('--format', 'json')]
+                done = fake_docker.run_command_line(argv, home=case.home, environment=case.environment)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(json.loads(done.stdout)['name_note'], sentence)
+                self.assertEqual(json.loads(case.receipt.read_text())['name_note'], sentence)
+                self.assertEqual(done.stderr.count(sentence), 0 if form == 'json' else 1, done.stderr)
 
     def test_the_build_keeps_the_limits_and_the_pinned_buildkit_of_every_build(self):
         case = Case(self)

@@ -22,7 +22,9 @@ LONE_OPTIONS = {
     'Rules for the parent': {'--allow-failed': ['apply'], '--endpoint': ['run'], '--in-place': ['run'],
                              '--platform': ['run'], '--yes': ['quickstart']},
     'Setup once (environment gate)': {'--base-url': ['quickstart'], '--host-gateway': ['env save'],
-                                      '--image-input': ['env save'], '--no-auth': ['quickstart', 'env save'],
+                                      '--image-input': ['env save'], '--model': ['quickstart'],
+                                      '--no-auth': ['quickstart', 'env save'],
+                                      '--pi-version': ['quickstart', 'ensure-image'],
                                       '--reasoning-level': ['env save'], '--yes': ['quickstart']},
     'Delegate one task': {'--apply': ['delegate'], '--check': ['delegate'], '--format': ['delegate'],
                           '--protect': ['delegate'], '--run': ['status']},
@@ -30,6 +32,8 @@ LONE_OPTIONS = {
     'Controls and recovery': {'--retry-trial': ['experiment-resume']},
     'Read and report': {'--agent-text': ['report'], '--check': ['apply'], '--yes': ['runs prune']},
 }
+# Named twice in their section, all others once: an option that changes into another listed one is noticed too.
+TWICE = {('Setup once (environment gate)', '--no-auth'), ('Setup once (environment gate)', '--yes')}
 
 
 def command_options():
@@ -82,11 +86,15 @@ class SkillPageTests(unittest.TestCase):
 
     def test_every_command_and_option_in_the_text_exists(self):
         commands = command_options()
-        lone = set()
+        lone = collections.Counter()
         for section in re.split(r'^## ', BLOCK.sub('', PAGE), flags=re.MULTILINE):
             title = section.partition('\n')[0]
             for span in re.findall(r'`([^`\n]+)`', section):
                 words = span.split()
+                runner = next((end for end, word in enumerate(words, 1) if word.strip('"').endswith('pi_lab.py')), 0)
+                words = words[runner:]
+                if not words:
+                    continue
                 command = command_of(words, commands)
                 options = [word for word in words if word.startswith('--')]
                 if command:
@@ -94,8 +102,11 @@ class SkillPageTests(unittest.TestCase):
                         self.assertEqual([option for option in options if option not in commands[command]], [])
                 elif words[0].startswith('--'):
                     lone.update((title, option) for option in options)
+                else:
+                    self.assertFalse(runner, f'unknown command: {span}')
         # Exactly the listed ones: an option that changes into another one, known elsewhere, is noticed.
-        self.assertEqual(lone, {(title, option) for title, options in LONE_OPTIONS.items() for option in options})
+        self.assertEqual(lone, collections.Counter({(title, option): 2 if (title, option) in TWICE else 1
+                                                    for title, options in LONE_OPTIONS.items() for option in options}))
         for title, options in LONE_OPTIONS.items():
             for option, about in options.items():
                 for name in about:
@@ -106,6 +117,7 @@ class SkillPageTests(unittest.TestCase):
         # The tests of the blocks read bash fences only: a command in any other fence would go unchecked.
         fences = [line for line in PAGE.splitlines() if line.lstrip().startswith(('```', '~~~'))]
         self.assertEqual(fences, ['```bash', '```'] * (len(fences) // 2))
+        self.assertNotRegex(BLOCK.sub('', PAGE), r'(?m)^ {4,}.*pi_lab\.py', 'an indented block is not read either')
 
     def test_every_block_runs_on_its_own(self):
         # A harness shell keeps no variable between calls, the platform depends on the host, and storing a key

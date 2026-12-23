@@ -464,6 +464,11 @@ class Switch(Isolated):
         self.assertEqual([env['PI_LAB_NO_DEFAULTS'] for env in popen], ['1', '1'])
 
 
+def tagged(command):
+    """The `docker image tag` calls of a mock of pi_lab.command."""
+    return [call.args[0] for call in command.call_args_list if call.args[0][:3] == ['docker', 'image', 'tag']]
+
+
 class ReusedImage(Isolated):
     def test_a_reused_image_of_another_release_is_not_named_after_the_newest(self):
         probed = {'id': 'sha256:unit', 'capabilities': contract_fixture.capabilities(pi='0.87.1')}
@@ -473,7 +478,7 @@ class ReusedImage(Isolated):
                 mock.patch.object(pi_lab, 'probe_image', side_effect=[pi_lab.LabError('missing'), probed]), \
                 mock.patch.object(pi_lab, 'command') as tag:
             receipt = pi_lab.ensure_image(args)
-        tag.assert_called_once_with(['docker', 'image', 'tag', 'sha256:unit', 'pi-agent-tests:core-0.87.1'])
+        self.assertEqual(tagged(tag), [['docker', 'image', 'tag', 'sha256:unit', 'pi-agent-tests:core-0.87.1']])
         self.assertEqual(receipt['alias'], 'pi-agent-tests:core-0.87.1')
 
     def test_the_newest_release_and_a_named_image_keep_the_name_that_was_asked_for(self):
@@ -488,7 +493,7 @@ class ReusedImage(Isolated):
                         mock.patch.object(pi_lab, 'admit_image', return_value={'release': release}), \
                         mock.patch.object(pi_lab, 'command') as tag:
                     pi_lab.ensure_image(args)
-                tag.assert_called_once_with(['docker', 'image', 'tag', 'sha256:unit', wanted])
+                self.assertEqual(tagged(tag), [['docker', 'image', 'tag', 'sha256:unit', wanted]])
 
 
 class Truth(Isolated):

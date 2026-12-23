@@ -288,7 +288,11 @@ name, or another trusted name given with `--reuse`), `built` (`--policy build`, 
 - `release_contract`: `release`, `id`, `revision`, `sha256` of the Pi release the image carries;
 - `image_contract`: `schema`, `uids`, `default_user`, `clauses` (each `passed` or `failed`), `violations`, and
   `unobserved` (true when the probe reported no observation for the contract, so no clause could be judged);
-- `package_list_sha256`.
+- `package_list_sha256`;
+- `qualification_note`, a sentence, on a `layered` receipt and on a receipt whose Pi release is not the qualified one;
+- `name_note`, a sentence, when the command moved an existing name away from an image whose version label or probe
+  names another Pi release, or from one whose release cannot be read, or when Docker did not say what had the name.
+  If the command then fails or is interrupted, the sentence is in the `message` on stderr.
 
 A built receipt also has `base_image`, `base_digest` and `buildkit`. A layered receipt has `from_image` with
 `reference`, `id` and `repo_digests`. `--receipt FILE` writes the receipt to that file and overwrites an existing

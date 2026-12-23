@@ -40,14 +40,20 @@ The Operation SDK and the owner-cleanup helpers are experimental and have their 
 
 The newest reviewed Pi release is 1.11.0. It is reviewed, not yet qualified: no campaign has run on it. The one release that is qualified is 1.5.2. The built-in image name and `quickstart` follow the newest reviewed release.
 
-To work with the qualified release, build or reuse an image under its own name. `--pi-version` is an option of `ensure-image` only:
+To work with the qualified release, name it to `quickstart`:
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --image pi-agent-tests:core-1.5.2 --pi-version 1.5.2
+python3 "$SKILL_DIR/scripts/pi_lab.py" quickstart --base-url http://host.docker.internal:8000/v1 --pi-version 1.5.2
+```
+
+It uses and saves the image `pi-agent-tests:core-1.5.2`, so `run` and `delegate` take it, and says so when that replaces another saved default. Without `--pi-version` it takes the newest release, also after a run with it. To get only the image:
+
+```bash
+python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --pi-version 1.5.2
 export PI_LAB_IMAGE=pi-agent-tests:core-1.5.2
 ```
 
-The variable makes `doctor`, `preflight`, `smoke` and `run` in that shell use the image, above every saved default. `quickstart` cannot select an earlier release: it takes the newest one and saves its image as `image` in the user `defaults.json`, replacing what was there. To set the saved default back, open the file that `pi_lab.py defaults show` names as the user file, set `"image": "pi-agent-tests:core-1.5.2"` and keep the other keys. Do this again after every `quickstart`.
+The variable makes `doctor`, `preflight`, `smoke`, `run` and `delegate` in that shell use the image, above every saved default. `ensure-image --pi-version` without `--image` names the image `pi-agent-tests:core-RELEASE`, also when `PI_LAB_IMAGE` or a saved `image` is a name for another release; that name stays as it is. A name with a registry in front, such as `localhost:5000/pi-agent-tests:core-1.5.2`, counts as your own name, and a name given with `--image` is taken as it is.
 
 Earlier reviewed releases (0.87.1, 1.2.0 and 1.5.2) stay selectable with their reviewed contracts. 0.87.1 and 1.2.0 are not qualified again, and no removal is scheduled. A release that has no reviewed contract is refused; nothing is substituted for it. The contracts are in [PI-COMPATIBILITY.md](PI-COMPATIBILITY.md), [PI-1.2.0.md](PI-1.2.0.md), [PI-1.5.2.md](PI-1.5.2.md) and [PI-1.11.0.md](PI-1.11.0.md).
 
