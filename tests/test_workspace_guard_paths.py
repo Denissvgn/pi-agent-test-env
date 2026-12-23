@@ -71,6 +71,18 @@ ENTRY_WRITERS = ('rm {}', 'rm -f {}', 'mv src/a.txt {}', 'ln -sfn src/a.txt {}',
 BYTE_LINKS = {'/workspace/x\xff': '/elsewhere/a.txt', '/workspace/l.txt': 'x\xff', '/workspace/d\xff': '/elsewhere',
               '/workspace/m.txt': 'd\xff/a.txt', '/workspace/n.txt': 'src/a.txt'}
 
+# Scripts inside $'...', each given to every one of these shells. The workspace holds a link `\u00e9` to the
+# outbox, whose name is written in each of these ways.
+SHELLS = ('bash -c {}', 'sh -c {}', 'eval {}', 'trap {} EXIT', 'bash <<< {}', 'find . -maxdepth 0 -exec sh -c {} \\;')
+SPELLINGS = ('\u00e9', r'\u00e9', r'\U000000e9', r'\xc3\xa9', r'\303\251')
+NESTED = ('echo x > {}/f', r'rm {}/f\n:', 'touch {}/f # done', 'mv a {}/f;', r'touch {0}/f # {0}', r'# {0}\ntouch {0}/f', ': {0}; touch {0}/f',
+          r'cat <<{0}\nq\n{0}\ntouch {0}/f')
+# Other text that cannot be told, in front of a comment, and a here-document whose end word is a single byte.
+NESTED_DOUBTS = (r'touch \u00f1/f # done', r'touch \xff/f # done', r'touch \351/f\n:', r'touch a\x00 # done', r'touch a\cA # done', r'touch a\xq # done',
+                 r'cat <<\u00e9\nq\n\u00e9\ntouch o/f',
+                 'cat <<\\u00e9\\nq\\n\u00e9\\ntouch \\xc3\\xa9/f', 'cat <<\\u00e9\\nq\\n\u00e9\\ntouch o/f', r'cat <<\xe9\n\xff\n"\n\xe9\ntouch o/f # "')
+NESTED_INSIDE = (r'# caf\u00e9\necho x > src/b', r'echo "caf\u00e9" > src/b # \u00e9', r'cat <<\u00e9\nq\n\u00e9\ntouch src/b', r': \xff; touch src/b\n# \xff')
+
 
 def container(links):
     """JavaScript that shows the guard these links, whose names and targets are bytes written as latin-1, and the
@@ -181,6 +193,27 @@ console.log(JSON.stringify(['write', 'edit'].flatMap((toolName) => ['~/a.txt', '
                                  ('cd -P src && touch a', False), ('env -C src touch a', False)):
             with self.subTest(command=command):
                 self.assertEqual(judged([command], '/workspace', links), [blocked])
+
+    def test_a_script_inside_quotes_is_judged_with_every_character_at_its_place(self):
+        links = {('/workspace/' + name).encode().decode('latin-1'): '/opt/pi-control/outbox' for name in ('o', '\u00e9', '\\\U0001f600')}
+        cases = [(shell.format("$'" + script + "'"), blocked) for shell in SHELLS for blocked, scripts in (
+            (True, [script.format(name) for script in NESTED for name in SPELLINGS]), (True, NESTED_DOUBTS), (False, NESTED_INSIDE)) for script in scripts]
+        cases += [("bash -c $'eval $\\'touch \\\\u00e9/f # done\\''", True), ("cat <<$'\\u00e9'\nq\n\u00e9\ntouch o/f", True), ("touch $'\\\U0001f600/f'", True)]
+        for (command, blocked), answer in zip(cases, judged([command for command, _ in cases], '/workspace', links), strict=True):
+            with self.subTest(command=command):
+                self.assertEqual(answer, blocked)
+
+    def test_the_working_directory_of_a_process_is_not_followed(self):
+        for place in ('/proc/self/cwd', '/proc/7/cwd', '/proc/7/task/8/cwd'):
+            for command, blocked in ((f'touch {place}/a', True), (f'touch {place}x/a', False)):
+                with self.subTest(command=command):
+                    self.assertEqual(judged([command], '/workspace'), [blocked])
+
+    def test_a_word_too_long_for_a_path_is_data_unless_it_names_a_protected_folder(self):
+        for start, blocked in (('/9j/', False), ('/opt/', True)):
+            for length in (100, 5000):
+                with self.subTest(start=start, length=length):
+                    self.assertEqual(judged([f"python3 -c \"open('b', 'w').write('{start}{'A' * length}')\""], '/workspace'), [blocked])
 
     def test_a_copy_into_a_folder_is_judged_by_the_name_that_it_gets_there(self):
         for command, blocked in (('cp src/a.txt d', True), ('cp -t d src/a.txt', True), ('cp src/b.txt src/a.txt d/', True), ('cp src/b.txt d', False)):

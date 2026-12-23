@@ -32,8 +32,8 @@ when another spelling that Pi may open leads outside. Both checks judge a symbol
 leads to, also when nothing exists there yet; the Bash check also looks at every step on the way. A path is
 refused when nobody can tell where it leads: through a loop of links, through a link whose target is not
 UTF-8 text, or beyond the 4,095 bytes that the system opens. A link in the workspace to a file under TMPDIR
-is refused as well; name that file directly. The Bash check reads names and links before the command runs, so it
-does not see what the command itself changes.
+is refused as well; name that file directly. The Bash check reads a command without running it, so
+it does not see what the command itself changes, and some commands that write under `/opt` pass it.
 `/opt/pi-control/outbox` is mounted writable, so for the outbox that check is
 the only in-container guard. It is not general confinement: a script file or any
 program the agent runs can write any writable mount. Path checks alone are not race-proof host patching.

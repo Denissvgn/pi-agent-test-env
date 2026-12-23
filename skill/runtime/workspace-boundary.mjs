@@ -143,7 +143,8 @@ function isWritableName(targetPath, cwd, workspaceRoot, tmpDir) {
 // ---------------------------------------------------------------------------
 
 const UNKNOWN = "\u0001"; // stands for an expansion whose value is not known
-const UNREADABLE = "\u0002"; // stands for quoted bytes that are not text, or that depend on the locale
+const UNREADABLE = "\u0002"; // follows quoted bytes that are not text, or that depend on the locale
+const quoting = { reading: "marked", doubt: false }; // how $'...' is read now, and whether a mark was due
 const MAX_DEPTH = 12;
 const MAX_CANDIDATES = 1024;
 
@@ -310,36 +311,49 @@ class ShellParser {
 
   parseAnsiC() {
     const s = this.s;
+    let out = "";
     let bytes = "";
-    let readable = true;
+    const units = quoting.reading === "units";
+    const add = (text) => { bytes += units ? text : toBytes(text); };
+    // Each mark stays where the doubt is: a nested shell script takes the text apart.
+    const flush = (doubt) => {
+      const text = Buffer.from(bytes, "latin1");
+      const broken = !units && !isUtf8(text);
+      const mark = quoting.reading === "marked" ? UNREADABLE : "";
+      out += (units ? bytes : broken ? text.toString().replaceAll("\ufffd", "\ufffd" + mark) : text.toString()) + (doubt ? mark : "");
+      quoting.doubt ||= broken || doubt;
+      bytes = "";
+    };
     const map = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
     while (this.i < s.length) {
       const ch = String.fromCodePoint(s.codePointAt(this.i));
       if (ch === "'") {
         this.i++;
-        const text = Buffer.from(bytes, "latin1");
-        return text.toString() + (readable && isUtf8(text) ? "" : UNREADABLE);
+        flush(false);
+        return out;
       }
       if (ch !== "\\" || this.i + 1 >= s.length) {
-        bytes += toBytes(ch);
+        add(ch);
         this.i += ch.length;
         continue;
       }
-      const n = s[this.i + 1];
+      const n = String.fromCodePoint(s.codePointAt(this.i + 1));
       const code = /^(?:x([0-9a-fA-F]{1,2})|([0-7]{1,3})|[uU]([0-9a-fA-F]{1,8}))/.exec(s.slice(this.i + 1, this.i + 10));
       if (map[n] !== undefined) {
         bytes += map[n];
         this.i += 2;
       } else if (code) {
         const value = code[3] ? parseInt(code[3], 16) : (code[1] ? parseInt(code[1], 16) : parseInt(code[2], 8)) & 0xff;
-        // NUL ends the text, and how a code point is written depends on the locale.
-        if (value === 0 || (code[3] && value > 0x7f)) readable = false;
+        const wide = code[3] && value > 0x7f;
+        if (wide) add(String.fromCodePoint(Math.min(value, 0x10ffff)));
         else bytes += String.fromCharCode(value);
+        // NUL ends the text, and how a code point is written depends on the locale.
+        if (wide || value === 0) flush(true);
         this.i += 1 + code[0].length;
       } else {
-        if (n === "c" || n === "x") readable = false;
-        bytes += "\\" + toBytes(n);
-        this.i += 2;
+        add("\\" + n);
+        if (n === "c" || n === "x") flush(true);
+        this.i += 1 + n.length;
       }
     }
     throw new ShellParseError("unterminated $' quote");
@@ -1294,9 +1308,16 @@ export function isBlockedCommand(command, cwd = "/workspace", env = process.env)
   // Four readings of the working directory: by name, with $PWD and ~- not known; with links followed first where the
   // command asks for that (cd -P, env -C); with a change to a directory that is not there as a failed one; and the
   // same, but with a pattern as a directory that is there.
-  return ["named", "physical", "failed", "matched"].some((directories) => {
+  const blocked = () => ["named", "physical", "failed", "matched"].some((directories) => {
     const st = { cwd: cwd ? normalizePath(path.resolve(cwd)) : "/workspace", oldpwd: null, stack: [], vars: new Map() };
     return analyzeScript(command, st, { ...ctx, directories });
+  });
+  // A mark refuses the word it is in, but can hide what follows it, as in the end word of a here-document. So a
+  // command with one is also read without marks, and with every byte as a character of its own.
+  quoting.doubt = false;
+  return ["marked", "plain", "units"].some((reading) => {
+    quoting.reading = reading;
+    return (reading === "marked" || quoting.doubt) && blocked();
   });
 }
 
