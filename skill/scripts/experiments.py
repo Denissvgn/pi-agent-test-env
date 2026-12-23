@@ -169,6 +169,10 @@ def validate(path,lab,endpoint_path=None,catalog=None,*,secrets_dir=None,recorde
         name=label(variant['name'])
         if name in seen:raise ExperimentError('Duplicate variant label')
         seen.add(name)
+        if not variant.get('endpoint') and not endpoint_path and not lab_env.present(lab_env.endpoint_path()):
+            raise lab.LabError(f'No saved model environment exists, and variant {name} names no endpoint', 'environment-no-environment',
+                               'Pass --endpoint, or name an endpoint in every variant. To use a saved environment, run '
+                               '`env discover`, let the user choose a model, and `env save`.')
         selected=input_path(base,variant['endpoint']) if variant.get('endpoint') else Path(endpoint_path or lab_env.endpoint_path())
         templates=[];endpoint=lab.load_endpoint(selected,recorded=recorded_endpoints,templates=templates)
         suffix=variant.get('prompt_suffix','')
@@ -398,6 +402,9 @@ def add_parser(sub):
         p.add_argument('--endpoint', help='Use this common endpoint JSON for direct experiments (default: saved environment)')
         p.add_argument('--catalog-dir', help='Use this indexed catalog (default: PI_LAB_CATALOG_DIR or per-user catalog)')
         p.add_argument('--secrets-dir', help='Use this secret store (default: PI_LAB_SECRETS_DIR or per-user store)')
+        if name == 'validate-experiment':
+            p.add_argument('--format', choices=['text', 'json'], default='text',
+                           help='Print a failure as one JSON object on stderr ({text,json}, default: %(default)s)')
         if name == 'experiment-prepare':
             p.add_argument('--experiment-dir', required=True,
                            help='Write the frozen experiment to this new directory (required)')

@@ -57,9 +57,9 @@ case "$*" in
     esac ;;
   *worker.py\ preflight*)
     case "$WRAP_MODE" in
-      preflight_401) echo "Pi: HTTP 401 Unauthorized from the endpoint" >&2; exit 1 ;;
-      preflight_model) echo "Pi: model id not present in the list of the server" >&2; exit 1 ;;
-      preflight_500) echo "Pi: HTTP 500 Internal Server Error from the endpoint" >&2; exit 1 ;;
+      preflight_401) echo "PI_LAB_ERROR: HTTP 401 from /models: Unauthorized" >&2; exit 2 ;;
+      preflight_model) echo "PI_LAB_ERROR: Exact model ID not present in /models: m. No fallback allowed." >&2; exit 2 ;;
+      preflight_500) echo "PI_LAB_ERROR: HTTP 500 from /models: Internal Server Error" >&2; exit 2 ;;
       preflight_sleep) echo $$ > "$FAKE_DOCKER_STATE/preflight.started"; exec /bin/sleep 30 ;;
     esac ;;
   *worker.py\ check*)
@@ -335,9 +335,11 @@ class AutomationFields(unittest.TestCase):
         finally:
             _remove(harness)
 
-    def test_a_failing_preflight_names_its_reason_and_a_run_maps_it_to_endpoint_error(self):
-        cases = {'preflight_401': 'endpoint-auth-failed', 'preflight_model': 'model-not-found'}
-        for mode, reason in cases.items():
+    def test_a_failing_preflight_names_its_reason_and_a_run_gives_the_same(self):
+        cases = {'preflight_401': ('endpoint-auth-failed', 'endpoint_auth_failed', 'endpoint'),
+                 'preflight_model': ('model-not-found', 'blocked', 'configuration'),
+                 'preflight_500': ('endpoint-error', 'endpoint_error', 'endpoint')}
+        for mode, (reason, outcome, attribution) in cases.items():
             with self.subTest(mode=mode):
                 result = self.harness.command('preflight', '--format', 'json', '--results-dir', self.harness.results,
                                               *self.harness.common(), env={'WRAP_MODE': mode})
@@ -345,23 +347,13 @@ class AutomationFields(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(report['reason'], reason)
                 self.assertTrue(report['remedy'])
-                self.assertEqual(report['process']['exit_code'], 1)
-                self.assertIn('Pi:', report['stderr_tail'])
-        run = document(self.harness.run('preflight_401'))
-        self.assertEqual(run['infrastructure']['reason'], 'preflight-failed')
-        self.assertEqual(run['verdict']['outcome'], 'endpoint_error')
-        self.assertEqual(run['verdict']['attribution'], 'endpoint')
-        self.assertEqual(run['verdict']['reason'], 'process_error')
-
-    def test_an_http_500_in_preflight_has_no_reason_no_remedy_and_nothing_on_stderr(self):
-        result = self.harness.command('preflight', '--format', 'json', '--results-dir', self.harness.results,
-                                      *self.harness.common(), env={'WRAP_MODE': 'preflight_500'})
-        report = document(result)
-        self.assertEqual(result.returncode, 2)
-        self.assertFalse(has(report, 'reason'))
-        self.assertFalse(has(report, 'remedy'))
-        self.assertEqual(report['process']['exit_code'], 1)
-        self.assertEqual(result.stderr, '')
+                self.assertEqual(report['process']['exit_code'], 2)
+                self.assertIn('PI_LAB_ERROR:', report['stderr_tail'])
+                self.assertEqual(set(json.loads(result.stderr)), STDERR_KEYS)
+                run = document(self.harness.run(mode))
+                self.assertEqual(run['infrastructure']['reason'], reason)
+                self.assertEqual((run['verdict']['outcome'], run['verdict']['attribution'], run['verdict']['reason']),
+                                 (outcome, attribution, reason))
 
     def test_a_failed_check_is_check_failed_with_model_attribution(self):
         run = document(self.harness.run('check_fail'))
@@ -580,13 +572,15 @@ class AutomationFields(unittest.TestCase):
         self.assertFalse(os.path.lexists(results / 'latest'))
         self.assertFalse((results / run_dir / 'result.json').exists())
 
-    def test_an_interrupted_stage_is_agent_incomplete_with_reason_interrupted(self):
+    def test_an_interrupted_stage_is_cancelled_by_the_operator(self):
         record = copy.deepcopy(self.pass_document)
         record['termination']['reason'] = 'interrupted'
         record['invocation']['status'] = 'not_verified'
+        record['agents'][0]['process'].update(interrupts_applied=['command'], segments=[],
+                                              evidence={'completion_verified': False})
         verdict = outcomes.verdict(record)
         self.assertEqual((verdict['outcome'], verdict['attribution'], verdict['reason']),
-                         ('agent_incomplete', 'model', 'interrupted'))
+                         ('cancelled', 'operator', 'interrupted'))
 
 
 class KilledSupervisor(unittest.TestCase):

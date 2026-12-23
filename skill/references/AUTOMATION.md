@@ -13,8 +13,7 @@ skill. Replace the words in capitals with real values.
 - Ask for JSON: `--format json` on the five commands below and on `diff`, `--json` on `cleanup` and `leftovers`. A
   command then prints its document on stdout; where there is none, stop and report. A command that fails can also
   print one object on stderr with `status`, `reason`, `phase`, `message`, `remedy` and `exit_code`. Read the document
-  first: many failures have no such object, for example a failed `doctor` check, a failed `preflight` container or a
-  `FAIL` run.
+  first: many failures have no such object, for example a failed `doctor` check or a `FAIL` run.
 - Without `--format json`, a command line that the parser refuses prints no document: stdout is empty.
 - Read the exit code first, then the document. For `run` and `smoke`, `verdict` says the outcome.
 - Pass the same `--environment FILE` to `doctor`, `preflight`, `smoke` and `run`. Without it `run` probes only the
@@ -38,7 +37,7 @@ skill. Replace the words in capitals with real values.
 |---|---|---|---|
 | `ensure-image` | `image_receipt` | 1 | Reuses an admitted image or builds one. `--receipt FILE` also writes the receipt; an existing file is overwritten. |
 | `doctor` | `doctor_report` | 1 | Checks prerequisites. After its checks `status` is `READY` or `BLOCKED`; `checks` holds one row per check with `status` `ok`, `warn`, `fail` or `skip`. |
-| `preflight` | `preflight_report` | 1 | Checks model access from the test container. A pass has no `status`: read the exit code. A failure has `reason` and `remedy` when the code names one; a failed container also gives `process.exit_code`. |
+| `preflight` | `preflight_report` | 1 | Checks model access from the test container. A pass has no `status`: read the exit code. A failure has `reason` and `remedy`; a failed container also gives `process.exit_code`. |
 | `smoke` | `run_result` | 2 | Runs a built-in tool-use test as one run. The same document as `run`. |
 | `run` | `run_result` | 2 | Runs a plan on a project and records the result. |
 
@@ -65,7 +64,7 @@ A failed command names its reason in one field, which depends on the document. R
 | Document | Reason | Remedy | Notes |
 |---|---|---|---|
 | `image_receipt` (`ensure-image`) | `reason` | `remedy` | Top level, on a failure. |
-| `preflight_report` | `reason` | `remedy` | Top level, only when the code names one. `stderr_tail` holds the end of the container's log. |
+| `preflight_report` | `reason` | `remedy` | Top level, on a failure. `stderr_tail` holds the end of the container's log. |
 | `run_result` (`run`, `smoke`) | `infrastructure.reason` | `infrastructure.remedy` | Set when the run is blocked. A `run_result` without `verdict` has no `infrastructure.remedy`: read the stderr object. |
 | `doctor_report` | none at top level for a failed check | `next_steps`: one line `[check] remedy` for each blocking check | Each check row with `status` `fail` has `reason` when the code names one, and `remedy`. |
 | `run_cleanup`, `run_leftovers` (refusals) | `reason` | `remedy` | Top level. |
@@ -76,8 +75,8 @@ reason `invalid-arguments`. `ensure-image`, `doctor` and `preflight` give `reaso
 
 `verdict.reason` is a different field. A program decides on `verdict.outcome` and `verdict.attribution`, and reads
 `infrastructure.reason` to choose the row of the reason tables below. `verdict.reason` names where the outcome came
-from: a check failure gives `task_fail`, a failed preflight stage gives `process_error`, and a blocked run gives its
-reason code.
+from: a check failure gives `task_fail`, and a blocked run, like an endpoint outcome of a preflight, gives its reason
+code.
 
 ## Exit codes
 
@@ -135,18 +134,22 @@ What a program does for each outcome:
 | Verdict outcome | Program does |
 |---|---|
 | `pass`, `pass_recovered`, `pass_assisted` | Go on. Accept the run by your own gate; `pass_recovered` and `pass_assisted` are not plain passes. |
-| `agent_incomplete` whose stop reason is interrupted | Stop and report. An interrupt ended the stage (a `steer` with `--interrupt`, or a person). The model did not fail, so do not change it. |
-| `check_failed`, `agent_incomplete` with another stop reason, `protected_input_changed`, `turn_limit`, `token_limit`, `repeated_tool_call`, `agent_timeout`, `log_limit` | Change the model or the task, then start again. Do not run the same model unchanged again. |
+| `check_failed`, `agent_incomplete`, `protected_input_changed`, `turn_limit`, `token_limit`, `repeated_tool_call`, `agent_timeout`, `log_limit` | Change the model or the task, then start again. Do not run the same model unchanged again. |
 | `endpoint_unreachable` | Retry later with the same model, within the bounded tries. |
 | `endpoint_error` | Call `preflight` once with the same inputs and act on its reason (see [Preflight reasons](#preflight-reasons)). A passing `preflight` means the error was transient: retry later, within the bounded tries. |
 | `endpoint_auth_failed` | Stop and report. A person stores the key. |
 | `setup_failed`, `out_of_memory` | Stop and report. Do not retry until the input changes. |
 | `blocked`, `infrastructure_fault` | Look at `infrastructure.reason`: a code in the first list below means retry later, bounded; any other code means stop and report. |
-| `cancelled` | Stop and report. A person cancelled the run. |
+| `cancelled` | Stop and report. A person or program cancelled the run, or stopped an agent with `steer --message TEXT --interrupt` (`verdict.reason` `interrupted`; `status` is then `FAIL`, exit 1). The model did not fail, so do not change it. |
 
-An interrupted stage gives `agent_incomplete` only when no other row applies. Its verdict can instead be
-`protected_input_changed`, `infrastructure_fault` (a lost controller, or a cleanup that was not confirmed) or an endpoint
-or preflight outcome; each has its own row. Read `verdict.outcome` first, then the stop reason (`termination.reason`).
+A stage that continues after an interrupt has the outcome of the continued run, for example `pass_recovered`. When the
+interrupt stopped the agent and no continuation follows, the outcome is `cancelled`, unless an earlier row of the
+precedence in [EVALUATION-CONTRACT.md](EVALUATION-CONTRACT.md#verdict-for-callers) applies, for example
+`protected_input_changed` or an endpoint outcome. An interrupt that arrived after the agent had ended by itself does not
+make the run `cancelled`. Its message is still recorded as an intervention and may start a continuation, so the outcome
+can be `pass_assisted` (exit 1) instead of `pass`, `pass_recovered` after an agent that had failed, or
+`infrastructure_fault` (`recovery_error`) when there is no session to continue from. Read `verdict.outcome` first, then
+the stop reason (`termination.reason`).
 
 A failed run that no row names is `infrastructure_fault` with reason `unclassified`, never a model failure. `verdict`
 is listed as experimental in [EXPERIMENTAL.md](EXPERIMENTAL.md).
@@ -318,18 +321,21 @@ Some steps need a person. A program never answers for them:
 
 ## Preflight reasons
 
-`preflight` gives one reason for a failure. The four codes below are set by the preflight command itself; the reasons
+`preflight` gives one reason for a failure. The codes below are read from what its test container reports. The reasons
 it gives before its container starts (for example an image, Docker or endpoint input problem) have the attribution
-of their row in the lists below and in [REASON-CODES.md](REASON-CODES.md).
+of their row in the lists below and in [REASON-CODES.md](REASON-CODES.md). `run` and `smoke` test the server the same
+way, without the chat request that `preflight` sends, and give the same reason in `infrastructure.reason`. A failure
+that only the chat request meets, such as `chat-failed`, comes from `preflight` alone.
 
 | `reason` | Program does |
 |---|---|
 | `endpoint-unreachable` | Retry later with the same model, within the bounded tries. |
 | `endpoint-auth-failed` | Stop and report. A person stores the key. |
 | `model-not-found` | Stop and report. A person loads the model on the server or corrects the endpoint file. No other model is used. |
+| `context-too-small` | Stop and report. A person loads the model with a larger context window or lowers `context_window` in the endpoint file. |
 | `endpoint-redirected` | Stop and report. A redirect is never followed. |
+| `endpoint-error`, `chat-failed`, `preflight-failed` | Retry later with the same model, within the bounded tries; then stop and report. `stderr_tail` holds the end of the container's log. |
 | any other reason | Its attribution: `configuration` means stop and report; `infrastructure` means the first or second list below. |
-| none, with a failing exit code | Stop and report. Read `process.exit_code` and `stderr_tail`. |
 
 A `preflight` that passes has no `reason` and exits 0.
 
@@ -356,10 +362,7 @@ Every infrastructure reason belongs to exactly one of these two lists. The attri
 - A `run_result` has no `verdict` when its run did not seal its record: a refused command line, an invalid plan, a
   refused network mode, or an evidence directory that cannot be written. Use the exit code and
   `infrastructure.reason` (or the stderr object); a reason in the first list means retry later, any other stops.
-- A `preflight_report` has no `reason` and no `remedy` when its container failed with none of the messages above
-  (for example an HTTP 500 from the server). It then has `process.exit_code` and `stderr_tail`, and nothing on stderr.
-  Stop and report.
-- The stderr object is missing for a failed container of `preflight` and for a `FAIL` run. Read the document.
+- The stderr object is missing for a `FAIL` run. Read the document.
 - When a command gives an exit code that no row of this page covers, stop and report it.
 
 ## Stop reasons
@@ -375,13 +378,16 @@ Every infrastructure reason belongs to exactly one of these two lists. The attri
 | `turn_limit`, `token_limit`, `repeated_tool_call` | The stage reached a turn limit, a token limit, or repeated one tool call too often. |
 | `log_limit` | The stage wrote more log than allowed. |
 | `oom` | The memory limit killed the container. |
-| `interrupted` | The stage was ended by an interrupt that `steer --message TEXT --interrupt` applied. |
+| `interrupted` | An interrupt that `steer --message TEXT --interrupt` applied reached the stage, and its process then ended with an error exit. |
 | `cancelled` | The run was cancelled. |
 | `cleanup_error` | A container could not be confirmed removed. |
 | `application_startup_failed`, `application_credential_cleanup` | Application runs only (experimental). |
 
-When `termination.reason` is `interrupted`, a person or program interrupted the stage, so do not change the model
-because of it. The verdict can still say `agent_incomplete` with attribution `model`.
+When `termination.reason` is `interrupted`, a person or program interrupted the stage. Decide on the verdict, not on
+this field: the verdict is `cancelled` when the interrupt is what ended the agent and no earlier row of the precedence
+applies, and then do not change the model. This field can also say `interrupted` when the agent had already ended with a
+failure before the interrupt reached it: the run can then be `agent_incomplete`, or `infrastructure_fault`
+(`recovery_error`) when there is no session to continue from.
 
 `termination.trigger` holds the reason that a later `cleanup_error` or `cancelled` replaced, or `controller_lost`
 when the process that ran the stage was lost.

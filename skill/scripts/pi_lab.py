@@ -2626,9 +2626,8 @@ def _execute_suite(args,attempt,smoke=False):
                         endpoint=endpoint, secret=secret, timeout=preflight_timeout, redaction_secrets=redaction_secrets)
         attempt.process(api)
         if api['exit_code'] or api.get('cleanup_confirmed') is not True:
-            refuse_redirect(runroot, 'preflight')
-            raise LabError('Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.'
-                           + cli_defaults.mapping_hint(args, endpoint), 'preflight-failed')
+            raise preflight_error(args, runroot, 'preflight', endpoint,
+                                  'Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.')
         if args.profile == 'browser':
             browser_result = run_stage(args, image['id'], runroot, workspace, 'browser',
                                       ['browser'] + (['--webgl'] if args.software_webgl else []), network='none', redaction_secrets=redaction_secrets)
@@ -2656,8 +2655,7 @@ def _execute_suite(args,attempt,smoke=False):
                     timeout=limits['container_timeout_seconds'],redaction_secrets=redaction_secrets)
                 attempt.process(preflight)
                 if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:
-                    refuse_redirect(runroot,'preflight-'+str(i+1))
-                    raise LabError('Indexed stage preflight failed', 'preflight-failed')
+                    raise preflight_error(args,runroot,'preflight-'+str(i+1),endpoint,'Indexed stage preflight failed')
             if indexed:
                 pi_contract.model_configuration(endpoint,args.observed_pi_version)
             label = f'agent-{i+1}-{task["name"]}'
@@ -2825,18 +2823,46 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
     summary['scoring'],summary['task_result']=scoring.aggregate(results)
 
 
-def redirect_line(runroot: Path, label: str) -> str:
-    """What a preflight stage reported about a redirect of the model endpoint, or ''."""
+def worker_error_line(runroot: Path, label: str) -> str:
+    """The first failure line that the worker of a stage reported, or ''."""
     path = runroot / label / 'stderr.log'
     lines = path.read_text(errors='replace').splitlines() if path.exists() else []
-    first = next((line for line in lines if line.startswith('PI_LAB_ERROR: ')), '').removeprefix('PI_LAB_ERROR: ')
+    return next((line for line in lines if line.startswith('PI_LAB_ERROR: ')), '').removeprefix('PI_LAB_ERROR: ')
+
+
+def redirect_line(runroot: Path, label: str) -> str:
+    """What a preflight stage reported about a redirect of the model endpoint, or ''."""
+    first = worker_error_line(runroot, label)
     return printable(first.removeprefix(no_redirects.MARK))[:400] if first.startswith(no_redirects.MARK) else ''
 
 
-def refuse_redirect(runroot: Path, label: str) -> None:
+# What the worker of a preflight stage reports, by the start of its line. An HTTP status and a redirect are read apart.
+PREFLIGHT_LINES = (('Cannot reach API from the Pi container', 'endpoint-unreachable'),
+                   ('Exact model ID not present in /models', 'model-not-found'),
+                   ('Chat endpoint returned no choices', 'chat-failed'),
+                   ('Configured context ', 'context-too-small'))
+PREFLIGHT_REASONS = ('endpoint-redirected', 'endpoint-auth-failed', 'endpoint-error', 'preflight-failed',
+                     *(code for _, code in PREFLIGHT_LINES))
+
+
+def preflight_error(args, runroot: Path, label: str, endpoint: dict, message: str) -> LabError:
+    """The failure of a preflight stage, the same for `run`, `smoke` and `preflight`.
+
+    Its code is read from the line that the worker reported. Code and remedy hold nothing that the server sent."""
     redirected = redirect_line(runroot, label)
     if redirected:
-        raise LabError(f'The model endpoint was not used: {redirected}', 'endpoint-redirected', remedy('endpoint-redirected'))
+        return LabError(f'The model endpoint was not used: {redirected}', 'endpoint-redirected',
+                        remedy('endpoint-redirected'))
+    line = worker_error_line(runroot, label)
+    status = re.match(r'HTTP (\d{3}) from /', line)
+    if status:
+        reason = 'endpoint-auth-failed' if status.group(1) in ('401', '403') else 'endpoint-error'
+    else:
+        reason = next((code for start, code in PREFLIGHT_LINES if line.startswith(start)), 'preflight-failed')
+    text = remedy(reason, name=endpoint.get('api_key_env')) if reason == 'endpoint-auth-failed' else remedy(reason)
+    if reason == 'endpoint-unreachable':
+        text += cli_defaults.mapping_hint(args, endpoint)
+    return LabError(message, reason, text)
 
 
 def preflight_only(args):
@@ -2879,18 +2905,14 @@ def preflight_only(args):
     if result['exit_code']:
         tail = (runroot / 'preflight' / 'stderr.log').read_text(errors='replace')[-2000:] if (runroot / 'preflight' / 'stderr.log').exists() else ''
         report['stderr_tail'] = tail
-        low = tail.lower()
-        redirected = redirect_line(runroot, 'preflight')
-        if redirected:
-            report.update(reason='endpoint-redirected', remedy=remedy('endpoint-redirected'))
-        elif 'http 401' in low or 'http 403' in low:
-            report.update(reason='endpoint-auth-failed', remedy=remedy('endpoint-auth-failed', name=c['api_key_env']))
-        elif 'cannot reach api' in low:
-            report.update(reason='endpoint-unreachable', remedy=remedy('endpoint-unreachable') + cli_defaults.mapping_hint(args, c))
-        elif 'model id not present' in low:
-            report.update(reason='model-not-found', remedy=remedy('model-not-found'))
+        failure = preflight_error(args, runroot, 'preflight', c,
+                                  'Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.')
+        report.update(reason=failure.reason, remedy=failure.remedy)
     save(runroot / 'summary.json', report)
     emit_document(report)
+    # Not for the preflight that an indexed health check runs inside another command.
+    if result['exit_code'] and json_output() and OUTPUT['op'] == 'preflight':
+        emit_failure(failure, phase='preflight')
     return 0 if result['exit_code'] == 0 else 2
 
 

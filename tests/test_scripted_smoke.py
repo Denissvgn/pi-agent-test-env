@@ -306,7 +306,7 @@ class CommandTests(unittest.TestCase):
             code, output = self.command('wrong-sequence')
         self.assertEqual(code, 1, output)
         self.assertIn('exit is 2, expected 1', output)
-        self.assertIn("result.infrastructure.reason is 'preflight-failed', expected None", output)
+        self.assertIn("result.infrastructure.reason is 'endpoint-unreachable', expected None", output)
         # What the container wrote is shown, without the key and not as a line that the workflow would obey.
         self.assertIn('    PI_LAB_ERROR: Cannot reach API from the Pi container: <REDACTED>\n    :\\:error:\\:not a command', output)
         self.assertEqual(commands(output), [])

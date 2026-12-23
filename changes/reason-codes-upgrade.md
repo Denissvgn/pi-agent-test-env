@@ -54,8 +54,8 @@ and sentence below comes from running the same failure with v4.11.0 and with thi
 - A stored endpoint key that is rejected, because it is empty or holds white space, is `invalid-secret`
   instead of `secret-store-insecure`; both are `configuration`. A store with unsafe permissions is still
   `secret-store-insecure`.
-- `setup_failed` and a failed endpoint preflight keep their outcome, attribution and `verdict.reason`.
-  Only `infrastructure.reason` changed, from `LabError` to `setup-failed` and `preflight-failed`.
+- `setup_failed` keeps its outcome, attribution and `verdict.reason`; only `infrastructure.reason`
+  changed, from `LabError` to `setup-failed`. A failed endpoint preflight has an entry of its own.
 - An image whose TypeBox or pi-schema package is not the reviewed version, or whose probe does not
   report them, was accepted and now blocks the run with `image-incompatible` (`configuration`). The
   `image-probe` row of `doctor`, which was `ok`, fails with the same code.
