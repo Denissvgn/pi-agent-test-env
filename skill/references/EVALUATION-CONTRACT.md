@@ -224,8 +224,15 @@ outcome than was recorded:
   from the stage rows of `usage_summary`.
 - Whether an interrupt stopped an agent is read from the stage receipt
   (`interrupts_applied`) and the trace evidence of its last Pi process. An agent
-  whose trace is settled without an abort had ended by itself: the interrupt
-  changes nothing, whether or not the agent had completed its work.
+  whose trace is settled without an abort had ended by itself, whether or not it
+  had completed its work. An agent that got the signal, had not ended by itself
+  and has no verified completion counts as stopped.
+- An interrupt that arrived after the agent had ended by itself is not taken as
+  the cause of the outcome. Its message is still recorded as an intervention and
+  may start a continuation, so the outcome can be `pass_assisted` (exit 1),
+  `pass_recovered` or `infrastructure_fault` (`recovery_error`, when there is no
+  session to continue from), and `termination.reason` can still say
+  `interrupted`.
 - Provider errors of an agent stage are the `error` entries of
   `unsuccessful_messages` in the trace evidence of its last Pi process, less the
   attempts in `provider_retries` when the endpoint allows retries. A model

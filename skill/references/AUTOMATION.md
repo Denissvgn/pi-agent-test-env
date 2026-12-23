@@ -142,11 +142,14 @@ What a program does for each outcome:
 | `blocked`, `infrastructure_fault` | Look at `infrastructure.reason`: a code in the first list below means retry later, bounded; any other code means stop and report. |
 | `cancelled` | Stop and report. A person or program cancelled the run, or stopped an agent with `steer --message TEXT --interrupt` (`verdict.reason` `interrupted`; `status` is then `FAIL`, exit 1). The model did not fail, so do not change it. |
 
-A stage that continues after an interrupt has the outcome of the continued run, for example `pass_recovered`. When no
-continuation follows, the outcome is `cancelled`, unless an earlier row of the precedence in
-[EVALUATION-CONTRACT.md](EVALUATION-CONTRACT.md#verdict-for-callers) applies, for example `protected_input_changed` or
-an endpoint outcome. An interrupt that arrived after the agent had ended stopped nothing. Read `verdict.outcome` first,
-then the stop reason (`termination.reason`).
+A stage that continues after an interrupt has the outcome of the continued run, for example `pass_recovered`. When the
+interrupt stopped the agent and no continuation follows, the outcome is `cancelled`, unless an earlier row of the
+precedence in [EVALUATION-CONTRACT.md](EVALUATION-CONTRACT.md#verdict-for-callers) applies, for example
+`protected_input_changed` or an endpoint outcome. An interrupt that arrived after the agent had ended by itself does not
+make the run `cancelled`. Its message is still recorded as an intervention and may start a continuation, so the outcome
+can be `pass_assisted` (exit 1) instead of `pass`, `pass_recovered` after an agent that had failed, or
+`infrastructure_fault` (`recovery_error`) when there is no session to continue from. Read `verdict.outcome` first, then
+the stop reason (`termination.reason`).
 
 A failed run that no row names is `infrastructure_fault` with reason `unclassified`, never a model failure. `verdict`
 is listed as experimental in [EXPERIMENTAL.md](EXPERIMENTAL.md).
@@ -375,14 +378,16 @@ Every infrastructure reason belongs to exactly one of these two lists. The attri
 | `turn_limit`, `token_limit`, `repeated_tool_call` | The stage reached a turn limit, a token limit, or repeated one tool call too often. |
 | `log_limit` | The stage wrote more log than allowed. |
 | `oom` | The memory limit killed the container. |
-| `interrupted` | The stage was ended by an interrupt that `steer --message TEXT --interrupt` applied. |
+| `interrupted` | An interrupt that `steer --message TEXT --interrupt` applied reached the stage, and its process then ended with an error exit. |
 | `cancelled` | The run was cancelled. |
 | `cleanup_error` | A container could not be confirmed removed. |
 | `application_startup_failed`, `application_credential_cleanup` | Application runs only (experimental). |
 
-When `termination.reason` is `interrupted`, a person or program interrupted the stage, so do not change the model
-because of it. The verdict is `cancelled` when the interrupt is what ended the agent and no earlier row of the
-precedence applies; an agent that had already ended by itself is judged as without one.
+When `termination.reason` is `interrupted`, a person or program interrupted the stage. Decide on the verdict, not on
+this field: the verdict is `cancelled` when the interrupt is what ended the agent and no earlier row of the precedence
+applies, and then do not change the model. This field can also say `interrupted` when the agent had already ended with a
+failure before the interrupt reached it: the run can then be `agent_incomplete`, or `infrastructure_fault`
+(`recovery_error`) when there is no session to continue from.
 
 `termination.trigger` holds the reason that a later `cleanup_error` or `cancelled` replaced, or `controller_lost`
 when the process that ran the stage was lost.

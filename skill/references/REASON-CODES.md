@@ -67,13 +67,13 @@ A refusal is documented on stdout and on stderr (`run`, `smoke`, `preflight`, `e
 whose report is its one document with its `status` and every failed check with its reason and
 remedy, and every `env` command, whose document carries `state` and `reason` and whose exit
 codes are 2, 10, 11 and 12; `env new-session` and `env path` print one bare value) or on stderr
-only (`status`). A usage error adds a document on stdout only for `doctor`, `ensure-image`,
+only (`status` and `validate-experiment`). A usage error adds a document on stdout only for `doctor`, `ensure-image`,
 `preflight`, `smoke`, `run` and `delegate`.
 A signal (SIGINT, SIGTERM, SIGHUP, SIGQUIT) that stops a command under `--format json` ends it with exit
 code 130, the failure object with status `INTERRUPTED`, reason `interrupted` and exit code 130 on stderr, and,
 for the commands that have a document on a usage error, `diff`, `apply` and `runs`, that document (unless it
-printed it already) with the same status and reason; `env`, `status`, `quickstart` and `defaults show` leave
-the object only. This holds for every command except a run that has started: `run`, `smoke` and `delegate`
+printed it already) with the same status and reason; `env`, `status`, `quickstart`, `defaults show` and
+`validate-experiment` leave the object only. This holds for every command except a run that has started: `run`, `smoke` and `delegate`
 seal it as `INTERRUPTED`, exit with code 2 and print one document and no failure object, as the run
 documents say. The `run_result` of an interrupted run has therefore two shapes: sealed, `INTERRUPTED` with
 exit code 2, for a run that had started; unsealed, `INTERRUPTED` with exit code 130, `infrastructure.reason` `interrupted` and

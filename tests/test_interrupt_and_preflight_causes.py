@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import sys
@@ -23,11 +24,15 @@ TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parent / 'skill'
 sys.path[:0] = [str(TESTS), str(ROOT / 'scripts')]
 import fake_docker  # noqa: E402
+import indexed_contract  # noqa: E402
+import indexed_execution  # noqa: E402
+import inference_catalog  # noqa: E402
 import outcomes  # noqa: E402
 import pi_lab as lab  # noqa: E402
 import reasons  # noqa: E402
 from numeric_server import NumericThreadingHTTPServer  # noqa: E402
 from test_experiments import ExperimentFixture  # noqa: E402
+from test_indexed_contract import config  # noqa: E402
 
 KEY = 'made-up-key-0123456789abcdef'
 BODY = 'words-that-only-the-server-wrote'
@@ -259,6 +264,16 @@ class Preflight(Runner):
         done = self.line(words)
         self.assertEqual((done.returncode, json.loads(done.stdout)['reason'], done.stderr), (2, 'endpoint-error', ''))
 
+    def test_the_line_of_the_test_container_is_read_from_its_start(self):
+        (self.root / 'preflight').mkdir()
+        phrases = ('Cannot reach API from the Pi container: x', 'Exact model ID not present in /models: m',
+                   'Chat endpoint returned no choices', 'Configured context 2 exceeds 1', 'HTTP 401 from /models: x')
+        for phrase in phrases:
+            with self.subTest(phrase=phrase):
+                (self.root / 'preflight' / 'stderr.log').write_text(f'PI_LAB_ERROR: Something else: {phrase}\n')
+                error = lab.preflight_error(argparse.Namespace(), self.root, 'preflight', {}, 'message')
+                self.assertEqual(error.reason, 'preflight-failed')
+
     def test_the_remedy_of_an_unreachable_server_keeps_the_hint_about_the_host_mapping(self):
         (self.root / 'preflight').mkdir()
         (self.root / 'preflight' / 'stderr.log').write_text('PI_LAB_ERROR: Cannot reach API from the Pi container: x\n')
@@ -266,6 +281,113 @@ class Preflight(Runner):
             error = lab.preflight_error(argparse.Namespace(), self.root, 'preflight', {}, 'message')
         self.assertEqual((error.reason, error.remedy),
                          ('endpoint-unreachable', reasons.remedy('endpoint-unreachable') + ' The mapping is off.'))
+
+
+class Session:
+    """What an admitted indexed environment gives the run: its endpoint, limits and a token. `later` answers the second stage."""
+
+    def __init__(self, endpoint, request_limits, later=None):
+        self.original, self.later, self.token, self.redaction = endpoint, later, KEY, []
+        self.binding = {'configuration': {'endpoint': endpoint, 'request_limits': request_limits}}
+        self.bindings, self.contract, self.credentials = {'preflight': self.binding}, {}, {}
+
+    def endpoint(self):
+        return dict(self.original)
+
+    def stage(self, name, args):
+        return (self.later if name == 'second' and self.later else self.endpoint()), self.token
+
+    def continuation(self, renew=False):
+        return self.token
+
+    def release_segment(self):
+        pass
+
+    def bind_native_stage(self, stage):
+        pass
+
+
+class Indexed(Runner):
+    """The preflights of a named environment: the one of a health check, and the one before a later stage."""
+
+    def setUp(self):
+        super().setUp()
+        self.catalog = inference_catalog.Catalog(lab.normalize_endpoint, self.root / 'catalog', self.root / 'store')
+        value = config()
+        value['credential'] = {'source': 'none'}
+        self.catalog.register('alpha', value)
+        self.catalog.confirm('alpha', 'fixture')
+        self.limits = self.catalog.freeze('alpha', 'fixture')['configuration']['request_limits']
+
+    def session(self, later=None):
+        return Session(lab.load_endpoint(self.root / 'endpoint.json'), self.limits, later)
+
+    def call(self, function):
+        """Run the command line in this process, with the fake docker and the homes of this test."""
+        out, err = io.StringIO(), io.StringIO()
+        environment = {**self.environment, 'HOME': str(self.home), 'XDG_CONFIG_HOME': str(self.root / 'config'),
+                       'XDG_STATE_HOME': str(self.root / 'state'), 'PI_LAB_LOCK_FILE': str(self.root / 'lease'),
+                       'PI_LAB_RESULTS_DIR': str(self.root / 'results')}
+        with mock.patch.dict(os.environ, environment), mock.patch.dict(lab.OUTPUT), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = function()
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_health_check_prints_no_failure_object_for_the_preflight_inside_it(self):
+        self.stub.mode = '401'
+        (self.root / 'resources.json').write_text(json.dumps(
+            {'schema': 1, 'runtime': {'cpus': 1, 'memory': '128m', 'pids_limit': 64, 'jobs': 1}}))
+        where = ['--catalog-dir', str(self.root / 'catalog'), '--secrets-dir', str(self.root / 'store'),
+                 '--session', 'fixture', '--format', 'json']
+        image = ['--image', 'sha256:' + 'a' * 64, '--resources', str(self.root / 'resources.json'),
+                 '--platform', 'linux/arm64']
+        checks = (['env', 'check', '--id', 'alpha', *where, *image],
+                  ['doctor', '--inference-env', 'alpha', *where, *image])
+        session = self.session()
+
+        @contextlib.contextmanager
+        def admitted(lab_, args, *unused, **options):
+            args._indexed_session = session
+            yield session
+
+        def refused(*unused, **options):
+            raise indexed_contract.IndexedError('selection-conflict')
+
+        for admission in (admitted, refused):
+            with mock.patch.object(indexed_execution, 'admission', admission):
+                for words in checks:
+                    with self.subTest(admission=admission.__name__, command=words[0]):
+                        code, out, err = self.call(lambda: lab.cli(words))
+                        self.assertEqual((code, json.loads(out)['state'], err), (2, 'blocked', ''))
+                with self.subTest(admission=admission.__name__, command='preflight'):
+                    code, out, err = self.call(lambda: lab.cli(['preflight', '--inference-env', 'alpha', *where]))
+                    self.assertEqual((code, self.failure(err)['reason']),
+                                     (2, 'endpoint-auth-failed' if admission is admitted else 'selection-conflict'))
+
+    def test_the_preflight_before_a_later_stage_names_its_reason(self):
+        (self.root / 'plan.json').write_text(json.dumps({
+            'schema': 1, 'required_paths': ['SPEC.md'],
+            'agents': [{'name': name, 'prompt': 'Read', 'require_tools': ['read']} for name in ('first', 'second')],
+            'checks': [{'name': 'oracle', 'argv': ['true']}]}))
+        cases = {'model-not-found': ('endpoint_error', {'model': 'another-model'}),
+                 'endpoint-unreachable': ('endpoint_unreachable',
+                                          {'base_url': lab.load_endpoint(self.root / 'down.json')['base_url']})}
+        for reason, (outcome, change) in cases.items():
+            with self.subTest(reason=reason):
+                args = lab.parser().parse_args(self.words('run', self.root / reason))
+                args._indexed_session = self.session({**self.session().endpoint(), **change})
+                args._indexed_binding, args._explicit_options = args._indexed_session.binding, ()
+
+                def run():
+                    lab.OUTPUT.update(json=True, op='run')
+                    return lab.run_suite(args)
+
+                code, out, err = self.call(run)
+                result = json.loads(out)
+                verdict = result['verdict']
+                self.assertEqual((code, result['status'], result['infrastructure']['reason']), (1, 'FAIL', reason))
+                self.assertEqual((verdict['outcome'], verdict['attribution'], verdict['stage'], verdict['reason']),
+                                 (outcome, 'endpoint', 'preflight-2', reason))
 
 
 class Interrupt(Runner):
@@ -347,13 +469,34 @@ class Interrupt(Runner):
         self.assertNotIn('cancelled', report.stdout)
         self.assertEqual({name: (run / name).read_bytes() for name in sealed}, sealed)
 
+    def late(self, exit_code, **environment):
+        """The interrupt lands after the agent has ended and settled, while its container is still up."""
+        code, result = self.interrupted(agent='ended', exit_code=exit_code, **environment)
+        self.assertEqual(len(result['assistance']['intervention_ids']), 1)
+        return (code, result['status'], result['verdict']['outcome'], result['verdict']['reason'],
+                result['termination']['reason'])
+
+    def test_a_late_interrupt_after_a_completed_agent_that_continues_is_an_assisted_pass(self):
+        self.assertEqual(self.late(0), (1, 'ASSISTED', 'pass_assisted', 'completed', 'completed'))
+
+    def test_a_late_interrupt_after_a_completed_agent_without_a_session_is_a_recovery_error(self):
+        self.assertEqual(self.late(0, NO_SESSION='1'),
+                         (1, 'FAIL', 'infrastructure_fault', 'recovery_error', 'completed'))
+
+    def test_a_late_interrupt_after_a_failed_agent_that_continues_is_a_recovered_pass(self):
+        self.assertEqual(self.late(1), (1, 'RECOVERED', 'pass_recovered', 'completed', 'completed'))
+
+    def test_a_late_interrupt_after_a_failed_agent_without_a_session_is_a_recovery_error(self):
+        self.assertEqual(self.late(1, NO_SESSION='1'),
+                         (1, 'FAIL', 'infrastructure_fault', 'recovery_error', 'interrupted'))
+
     def test_an_interrupt_after_a_completed_agent_does_not_cancel_the_run(self):
         code, result = self.interrupted('--max-turns', '1', agent='ended', exit_code=0)
         self.assertEqual((code, result['status'], result['verdict']['outcome']), (1, 'ASSISTED', 'pass_assisted'))
 
     def test_an_interrupt_after_an_agent_that_had_failed_leaves_the_failure_to_the_model(self):
         code, result = self.interrupted('--max-turns', '1', agent='ended', exit_code=1)
-        self.assertEqual((code, result['termination']['reason']), (1, 'interrupted'))
+        self.assertEqual((code, result['status'], result['termination']['reason']), (1, 'FAIL', 'interrupted'))
         self.assertEqual(self.verdict(result), ('agent_incomplete', 'model', 'agent', 'agent-1-dev', 'process_error'))
 
 
@@ -420,6 +563,44 @@ class WithoutSavedEnvironment(ExperimentFixture):
         failure = json.loads(err)
         self.assertEqual((code, out, failure['reason'], failure['exit_code']), (2, '', 'environment-no-environment', 2))
         self.assertIn('--endpoint', failure['remedy'])
+
+    DRIVER = '''
+import signal, sys, time
+signal.alarm(60)  # no handler: the default action ends a hung child
+sys.path.insert(0, sys.argv[1])
+import experiments, pi_lab, resources
+def wait(*arguments, **options):
+    open(sys.argv[2], 'w').write('ready')
+    time.sleep(50)
+experiments.validate = wait
+resources.install_interrupt_handlers()
+sys.exit(pi_lab.cli(sys.argv[3:]))
+'''
+
+    def test_validate_experiment_prints_its_failure_on_stderr_only_also_when_a_signal_stops_it(self):
+        usage = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'pi_lab.py'), 'validate-experiment',
+                                '--format', 'json', '--no-such-option'], stdin=subprocess.DEVNULL, capture_output=True,
+                               text=True, timeout=40, env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+        self.assertEqual((usage.returncode, usage.stdout, json.loads(usage.stderr)['reason']), (2, '', 'invalid-arguments'))
+        ready = self.root / 'ready'
+        words = ['validate-experiment', '--format', 'json', '--definition', str(self.root / 'experiment.json')]
+        child = subprocess.Popen([sys.executable, '-c', self.DRIVER, str(ROOT / 'scripts'), str(ready), *words],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                 env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+        try:
+            deadline = time.monotonic() + 40
+            while not ready.exists():
+                self.assertIsNone(child.poll(), 'the command ended before it waited')
+                self.assertLess(time.monotonic(), deadline, 'the command did not start')
+                time.sleep(.05)
+            child.send_signal(signal.SIGINT)
+            out, err = child.communicate(timeout=40)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.communicate()
+        failure = json.loads(err)
+        self.assertEqual((child.returncode, out, failure['status'], failure['reason']), (130, '', 'INTERRUPTED', 'interrupted'))
 
     def test_experiment_prepare_says_the_same_and_writes_nothing(self):
         code, out, err = self.command('experiment-prepare', '--experiment-dir', str(self.root / 'prepared'))

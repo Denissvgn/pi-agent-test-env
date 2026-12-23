@@ -199,6 +199,27 @@ class DispatchTests(unittest.TestCase):
         dispatch.prepare(args,attempt,lab);dispatch.execute(args,attempt,lab)
         return attempt.finalize(),args,attempt
 
+    def test_a_failed_model_preflight_is_named_by_what_the_test_container_reports(self):
+        cases = {'HTTP 401 from /models: x': ('endpoint-auth-failed', 'endpoint_auth_failed'),
+                 'Exact model ID not present in /models: m': ('model-not-found', 'blocked')}
+        self.build()
+        for line, (reason, outcome) in cases.items():
+            with self.subTest(reason=reason):
+                def stage(args, image, run, workspace, label, operation, **kwargs):
+                    if operation[0] != 'preflight':
+                        return {'exit_code': 0, 'cleanup_confirmed': True}
+                    (run / label).mkdir(parents=True, exist_ok=True)
+                    (run / label / 'stderr.log').write_text(f'PI_LAB_ERROR: {line}\n')
+                    return {'exit_code': 2, 'cleanup_confirmed': True}
+                args, _ = self.attempt()
+                with mock.patch.object(lab, 'run_stage', side_effect=stage), \
+                        contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(lab.run_suite(args), 2)
+                result = json.loads(output.getvalue())
+                self.assertEqual((result['status'], result['infrastructure']['reason']), ('BLOCKED', reason))
+                self.assertTrue(result['infrastructure']['remedy'])
+                self.assertEqual((result['verdict']['outcome'], result['verdict']['reason']), (outcome, reason))
+
     def test_verified_settlement_passing_task_missing_report_is_fail_without_repair_or_continuation(self):
         record,args,attempt=self.run_dispatch()
         self.assertEqual((record['status'],record['exit_code']),('FAIL',1))
