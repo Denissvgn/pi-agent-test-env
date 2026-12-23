@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -569,6 +570,156 @@ class StatusLineTests(FakeDockerCase):
         self.assertEqual(self.status(attempt), ['Labelled Docker Resources: unknown (Docker cannot be asked)'])
         with mock.patch.dict(os.environ, {'PATH': str(self.top / 'empty')}):
             self.assertEqual(self.status(attempt), ['Labelled Docker Resources: unknown (Docker cannot be asked)'])
+
+
+class SupervisorHintTests(FakeDockerCase):
+    """What `status` and `leftovers` say about a run that nothing works on, and the command that they print."""
+
+    def setUp(self):
+        super().setUp()
+        # A home of its own, and names with a space: the printed command has to work as it stands.
+        home = self.top / 'home'; home.mkdir()
+        self.results = self.top / 'my results'; self.results.mkdir()
+        self.lease = self.top / 'my lease'
+        for name in [name for name in os.environ if name.startswith(('PI_LAB_', 'XDG_'))]:
+            del os.environ[name]
+        os.environ['HOME'] = self.environment['HOME'] = str(home)
+        python = self.top / 'bin' / 'python3'
+        python.write_text('#!/bin/sh\nexec ' + shlex.quote(sys.executable) + ' "$@"\n'); python.chmod(0o755)
+
+    def view(self, attempt):
+        """(the JSON view, the text) of `status` for this run."""
+        out = []
+        for extra in (['--format', 'json'], []):
+            stream = io.StringIO()
+            with contextlib.redirect_stdout(stream):
+                self.assertEqual(lab.main(['status', '--run', str(attempt.root), *extra]), 0)
+            out.append(stream.getvalue())
+        return json.loads(out[0]), out[1]
+
+    def shell(self, command):
+        done = subprocess.run(['/bin/sh', '-c', command], env=self.environment, cwd='/', capture_output=True, text=True,
+                              timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done.stdout
+
+    def running(self):
+        attempt = self.attempt()
+        self.stage(attempt, self.lease)
+        return attempt
+
+    def shown_as_before(self, attempt):
+        view, text = self.view(attempt)
+        self.assertEqual((view['supervisor_gone'], view['cleanup_command']), (False, None))
+        self.assertNotIn('Supervisor', text)
+        self.assertNotIn('Clean up', text)
+
+    def test_a_run_without_a_supervisor_names_the_command_with_its_lease(self):
+        attempt = self.running()
+        view, text = self.view(attempt)
+        self.assertIs(view['supervisor_gone'], True)
+        self.assertIn('--lock-file ' + shlex.quote(str(self.lease)), view['cleanup_command'])
+        self.assertIn('Supervisor: gone. This run will not continue.\nClean up: ' + view['cleanup_command'] + '\n', text)
+
+    def test_an_active_run_is_shown_as_before(self):
+        attempt = self.running()
+        self.hold(self.lease)
+        self.shown_as_before(attempt)
+
+    def test_a_sealed_run_is_shown_as_before(self):
+        attempt = self.running()
+        attempt.fail(lab.LabError('Synthetic prerequisite failure', 'docker-error')); attempt.finalize()
+        self.shown_as_before(attempt)
+
+    def test_a_run_whose_lease_cannot_be_read_is_shown_as_before(self):
+        attempt = self.running()
+        self.lease.unlink(missing_ok=True)
+        self.lease.symlink_to(self.top / 'elsewhere')
+        self.shown_as_before(attempt)
+
+    def test_a_run_that_recorded_no_lease_is_shown_as_before(self):
+        self.shown_as_before(self.attempt())
+
+    def test_a_run_that_is_being_sealed_is_shown_as_before(self):
+        attempt = self.running()
+        with controls.lock(attempt.root):
+            self.shown_as_before(attempt)
+
+    def test_a_run_that_is_sealed_while_it_is_looked_at_is_not_called_dead(self):
+        attempt = self.running()
+        probe = run_cleanup.lease_held
+        def sealed_just_before(path):
+            if Path(path).name == 'control.lock':
+                (attempt.root / 'result.json').write_text('{}')
+            return probe(path)
+        with mock.patch.object(run_cleanup, 'lease_held', side_effect=sealed_just_before):
+            self.shown_as_before(attempt)
+
+    def test_a_record_that_no_longer_says_running_is_shown_as_before(self):
+        attempt = self.running()
+        for status in ('PASS', None):  # a record of an earlier release, or a report that has no status
+            record = controls.read(attempt.root / 'summary.json')
+            record.pop('status', None)
+            controls.atomic(attempt.root / 'summary.json', record if status is None else {**record, 'status': status})
+            self.shown_as_before(attempt)
+
+    def test_a_directory_without_an_identity_is_shown_as_before(self):
+        attempt = self.running()
+        (attempt.root / 'identity.json').unlink()
+        self.shown_as_before(attempt)
+
+    def leftovers(self):
+        code, report = self.call('leftovers')
+        self.assertEqual(code, 0)
+        code, text = self.call('leftovers', json_output=False)
+        self.assertEqual(code, 0)
+        printed = [line.split(': ', 1)[1] for line in text.splitlines() if line.startswith('Clean up run ')]
+        self.assertEqual(printed, [row['command'] for row in report['cleanup_commands']])
+        return report['cleanup_commands']
+
+    def test_leftovers_prints_one_command_for_each_run_that_can_be_cleaned_and_it_works(self):
+        gone, finished = self.running(), self.attempt(seal=True)
+        ids = [attempt.record['run_id'] for attempt in (gone, finished)]
+        self.docker(containers=[resource('a', ids[0]), resource('b', ids[0]), resource('c', ids[1])],
+                    networks=[resource('n', ids[0], state=None)])
+        commands = self.leftovers()
+        self.assertEqual(sorted(row['run_id'] for row in commands), sorted(ids))
+        self.assertEqual({row['run_dir'] for row in commands}, {str(gone.root), str(finished.root)})
+        for row in commands:
+            self.assertIn('CLEANUP', self.shell(row['command']))
+        self.assertEqual((self.names(), self.names('networks')), ([], []))
+
+    def test_leftovers_names_the_recorded_lease_when_another_is_asked_about(self):
+        attempt = self.running()
+        self.docker(containers=[resource('a', attempt.record['run_id'])])
+        self.lease, recorded = self.top / 'another lease', self.lease
+        [row] = self.leftovers()
+        self.assertIn('--lock-file ' + shlex.quote(str(recorded)), row['command'])
+        self.shell(row['command'])
+        self.assertEqual(self.names(), [])
+
+    def test_no_command_for_a_run_that_is_active_unknown_or_has_only_what_cleanup_leaves(self):
+        attempt = self.running()
+        run_id = attempt.record['run_id']
+        self.docker(containers=[resource('a', run_id), resource('stray', str(uuid.uuid4()))])
+        held = self.hold(self.lease)
+        self.assertEqual(self.leftovers(), [])
+        fcntl.flock(held, fcntl.LOCK_UN)
+        self.docker(containers=[resource('a', run_id, managed=False)])
+        self.assertEqual(self.leftovers(), [])
+        self.docker(containers=[resource('a', run_id)])
+        self.lease.unlink()
+        self.lease.symlink_to(self.top / 'elsewhere')
+        self.assertEqual(self.leftovers(), [])
+
+    def test_no_command_when_no_one_lease_fits_the_run(self):
+        attempt = self.running()
+        self.stage(attempt, self.top / 'second lease')
+        self.docker(containers=[resource('a', attempt.record['run_id'])])
+        code, report = self.call('leftovers')
+        self.assertEqual((code, [row['command'] for row in report['cleanup_commands']]), (0, [None]))
+        code, text = self.call('leftovers', json_output=False)
+        self.assertNotIn('Clean up run', text)
 
 
 if __name__ == '__main__':

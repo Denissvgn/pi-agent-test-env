@@ -2982,6 +2982,11 @@ def preflight_error(args, runroot: Path, label: str, endpoint: dict, message: st
         reason = 'endpoint-auth-failed' if status.group(1) in ('401', '403') else 'endpoint-error'
     else:
         reason = next((code for start, code in PREFLIGHT_LINES if line.startswith(start)), 'preflight-failed')
+    # The relay's own count, not the container's words: a server that answered keeps its own reason.
+    if getattr(args, '_egress_upstream_failed', False) and reason in ('preflight-failed', 'endpoint-unreachable'):
+        return LabError('Model endpoint preflight failed: the relay of endpoint-only mode could not reach the model server, or '
+                        'the connection to it broke; inspect egress/relay.log. No fallback used.', 'endpoint-unreachable',
+                        egress.UPSTREAM_REMEDY + cli_defaults.mapping_hint(args, endpoint))
     text = remedy(reason, name=endpoint.get('api_key_env')) if reason == 'endpoint-auth-failed' else remedy(reason)
     if reason == 'endpoint-unreachable':
         text += cli_defaults.mapping_hint(args, endpoint)
@@ -3128,7 +3133,10 @@ def status_view(args) -> tuple[dict, list[str]]:
         except ValueError:
             heartbeat = {}
 
-    labelled = __import__('run_cleanup').labelled_resources(runroot)
+    run_cleanup = __import__('run_cleanup')
+    labelled = run_cleanup.labelled_resources(runroot)
+    gone = run_cleanup.supervisor_gone(runroot, summary, default_lock_file())
+    cleanup = run_cleanup.cleanup_command(runroot.resolve(), default_lock_file()) if gone else None
     verdict = summary.get('verdict') if isinstance(summary.get('verdict'), dict) and isinstance(summary['verdict'].get('outcome'), str) else None
     host_info = summary.get('host', {})
     view = {'schema': 1, 'run_id': summary.get('run_id'), 'run_dir': str(runroot),
@@ -3141,7 +3149,7 @@ def status_view(args) -> tuple[dict, list[str]]:
             'image': summary.get('image', {}).get('reference', 'unknown'),
             'active_stage': {'label': stage_label, 'status': active.get('status', 'running'),
                              'exit_code': active.get('exit_code', '-')},
-            'labelled_resources': labelled,
+            'labelled_resources': labelled, 'supervisor_gone': gone, 'cleanup_command': cleanup,
             'parent_budget': None, 'native_tool_budget': None, 'native_tool_budget_error': None, 'budget_commands': [],
             'telemetry': None, 'stderr_tail': []}
     out = []
@@ -3149,6 +3157,10 @@ def status_view(args) -> tuple[dict, list[str]]:
     out.append(f"Run Directory: {runroot}")
     out.append(f"Overall Status: {summary.get('status', 'UNKNOWN')} (Started: {summary.get('started_at', 'unknown')})")
     out.extend(outcomes.verdict_lines(summary))
+    if gone:
+        out.append('Supervisor: gone. This run will not continue.')
+        if cleanup:
+            out.append(f'Clean up: {cleanup}')
     if summary.get('reason'):
         out.append(f"Blocked Reason: {summary['reason']}")
         out.append(f"Remedy: {summary.get('remedy', '')}")

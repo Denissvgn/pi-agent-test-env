@@ -34,8 +34,8 @@ from numeric_server import NumericHTTPServer
 
 KEY = 'fixture-key-0123456789abcdef'
 MODEL = 'org/model'
-HINT = ('Inside Docker this address is the container. Use http://host.docker.internal:<port>/v1 as --base-url and keep this '
-        'address as --host-base-url.')
+HINT = ('Inside Docker this address is the container. In --base-url write host.docker.internal in place of its host name, and '
+        'keep this address as --host-base-url.')
 MAPPING = ['--add-host', 'host.docker.internal:host-gateway']
 SAVED_BY_4_11_0 = TESTS / 'fixtures' / 'saved-environment-4.11.0'
 LIMITS = ('--context-window', '8192', '--max-tokens', '1024')

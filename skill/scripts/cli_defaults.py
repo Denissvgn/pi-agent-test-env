@@ -68,6 +68,10 @@ OPTIONS = {
 }
 assert set(OPTIONS) == set(defaults_layers.KEYS)
 PATH_KEYS = ('resources', 'results_dir')
+# The one value of resources in a user or config file that is a name, not a path: the policy of the copy of the skill
+# that reads the file, so that a saved default does not point into one copy. A file of this name is written ./NAME.
+BUNDLED_LOW_IMPACT = 'bundled:low-impact'
+BUNDLED_RESOURCES = {BUNDLED_LOW_IMPACT: str(Path(__file__).resolve().parents[1] / 'assets' / 'resources' / 'low-impact.json')}
 PLATFORMS = ('linux/arm64', 'linux/amd64')
 PROFILES = ('core', 'browser')
 REFERENCE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@+=-]{0,254}')
@@ -294,6 +298,8 @@ def check_value(label, key, value, base, *, trusted):
         return list(value)
     if not isinstance(value, str) or not value or len(value) > TEXT_LIMIT or not value.isprintable():
         raise refusal(f'{label}: {key} must be a text of 1 to {TEXT_LIMIT} printable characters')
+    if trusted and key == 'resources' and value in BUNDLED_RESOURCES:
+        return BUNDLED_RESOURCES[value]
     if key in PATH_KEYS:
         return os.path.normpath(os.path.join(base, os.path.expanduser(value) if trusted else value))
     return value
@@ -404,15 +410,15 @@ def read_policy(path, label):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_CLOEXEC', 0))
     except OSError:
-        raise refusal(f'{label}: resources names a file that cannot be read') from None
+        raise refusal(f'{label}: resources names a file that cannot be read: {path}') from None
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise refusal(f'{label}: resources is not a regular file')
+            raise refusal(f'{label}: resources is not a regular file: {path}')
         data = os.read(fd, FILE_LIMIT + 1)
         if len(data) == FILE_LIMIT + 1:
             data += os.read(fd, 1)
     except OSError:
-        raise refusal(f'{label}: the resources file cannot be read') from None
+        raise refusal(f'{label}: the resources file cannot be read: {path}') from None
     finally:
         os.close(fd)
     return parse_policy(data, label), hashlib.sha256(data).hexdigest()
@@ -447,9 +453,9 @@ def check_project_resources(path):
             with os.fdopen(input_rules._open_below(root, target), 'rb') as source:
                 data = source.read(FILE_LIMIT + 1)
     except (OSError, RuntimeError):
-        raise refusal(f'{PROJECT_FILE}: the resources file cannot be read') from None
+        raise refusal(f'{PROJECT_FILE}: the resources file cannot be read: {path}') from None
     if not regular:
-        raise refusal(f'{PROJECT_FILE}: resources is not a regular file')
+        raise refusal(f'{PROJECT_FILE}: resources is not a regular file: {path}')
     policy = parse_policy(data, PROJECT_FILE)
     ceiling = resources.DEFAULTS
     over = [f'{section}.{field}' for section, field in RESOURCE_LIMITS if policy[section][field] > ceiling[section][field]]

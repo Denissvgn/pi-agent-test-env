@@ -28,6 +28,8 @@ import time
 BUFFER = 64 * 1024
 MAX_CONNECTIONS = 32
 CONNECT_SECONDS = 10
+# A line for each failed connection to the endpoint, up to this many: a container cannot fill the relay's log with them.
+PRINTED_FAILURES = 200
 # Longer than the longest stage (3600 seconds plus grace): a silent stream is
 # closed only after no byte moved in either direction for this long.
 IDLE_SECONDS = 3900
@@ -68,16 +70,25 @@ def inside(peer, network):
         return False
 
 
-def copy(source, destination):
-    """Forward one direction until end of stream; never inspect the bytes."""
+def copy(source, destination, tell):
+    """Forward one direction until end of stream; never inspect the bytes.
+
+    `tell` hears of each socket that gave data, ended its stream or failed.
+    """
     try:
         while True:
+            side = source
             data = source.recv(BUFFER)
             if not data:
                 break
+            tell(source, 'data')
+            side = destination
             destination.sendall(data)
+        tell(source, 'end')
+        side = destination
         destination.shutdown(socket.SHUT_WR)
     except OSError:
+        tell(side, 'failed')
         for item in (source, destination):
             try:
                 item.shutdown(socket.SHUT_RDWR)
@@ -99,20 +110,43 @@ def relay(args):
         with lock:
             counters[name] += 1
 
+    def upstream_failed():
+        with lock:  # printed at once: the host reads the count while the relay runs
+            counters['upstream_failures'] += 1
+            if counters['upstream_failures'] <= PRINTED_FAILURES:
+                emit({'upstream_failures': counters['upstream_failures']})
+
     def serve(client):
         upstream = None
+        seen = set()
+
+        def tell(side, what):
+            """One failure for a connection whose endpoint side failed, or ended without a reply, while the client waited."""
+            with lock:
+                if side is client:
+                    if what != 'data':
+                        seen.add('client-ended')
+                    return
+                if what == 'data':
+                    seen.add('replied')
+                    return
+                if seen & {'client-ended', 'failed'} or (what == 'end' and 'replied' in seen):
+                    return
+                seen.add('failed')
+            upstream_failed()
+
         try:
             try:
                 upstream = socket.create_connection((args.upstream_host, args.upstream_port), timeout=CONNECT_SECONDS)
             except OSError:
-                count('upstream_failures')
+                upstream_failed()
                 return
             for item in (client, upstream):
                 item.settimeout(IDLE_SECONDS)
                 item.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-            back = threading.Thread(target=copy, args=(upstream, client), daemon=True)
+            back = threading.Thread(target=copy, args=(upstream, client, tell), daemon=True)
             back.start()
-            copy(client, upstream)
+            copy(client, upstream, tell)
             back.join()
         finally:
             for item in (client, upstream):

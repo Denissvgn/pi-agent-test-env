@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -225,6 +226,30 @@ def _lease_path(value):
     return Path(value).expanduser().absolute()
 
 
+def supervisor_gone(root, record, lock_file):
+    """Whether `status` may say that no supervisor is left for the run that `record` still calls running.
+
+    Only when a stage recorded the lease of the run: without it a free lease says nothing about this run. A supervisor
+    that seals a result has given the lease back and holds the run's control lock.
+    """
+    return (record.get('status') == 'RUNNING' and run_identity(root) is not None and bool(recorded_leases(root))
+            and run_state(root, lock_file) == 'supervisor_gone'
+            and lease_held(Path(root) / 'control.lock') is False and not sealed(root))
+
+
+def cleanup_command(root, lock_file):
+    """The shell command that removes what the run in `root` left behind, or None when no one lease fits it.
+
+    The lease is the one that the run's stages recorded, else `lock_file`. It is always named, so that the command
+    does not take another one in a shell with other settings.
+    """
+    leases = recorded_leases(root) or {str(_lease_path(lock_file))}
+    if len(leases) != 1:
+        return None
+    return shlex.join(['python3', str(Path(__file__).resolve().parent / 'pi_lab.py'), 'cleanup', '--run', str(root),
+                       '--lock-file', leases.pop(), '--yes'])
+
+
 def observe(run_id, root, results_dir, lock_file):
     """Classify every labelled resource; read-only."""
     known = {run_id: root} if run_id and root is not None else {}
@@ -266,6 +291,9 @@ def cmd_leftovers(args):
     report = {'schema': 1, 'document_type': 'run_leftovers', 'status': 'OBSERVED', 'exit_code': 0,
               'run_id': run_id, 'run_dir': str(root) if root is not None else None,
               'results_dir': str(Path(args.results_dir).expanduser()), **observed,
+              'cleanup_commands': [{'run_id': run, 'run_dir': folder, 'command': cleanup_command(folder, args.lock_file)}
+                                   for run, folder in dict((row['run_id'], row['run_dir'])
+                                                           for row in observed['leftovers'] if row['managed']).items()],
               'scope': 'Read-only: Docker listings by run label and run directories; nothing was changed'}
     if args.json:
         print(json.dumps(report, indent=2))
@@ -276,6 +304,7 @@ def cmd_leftovers(args):
         out.append(_describe(row) + f" ({row['run_state']}{suffix})")
     if not report['leftovers']:
         out.append('No leftovers' + (f' for run {run_id}.' if run_id else '.'))
+    out += [f"Clean up run {row['run_id']}: {row['command']}" for row in report['cleanup_commands'] if row['command']]
     for row in report['unclassified']:
         out.append('Not classified: ' + _describe(row) + f" ({row['reason']})")
     if report['active_resources']:
