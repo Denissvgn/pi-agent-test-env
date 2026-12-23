@@ -78,9 +78,10 @@ def container(image, platform, source, limits, argv, timeout):
             'stdout': stdout, 'stderr': stderr}
 
 
-def run(image, report, *, platform=None, limits=None, timeout=1800):
+def run(image, report, *, platform=None, limits=None, timeout=1800, processes=1):
     report = report.absolute()
     if report.exists() or report.is_symlink(): raise ValueError('Report must be a new file')
+    if processes < 1: raise ValueError('Test processes must be at least 1')
     if report.is_relative_to(REPO): raise ValueError('Report must be outside the repository')
     limits = limits or {'cpus': 2, 'memory': '4g', 'pids': 1024}
     platform = platform or PLATFORMS.get(docker('info', '--format', '{{.Architecture}}'))
@@ -92,7 +93,7 @@ def run(image, report, *, platform=None, limits=None, timeout=1800):
     digest = base.rsplit('@', 1)[-1] if re.fullmatch(r'.+@sha256:[0-9a-f]{64}', base) else None
     result = {'status': 'fail', 'image': image, 'image_id': identity['Id'], 'platform': platform,
               'python_image_digest': digest,
-              'limits': limits, 'network': 'none', 'source_read_only': True, 'jobs': []}
+              'limits': limits, 'test_processes': processes, 'network': 'none', 'source_read_only': True, 'jobs': []}
     with tempfile.TemporaryDirectory(prefix='pi-docker-ci-') as temporary:
         source = stage(Path(temporary).resolve()/'candidate')
         before = check_package.inventory(source)
@@ -101,7 +102,8 @@ def run(image, report, *, platform=None, limits=None, timeout=1800):
         minor = re.search(r'Python 3\.(\d+)', versions['stdout'])
         if versions['exit_code'] != 0 or minor is None or int(minor[1]) < 12:
             raise ValueError('Image must provide python3 3.12+ and node')
-        jobs = [['python3', 'tools/run_tests.py'],
+        several = ['--processes', str(processes)] if processes > 1 else []
+        jobs = [['python3', 'tools/run_tests.py', *several],
                 ['python3', 'tools/check_package.py', '--source', 'skill'],
                 ['python3', 'tools/check_examples.py', '--source', 'skill']]
         if int(minor[1]) >= 11: jobs.append(['python3', 'tools/validation/validate_standard.py', '--self-test'])
@@ -128,12 +130,15 @@ def main():
     parser.add_argument('--memory', default='4g')
     parser.add_argument('--pids-limit', type=int, default=1024)
     parser.add_argument('--timeout-seconds', type=int, default=1800, help='Per-job ceiling, 60..3600')
+    parser.add_argument('--processes', type=int, default=1,
+                        help='Processes of the test suite (default 1); they share the CPU, memory and process limits')
     args = parser.parse_args()
     if not 60 <= args.timeout_seconds <= 3600: parser.error('--timeout-seconds must be within 60..3600')
     # Turn SIGTERM into an exception so container cleanup in finally blocks runs.
     signal.signal(signal.SIGTERM, lambda *unused: sys.exit(143))
     try:
         result = run(args.image, args.report, platform=args.platform, timeout=args.timeout_seconds,
+                     processes=args.processes,
                      limits={'cpus': args.cpus, 'memory': args.memory, 'pids': args.pids_limit})
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print(json.dumps({'status': 'fail', 'reason': str(exc)})); return 2

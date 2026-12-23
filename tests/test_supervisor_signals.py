@@ -752,6 +752,7 @@ class DeadlineAndControlTests(unittest.TestCase):
     def test_worker_kills_check_process_group_at_its_timeout(self):
         sys.path.insert(0, str(RUNTIME))
         import worker
+        self.addCleanup(os.chdir, os.getcwd())  # check() changes into the workspace, which is removed below
         with tempfile.TemporaryDirectory() as td:
             pidfile = Path(td) / 'grandchild.pid'
             spawn = ('import subprocess, sys, time; '
@@ -786,6 +787,7 @@ class DeadlineAndControlTests(unittest.TestCase):
     def test_worker_check_returns_the_command_status(self):
         sys.path.insert(0, str(RUNTIME))
         import worker
+        self.addCleanup(os.chdir, os.getcwd())
         with tempfile.TemporaryDirectory() as td:
             self.assertEqual(worker.check({'argv': [sys.executable, '-c', 'raise SystemExit(3)'], 'timeout_seconds': 30},
                                           workspace=td), 3)

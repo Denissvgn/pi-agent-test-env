@@ -54,6 +54,15 @@ archive), and the CI container for Linux has no Git either, so the tests that ru
 `git` skip too (36). They hold for a user who is not root; root skips the tests that
 need a file or folder nobody may read, so a run as root fails the ceiling.
 
+`--processes N` runs the test files in N processes, with the same tests, skips,
+closing lines and exit status as one process (the default). Each process imports
+every file before its first test, has its own temporary `HOME` and takes one file
+after the other from a queue, so a test must not count on a file that runs before
+it, or write into the checkout. A file that cannot be imported, is not run or is
+run twice, and a process that ends before it reports, fail the run and are named.
+CI, the release workflow and the weekly container checks use one process per
+processor; the other weekly checks, coverage among them, use one process.
+
 `python3 tools/run_tests.py --tier fast` runs only the files listed in
 `tests/fast-tier.txt`, those that took under one second each on the host that
 wrote the list; it is a quick check while editing and never replaces the full run.
@@ -439,6 +448,7 @@ python3 tools/verify_release.py --archives /tmp/pi-agent-release \
 The extracted-source maintainer suite has a finite 900-second budget by default.
 Use `--test-timeout-seconds` to select 60..3600 seconds for the verification host;
 the report records that budget. CI and the release workflow use 3000 seconds for the full suite.
+`--test-processes N` runs the suite of the extracted source in N processes.
 A timeout remains a failed verification and retains captured stdout/stderr. It does not skip
 tests or change runner budgets.
 

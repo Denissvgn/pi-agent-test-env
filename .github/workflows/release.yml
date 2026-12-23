@@ -80,7 +80,7 @@ jobs:
         run: |
           set -o pipefail
           python3 tools/verify_release.py --archives "$RUNNER_TEMP/assets" --report "$RUNNER_TEMP/reports/verification.json" \
-            --test-timeout-seconds 3000 | tee "$RUNNER_TEMP/reports/verifier-stdout.json"
+            --test-timeout-seconds 3000 --test-processes "$(nproc)" | tee "$RUNNER_TEMP/reports/verifier-stdout.json"
       - name: Verify the checksums
         working-directory: ${{ runner.temp }}/assets
         run: |

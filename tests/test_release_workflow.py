@@ -334,5 +334,11 @@ class SuiteTimeLimitTests(unittest.TestCase):
         self.assertIsNotNone(macos)
         self.assertIn(f'--test-timeout-seconds {self.SUITE_BUDGET} ', macos)
 
+    def test_every_run_of_the_suite_here_uses_one_process_per_processor_of_its_runner(self):
+        ci = jobs(uncommented(CI))
+        self.assertIn(' --cpus "$(nproc)" --processes "$(nproc)"\n', ci['linux'])
+        self.assertIn(' --test-processes "$(sysctl -n hw.ncpu)" |', ci['macos'])
+        self.assertIn(' --test-processes "$(nproc)" |', jobs(uncommented(WORKFLOW))['build'])
+
 if __name__ == '__main__':
     unittest.main()

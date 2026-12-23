@@ -97,6 +97,9 @@ class StructureTests(unittest.TestCase):
         self.assertIn('runner: [ubuntu-24.04-arm, ubuntu-24.04]', jobs['repeat'])
         budget = int(re.search(r'--timeout-seconds (\d+)', jobs['repeat']).group(1))
         self.assertGreater(int(re.search(r'timeout-minutes: (\d+)', jobs['repeat']).group(1)) * 60, 3 * budget)
+        self.assertIn('--cpus "$(nproc)" --processes "$(nproc)"', jobs['repeat'])
+        # Coverage follows the code in its own process only, so that run keeps every test in one.
+        self.assertIn('--source=skill/scripts,skill/runtime,tools tools/run_tests.py\n', jobs['coverage'])
         self.assertIn('--branch', jobs['coverage'])
         self.assertIn('--require-hashes', jobs['coverage'])
         self.assertRegex(jobs['coverage'], r'coverage==\d+\.\d+\.\d+ --hash=sha256:[0-9a-f]{64}\b')

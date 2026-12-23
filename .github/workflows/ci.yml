@@ -72,7 +72,8 @@ jobs:
       - name: Prove the endpoint-only network on this Docker engine
         run: python3 tools/ci/egress_proof.py --image pi-agent-ci
       - name: Run container checks
-        run: python3 tools/docker_ci.py --image pi-agent-ci --report "$RUNNER_TEMP/ci-report.json" --timeout-seconds 3000
+        # One process of the suite for each processor of the runner, and the container gets all of them.
+        run: python3 tools/docker_ci.py --image pi-agent-ci --report "$RUNNER_TEMP/ci-report.json" --timeout-seconds 3000 --cpus "$(nproc)" --processes "$(nproc)"
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -97,7 +98,7 @@ jobs:
       - run: python3 tools/build_release.py --candidate --output-dir "$RUNNER_TEMP/archives"
       - run: |
           set -o pipefail
-          python3 tools/verify_release.py --archives "$RUNNER_TEMP/archives" --report "$RUNNER_TEMP/release-report.json" --test-timeout-seconds 3000 | tee "$RUNNER_TEMP/release-verifier-stdout.json"
+          python3 tools/verify_release.py --archives "$RUNNER_TEMP/archives" --report "$RUNNER_TEMP/release-report.json" --test-timeout-seconds 3000 --test-processes "$(sysctl -n hw.ncpu)" | tee "$RUNNER_TEMP/release-verifier-stdout.json"
       - name: Measure synthetic host phases
         if: always()
         run: python3 tools/ci/macos_diagnostics.py "$RUNNER_TEMP/macos-diagnostics.json"

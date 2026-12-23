@@ -7,7 +7,9 @@ XDG_*), points HOME at a new temporary directory, gives SIGINT its default
 handler (a shell background job starts with it ignored) and checks that Node.js
 24 or later is on PATH. It then runs the suite, prints every skipped test with
 its reason and fails when more tests were skipped than tests/expected-skips.json
-allows for this platform.
+allows for this platform. With --processes N the files run in N processes (see
+tools/parallel_run.py); tests, skips, the closing lines and the exit status are
+those of one process.
 
 Exit status: 0 all tests passed, 1 a test failed or too many were skipped, 2 the
 host cannot run the suite (no Node.js 24, no skip ceiling for this platform, a
@@ -26,6 +28,8 @@ import time
 import unittest
 
 sys.dont_write_bytecode = True
+import parallel_run
+
 REPO = Path(__file__).resolve().parents[1]
 MINIMUM_NODE = 24
 FAST_SECONDS = 1.0
@@ -119,6 +123,18 @@ def load(tests, names, durations):
     return unittest.TestSuite(suites)
 
 
+def started_first(tests):
+    """Whether a file starts before the others in a parallel run: every file the fast tier does not list.
+
+    This only orders the queue: a stale or missing list changes how long a run takes, not which files run.
+    """
+    try:
+        fast = set((tests / 'fast-tier.txt').read_text().split())
+    except OSError:
+        fast = set()
+    return lambda name: name not in fast
+
+
 def skip_lines(skipped):
     return [f'  {test.id()}: {reason}' for test, reason in sorted(skipped, key=lambda row: row[0].id())]
 
@@ -133,6 +149,8 @@ def parse(argv):
                         help='run the full tier, then rewrite tests/fast-tier.txt with every file faster than --fast-seconds')
     parser.add_argument('--fast-seconds', type=float, default=FAST_SECONDS,
                         help=f'a file is fast when it takes less than this many seconds (default {FAST_SECONDS:g})')
+    parser.add_argument('--processes', type=int, default=1, metavar='N',
+                        help='run the test files in N processes (default 1: every file in this process)')
     parser.add_argument('-v', '--verbose', action='store_true', help='name every test as it runs')
     parser.add_argument('--tests-dir', type=Path, default=REPO / 'tests', metavar='DIR',
                         help='directory with the test files, fast-tier.txt and expected-skips.json (default: tests); '
@@ -142,6 +160,10 @@ def parse(argv):
         parser.error('--fast-seconds must be positive')
     if (args.measure or args.write_fast_tier) and args.tier == 'fast':
         parser.error('--measure and --write-fast-tier time every file: use them with --tier full')
+    if args.processes < 1:
+        parser.error('--processes must be at least 1')
+    if args.processes > 1 and (args.measure or args.write_fast_tier):
+        parser.error('--measure and --write-fast-tier time every file alone: use them with one process')
     args.tests_dir = args.tests_dir.resolve()
     args.measure = args.measure.resolve() if args.measure else None
     return args
@@ -153,10 +175,14 @@ def run(args):
     ceiling = skip_ceiling(tests / 'expected-skips.json', platform)
     names = listed_files(tests, tests / 'fast-tier.txt') if args.tier == 'fast' else discover_files(tests)
     durations = {}
-    suite = load(tests, names, durations)
+    if args.processes > 1:
+        suite = parallel_run.ParallelSuite(tests, names, args.processes, args.verbose, durations,
+                                           first=started_first(tests))
+    else:
+        suite = load(tests, names, durations)
     result = unittest.TextTestRunner(stream=sys.stderr, verbosity=2 if args.verbose else 1,
                                      resultclass=unittest.TextTestResult).run(suite)
-    rounded = {name: round(durations[name], 3) for name in names}
+    rounded = {name: round(seconds, 3) for name, seconds in durations.items()}
     if args.measure:
         args.measure.write_text(json.dumps(rounded, indent=1, sort_keys=True) + '\n')
     sys.stderr.write(f'Skipped tests ({len(result.skipped)}, at most {ceiling} allowed on {platform}):\n')
@@ -198,6 +224,12 @@ def main(argv=None):
         except HostError as error:
             sys.stderr.write(f'run_tests: {error}\n')
             return 2
+        except parallel_run.Interrupted as ended:
+            signum = ended.signum
+    # End as one process ends: by the signal, after the temporary HOME is gone.
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+    return 128 + signum
 
 
 if __name__ == '__main__':
