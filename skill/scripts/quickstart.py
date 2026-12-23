@@ -120,6 +120,7 @@ class Quickstart:
         self.release = args.pi_version or release_contracts.RELEASES[-1]
         self.image = 'pi-agent-tests:core-' + self.release
         self.extra = {}
+        self.output_tail = []  # under --format json, what a command that raised had written
 
     # The steps ------------------------------------------------------------------------------------------
 
@@ -150,8 +151,10 @@ class Quickstart:
         except Exception as exc:  # noqa: BLE001 - every failure is reported as the failure of its step
             failure = self.classify(exc)
         if self.current is not None:
+            built = failure['reason'] == 'image-build-failed' and self.lab.json_output()
             self.record(self.current, 'failed', f'{failure["status"]} ({failure["reason"]})',
-                        reason=failure['reason'], exit_code=failure['exit_code'])
+                        reason=failure['reason'], exit_code=failure['exit_code'],
+                        **({'build_output': self.output_tail} if built else {}))
         return failure
 
     def environment_plan(self):
@@ -254,10 +257,12 @@ class Quickstart:
         self.image = receipt.get('alias') or receipt.get('reference') or self.image
         release = (receipt.get('release_contract') or {}).get('release')
         unqualified = receipt.get('qualification_note')  # ensure-image printed it; under --format json it is here
+        moved = receipt.get('name_note')
         self.record('image', 'already-done' if reused else 'done',
                     f'{"reused" if reused else "built"} {self.image} (Pi {release}, {self.platform})',
                     action=receipt.get('action'), image=self.image, release=release,
-                    **({'qualification_note': unqualified} if unqualified else {}))
+                    **({'qualification_note': unqualified} if unqualified else {}),
+                    **({'notes': [moved]} if moved else {}))
 
     def step_preflight(self, plan):
         code, report = self.command(['preflight', *self.runtime_tokens()])
@@ -293,25 +298,17 @@ class Quickstart:
 
     def finish(self):
         """Keep what worked for the next commands: the user defaults file, the session and the run directory."""
-        saved = cli_defaults.read_file(cli_defaults.USER, lab_env.config_dir() / cli_defaults.USER_FILE)
-        previous = saved.values.get('image') if saved else None
-        path = merge_user_defaults({'image': self.image, 'resources': str(LOW_IMPACT), 'host_gateway': self.host_gateway})
-        notes = []
-        if previous and self.lab.tagged_name(previous) != self.lab.tagged_name(self.image):
-            notes.append(f'The saved default image was {previous} and is now {self.image}.')
-        # What run and delegate take from here: a variable or a config file is above the file that was just written.
-        outcome = cli_defaults.resolve(self.lab, ['image'], {'image': self.lab.DEFAULT_IMAGE}, {})
-        later, pinned = outcome.values['image'], []
-        if self.lab.tagged_name(later) != self.lab.tagged_name(self.image):
-            source = outcome.sources['image']
-            origin = outcome.origins.get(source, {}).get('image') or 'PI_LAB_NO_DEFAULTS=1'
-            pinned = ['--image', self.image]
-            notes.append(f'{origin} makes run and delegate take {later}, not {self.image}: pass '
-                         f'{shlex.join(pinned)} to them, or remove that setting.')
-        if notes:
-            self.steps[STEPS.index('image')].setdefault('detail', {})['notes'] = notes
         run_dir = self.extra.get('run_dir')
-        self.extra.update(defaults_file=str(path), export=f'export PI_LAB_SESSION={self.session}', next=[
+        self.extra['export'] = f'export PI_LAB_SESSION={self.session}'
+        try:
+            path, notes, pinned = self.keep_defaults()
+        except Exception:
+            if not self.lab.json_output():  # the run has passed: what leads back to it is said all the same
+                print(f'{self.extra["export"]}\nRun directory: {run_dir}')
+            raise
+        if notes:
+            self.steps[STEPS.index('image')].setdefault('detail', {}).setdefault('notes', []).extend(notes)
+        self.extra.update(defaults_file=str(path), next=[
             f'{self.python} status --run {shlex.quote(str(run_dir))}',
             f'{self.python} init-plan --project DIR --task TEXT',
             ' '.join([f'{self.python} run --project DIR --plan pi-plan.json', *([shlex.join(pinned)] if pinned else [])])])
@@ -322,6 +319,29 @@ class Quickstart:
             print(self.extra['export'])
             print(f'Run directory: {run_dir}')
             print('Next: ' + '\n      '.join(self.extra['next']))
+
+    def keep_defaults(self):
+        """Write the user defaults file: (its path, the lines to say, the options that later commands then need)."""
+        saved = cli_defaults.read_file(cli_defaults.USER, lab_env.config_dir() / cli_defaults.USER_FILE)
+        previous = saved.values.get('image') if saved else None
+        path = merge_user_defaults({'image': self.image, 'resources': str(LOW_IMPACT), 'host_gateway': self.host_gateway})
+        notes, pinned = [], ['--image', self.image]
+        if previous and self.lab.tagged_name(previous) != self.lab.tagged_name(self.image):
+            notes.append(f'The saved default image was {previous} and is now {self.image}.')
+        # What run and delegate take from here: a variable or a config file is above the file that was just written.
+        try:
+            outcome = cli_defaults.resolve(self.lab, ['image'], {'image': self.lab.DEFAULT_IMAGE}, {})
+        except LabError as exc:  # a value that they would refuse; quickstart named its image itself and has passed
+            notes.append(f'run and delegate refuse a setting as it is: {exc}. Remove it, or pass {shlex.join(pinned)} to them.')
+            return path, notes, pinned
+        later = outcome.values['image']
+        if self.lab.tagged_name(later) == self.lab.tagged_name(self.image):
+            return path, notes, []
+        source = outcome.sources['image']
+        origin = outcome.origins.get(source, {}).get('image') or 'PI_LAB_NO_DEFAULTS=1'
+        notes.append(f'{origin} makes run and delegate take {later}, not {self.image}: pass '
+                     f'{shlex.join(pinned)} to them, or remove that setting.')
+        return path, notes, pinned
 
     # Helpers ---------------------------------------------------------------------------------------------
 
@@ -344,9 +364,14 @@ class Quickstart:
         captured = io.StringIO()
         try:
             # stderr goes to a file, not to a buffer: the image build hands it to its child, which needs a descriptor.
-            with tempfile.TemporaryFile('w+') as errors, contextlib.redirect_stdout(captured), \
+            with tempfile.TemporaryFile('w+', buffering=1) as errors, contextlib.redirect_stdout(captured), \
                     (contextlib.redirect_stderr(errors) if lab.json_output() else contextlib.nullcontext()):
-                code = lab.execute(args)
+                try:
+                    code = lab.execute(args)
+                except Exception:
+                    if lab.json_output():
+                        self.output_tail = last_lines(lab, errors)
+                    raise
         finally:
             lab.OUTPUT.update(op=kept[0], document=kept[1])
         try:
@@ -411,8 +436,14 @@ class Quickstart:
             confirm = f'PI_LAB_SESSION={shlex.quote(self.session)} {self.python} {shlex.join([*words, "--yes"])}'
             model = f', model {self.args.model}' if self.args.model else ''
             message = f'Using the model server that --base-url names{model} needs a person\'s confirmation, and {why}'
-            advice = ('Show the endpoint and the model to the person: the confirm command names both, and a message does not '
-                      'print an address. On their yes run the confirm command; its --yes stands for that yes.')
+            if self.args.model:
+                advice = ('Show the endpoint and the model to the person: the confirm command names both, and a message does '
+                          'not print an address. On their yes run the confirm command; its --yes stands for that yes.')
+            else:
+                advice = ('The confirm command names the server only, not a model. List the models with '
+                          f'`{self.python} env discover --base-url URL`, URL as this host reaches that server, show the person '
+                          'the server and the model, and add --model ID to the command. On their yes run it; its --yes stands '
+                          'for that yes.')
         self.extra['confirm_command'] = confirm
         return stop(lab_env.EXIT_NEEDS_CONFIRM, LabError(message, 'environment-needs-confirmation', advice))
 
@@ -464,6 +495,17 @@ class Quickstart:
             print('Remedy: ' + sanitize(failure['remedy']), file=sys.stderr)
         if confirm:
             print('Confirm command: ' + confirm, file=sys.stderr)
+
+
+def last_lines(lab, stream, count=20):
+    """The last lines that were written to this file, fit for a report: no key or address, printable, bounded."""
+    stream.flush()
+    size = stream.buffer.seek(0, os.SEEK_END)
+    stream.buffer.seek(max(0, size - 65536))
+    text = stream.buffer.read().decode('utf-8', 'replace')
+    if size > 65536:
+        text = text.partition('\n')[2]  # the first line is cut and could hold part of a key
+    return [lab.printable(line)[:300] for line in lab_env.redacted(text).splitlines()[-count:]]
 
 
 def outcome_line(result):

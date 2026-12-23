@@ -223,9 +223,10 @@ class EnsureImageTests(Host):
     def test_a_docker_command_that_fails_or_times_out_at_a_candidate_starts_no_build(self):
         receipt = {'id': 'sha256:' + 'a' * 64, 'capabilities': contract_fixture.capabilities()}
         refused = argparse.Namespace(returncode=1, stdout='', stderr='synthetic refusal of the daemon')
+        unnamed = argparse.Namespace(returncode=1, stdout='', stderr='Error: No such image: wanted')
         cases = {'a silent inspect': (['docker', 'image', 'inspect', 'first'], subprocess.TimeoutExpired('docker', 30), None),
                  'a failed start': (['docker', 'image', 'inspect', 'first'], OSError('synthetic start failure'), None),
-                 'a refused tag': (['docker', 'image', 'tag', receipt['id'], 'wanted'], [refused], receipt)}
+                 'a refused tag': (['docker', 'image', 'tag', receipt['id'], 'wanted'], [unnamed, refused], receipt)}
         for name, (argv, answer, probed) in cases.items():
             with self.subTest(case=name), contextlib.ExitStack() as stack:
                 args = lab.parser().parse_args(['ensure-image', '--policy', 'auto', '--pi-version', '1.5.2', '--image', 'first',
@@ -234,13 +235,14 @@ class EnsureImageTests(Host):
                 if probed:  # the first candidate is suitable, and only naming it as the wanted image fails
                     args.image, args.reuse = 'wanted', ['second']
                     stack.enter_context(mock.patch.object(lab, 'probe_image', side_effect=[lab.LabError('not here', 'image-missing'), probed]))
-                    stack.enter_context(mock.patch.object(lab, 'admit_image', return_value={}))
+                    stack.enter_context(mock.patch.object(lab, 'admit_image', return_value={'release': '1.5.2'}))
                 docker = stack.enter_context(mock.patch.object(lab.subprocess, 'run', side_effect=answer))
                 build = stack.enter_context(mock.patch.object(lab, 'limited_build', side_effect=AssertionError('a build started')))
                 with self.assertRaises(lab.LabError) as caught:
                     lab.ensure_image(args)
                 self.assertEqual(caught.exception.reason, 'command-failed')
-                self.assertEqual([call.args[0] for call in docker.call_args_list], [argv])
+                asked = [['docker', 'image', 'inspect', 'wanted']] if probed else []  # what has the name already
+                self.assertEqual([call.args[0] for call in docker.call_args_list], [*asked, argv])
                 build.assert_not_called()
 
     def test_a_remote_engine_starts_no_build(self):
@@ -258,7 +260,7 @@ class EnsureImageTests(Host):
                 self.assertEqual(done.returncode, 2)  # the fixture refuses buildx
                 calls = self.calls()
                 self.assertTrue([call for call in calls if 'another-candidate' in call])
-                self.assertEqual(calls[-1], ['buildx', 'version'])
+                self.assertIn(['buildx', 'version'], calls)
 
 
 class PodmanTests(Host):

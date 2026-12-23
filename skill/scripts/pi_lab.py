@@ -809,6 +809,78 @@ def layer_request(args):
     return dockerfile, context, hashlib.sha256(content).hexdigest()
 
 
+PI_VERSION_LABEL = 'org.pi-agentic-development.pi-version'
+
+
+def name_holder(name: str):
+    """(image id, Pi release of its label) of what has this name now; None when no image has it.
+
+    (None, None) when Docker cannot say what has it."""
+    try:
+        found = command(['docker', 'image', 'inspect', name], required=False)
+        if found.returncode:
+            return None if 'no such image' in (found.stderr + found.stdout).lower() else (None, None)
+        data = json.loads(found.stdout)[0]
+        identity, release = data['Id'], ((data.get('Config') or {}).get('Labels') or {}).get(PI_VERSION_LABEL)
+    except (LabError, ValueError, LookupError, TypeError, AttributeError):
+        return None, None
+    return identity, release
+
+
+def probed_release(args, name: str):
+    """The Pi release that a probe of this image reports, or None when it cannot be probed."""
+    plain = copy.copy(args)  # nothing of the project: only the release of the image that is there is asked for
+    plain.environment = plain._checked_environment = None
+    plain.profile = 'core'
+    try:
+        return probe_image(plain, name).get('capabilities', {}).get('pi')
+    except (LabError, OSError, ValueError):
+        return None
+
+
+@contextlib.contextmanager
+def giving_name(args, name: str, release: str, held: str | None = None, probed: bool = False):
+    """Every way `ensure-image` gives a name to an image goes through here, so that no name moves without a word.
+
+    The body builds or tags. A name that had an image of another Pi release, or of one that cannot be read, is then
+    reported: a line on stderr, and `name_note` in the dictionary that this yields. `held` is the release that a probe
+    of the name has read, when it was `probed` already. Else the label of its image says it, and only an image without
+    that label (one that an earlier version built, or somebody else) is probed here: one container start."""
+    before, said = name_holder(name), {}
+    if before and before[0]:
+        held = held or before[1] or (None if probed else probed_release(args, name))
+
+    def moved(checked: bool) -> str:
+        if before is None:  # no image had the name
+            return ''
+        after = name_holder(name)
+        if after is None or (before[0] is not None and after[0] == before[0]):
+            return ''
+        if not checked and None in (before[0], after[0]):  # after a failure, say only what Docker shows
+            return ''
+        # A label or the probe of a foreign image can hold any text; only a version is repeated.
+        old = held if re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?', str(held)) else None
+        if checked and old == release:
+            return ''
+        now = f'{name} now names an image of Pi {release}' if checked else f'{name} already names the image of this build'
+        then = f'it held Pi {old} before' if old else 'the Pi release that it held before cannot be read'
+        note(f'{now}; {then}.')
+        return f'{now}; {then}.'
+
+    try:
+        yield said
+    except BaseException as exc:  # the name may have moved before a check of the new image failed
+        sentence = ''
+        with contextlib.suppress(Exception):  # the failure that is under way is the one to report
+            sentence = moved(False)
+        if sentence and json_output() and isinstance(exc, Exception):
+            exc.args = (f'{exc} {sentence}', *exc.args[1:])
+        raise
+    sentence = moved(True)
+    if sentence:
+        said['name_note'] = sentence
+
+
 def discard_candidate(name: str, existed: set) -> None:
     """Remove the temporary name of a layered build. The image goes with it only when this command made it.
 
@@ -884,7 +956,9 @@ def layer_image(args) -> dict:
                 raise  # Docker failed or did not answer: that says nothing about the image
             raise LabError(f'The layered image is refused and not named {args.image}: {exc}',
                            'image-incompatible', LAYER_REMEDY) from exc
-        command(['docker', 'image', 'tag', receipt['id'], args.image])
+        with giving_name(args, args.image, base_release) as said:
+            command(['docker', 'image', 'tag', receipt['id'], args.image])
+        receipt.update(said)
         guard.protect()
     except BaseException:
         guard.protect()
@@ -951,7 +1025,10 @@ def ensure_image(args) -> dict:
                 alias = args.image if candidate == args.image else cli_defaults.reused_name(
                     sys.modules[__name__], args, receipt['release_contract'])
                 if candidate != alias:
-                    command(['docker', 'image', 'tag', receipt['id'], alias])
+                    typed = alias == args.image  # the first candidate: its probe has read it, or has failed to
+                    with giving_name(args, alias, receipt['release_contract']['release'], held if typed else None, typed) as said:
+                        command(['docker', 'image', 'tag', receipt['id'], alias])
+                    receipt.update(said)
                 receipt.update(schema=1, document_type='image_receipt', action='reused', alias=alias, host=host,
                                package_list_sha256=receipt['capabilities'].get('package_list_sha256'))
                 say_unqualified(receipt)
@@ -980,12 +1057,12 @@ def ensure_image(args) -> dict:
         buildkit_image = buildkit_reference(args)
     except (OSError, ValueError) as exc:
         raise LabError(str(exc), 'invalid-build-input') from exc
-    if held and held != args.pi_version:
-        note(f'{args.image} holds Pi {held} now; this build gives the name to an image of Pi {args.pi_version}.')
-    build_receipt = limited_build(args, dockerfile, context, command)
-    receipt = probe_image(args, args.image)
-    receipt['release_contract'] = admit_image(receipt, args.pi_version)
-    require_image_contract(receipt)
+    with giving_name(args, args.image, args.pi_version, held, args.policy != 'build') as said:
+        build_receipt = limited_build(args, dockerfile, context, command)
+        receipt = probe_image(args, args.image)
+        receipt['release_contract'] = admit_image(receipt, args.pi_version)
+        require_image_contract(receipt)
+    receipt.update(said)
     # The receipt names the base the build really used: the pinned or explicit
     # reference, or, for a project's own Dockerfile, its FROM lines as written.
     receipt.update(schema=1, document_type='image_receipt', action='built', host=host, prior_candidates=attempted,

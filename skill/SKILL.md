@@ -65,7 +65,7 @@ python3 SKILL_DIR/scripts/pi_lab.py env status --session SESSION_ID
 It takes the newest reviewed Pi, which is not qualified; `--pi-version 1.5.2` takes the qualified one.
 The user chooses the model: if they named none, list them with `env discover --base-url HOST_URL` (BASE_URL, with
 `127.0.0.1` in place of `host.docker.internal`) and ask. A model that the server does not list ends with `model-not-found`,
-which names the listed ones. Run this once the user has named or approved both the server and the model:
+which names the listed ones. Run this only after the user has named or approved both the server and the model:
 ```bash
 PI_LAB_SESSION=SESSION_ID python3 SKILL_DIR/scripts/pi_lab.py quickstart --base-url BASE_URL --model MODEL_ID --yes
 ```

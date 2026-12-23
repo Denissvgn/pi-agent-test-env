@@ -2,8 +2,11 @@
 real command line, the docker stand-in with its image store and a stub model server on 127.0.0.1.
 
 Also: every page and section that a message names exists. HOME, the XDG_ and PI_LAB_ directories, the results and
-TMPDIR are temporary; the key is made up. Nothing here starts a container or contacts another machine."""
+TMPDIR are temporary; the key is made up. Nothing here starts a container or contacts another machine.
+
+The tests of this module run four at a time (load_tests): each has a machine of its own and mostly waits for children."""
 import ast
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler
 import json
 import os
@@ -136,8 +139,8 @@ class Machine(unittest.TestCase):
         store = fake_docker_images.read(self.state)
         return store['images'][store['names'][name]]['labels'].get('org.pi-agentic-development.pi-version')
 
-    def have(self, name, release):
-        fake_docker_images.add(self.state, name, release)
+    def have(self, name, release, labels=None):
+        return fake_docker_images.add(self.state, name, release, labels)
 
     def saved_default(self, image=None):
         path = Path(self.environment['PI_LAB_CONFIG_DIR']) / 'defaults.json'
@@ -189,8 +192,17 @@ class QualificationTests(Machine):
         page.write_text(text, encoding='utf-8')
         return skill
 
-    def said_once(self, skill, release, qualified):
-        line = f'Pi {release} is reviewed, not qualified with this version; the qualified release is Pi {qualified} '
+    def line(self, release, qualified):
+        return f'Pi {release} is reviewed, not qualified with this version; the qualified release is Pi {qualified} '
+
+    def ensure_image_says_it_once(self, skill, release, qualified):
+        for extra, count in (([], 1), (['--format', 'json'], 0)):
+            receipt = self.pi('ensure-image', '--pi-version', release, *extra, skill=skill)
+            self.assertEqual(receipt.stderr.count('not qualified'), count, receipt.stderr)
+            self.assertIn(self.line(release, qualified), json.loads(receipt.stdout)['qualification_note'])
+
+    def quickstart_says_it_once_and_run_not_at_all(self, skill, release, qualified):
+        line = self.line(release, qualified)
         done = self.quickstart('--yes', '--pi-version', release, skill=skill)
         self.assertEqual((done.stdout + done.stderr).count('not qualified'), 1, done.stderr)
         self.assertIn(line, done.stderr)
@@ -198,9 +210,6 @@ class QualificationTests(Machine):
         self.assertEqual(again.stderr, '')
         self.assertEqual(again.stdout.count('not qualified'), 1)
         self.assertIn(line, json.loads(again.stdout)['steps'][3]['detail']['qualification_note'])
-        receipt = self.pi('ensure-image', '--pi-version', release, skill=skill)
-        self.assertEqual(receipt.stderr.count('not qualified'), 1, receipt.stderr)
-        self.assertIn(line, json.loads(receipt.stdout)['qualification_note'])
         later = self.pi('run', '--session', session_of(done), '--project', str(self.project), '--plan', str(PLAN),
                         skill=skill)
         self.assertNotIn('not qualified', later.stdout + later.stderr)
@@ -213,12 +222,13 @@ class QualificationTests(Machine):
 
     def test_a_newest_release_that_is_not_qualified_is_named_once(self):
         skill = self.skill_that_names(OLDER)
-        self.said_once(skill, NEWEST, OLDER)
+        self.quickstart_says_it_once_and_run_not_at_all(skill, NEWEST, OLDER)
+        self.ensure_image_says_it_once(skill, NEWEST, OLDER)
         self.not_said(skill, OLDER)
 
     def test_once_the_newest_release_is_qualified_the_older_one_is_named(self):
         skill = self.skill_that_names(NEWEST)
-        self.said_once(skill, OLDER, NEWEST)
+        self.ensure_image_says_it_once(skill, OLDER, NEWEST)
         self.not_said(skill, NEWEST)
 
     def test_without_the_sentence_the_page_or_a_reviewed_release_nothing_is_said_and_nothing_fails(self):
@@ -241,17 +251,18 @@ class SettingTests(Machine):
     """A saved default image or PI_LAB_IMAGE that names another release than the one that was asked for."""
 
     def test_ensure_image_leaves_a_name_for_another_release_as_it_is(self):
-        other = NAME + NEWEST
-        self.have(other, NEWEST)
-        for layer in ('PI_LAB_IMAGE', 'saved default'):
-            with self.subTest(layer=layer):
+        core, browser = NAME + NEWEST, 'pi-agent-tests:browser-' + NEWEST
+        for layer, other in (('PI_LAB_IMAGE', core), ('saved default', core), ('PI_LAB_IMAGE', browser)):
+            with self.subTest(layer=layer, name=other):
+                self.have(other, NEWEST)
                 variables = {'PI_LAB_IMAGE': other} if layer == 'PI_LAB_IMAGE' else {}
                 if not variables:
                     self.saved_default(other)
                 done = self.pi('ensure-image', '--pi-version', OLDER, **variables)
                 receipt = json.loads(done.stdout)
                 self.assertEqual(receipt['reference'], NAME + OLDER)
-                self.assertEqual(self.names(), {other: NEWEST, NAME + OLDER: OLDER})
+                self.assertEqual((self.names()[other], self.names()[NAME + OLDER]), (NEWEST, OLDER))
+                self.assertNotIn('name_note', receipt)
                 origin = layer if variables else str(Path(self.environment['PI_LAB_CONFIG_DIR']) / 'defaults.json')
                 self.assertIn(f'{origin} sets image to {other}, a name for Pi {NEWEST}. Pi {OLDER} goes under '
                               f'{NAME}{OLDER}; {other} and that setting stay, so pass --image {NAME}{OLDER} to later '
@@ -264,13 +275,6 @@ class SettingTests(Machine):
         self.assertEqual((receipt['action'], receipt['alias']), ('reused', NAME + OLDER))
         self.assertEqual(fake_docker.read_lines(self.state / 'builds.jsonl'), [])
 
-    def test_a_name_that_says_no_release_is_still_built_under_and_the_change_is_said(self):
-        self.have('my-image:1', NEWEST)
-        done = self.pi('ensure-image', '--pi-version', OLDER, PI_LAB_IMAGE='my-image:1')
-        self.assertEqual(self.names(), {'my-image:1': OLDER})
-        self.assertIn(f'my-image:1 holds Pi {NEWEST} now; this build gives the name to an image of Pi {OLDER}.',
-                      done.stderr)
-
     def test_quickstart_says_which_saved_default_it_replaced(self):
         line = f'The saved default image was {NAME}{OLDER} and is now {NAME}{NEWEST}.'
         self.have(NAME + OLDER, OLDER)
@@ -278,7 +282,6 @@ class SettingTests(Machine):
         done = self.quickstart('--yes')
         self.assertEqual(done.stdout.splitlines().count(line), 1, done.stdout)
         self.assertEqual(self.saved_default(), NAME + NEWEST)
-        self.assertNotIn('saved default image was', self.quickstart('--yes').stdout)  # nothing is replaced again
         self.saved_default(NAME + OLDER)
         document = json.loads(self.quickstart('--yes', '--format', 'json').stdout)
         self.assertEqual(document['steps'][3]['detail']['notes'], [line])
@@ -297,6 +300,191 @@ class SettingTests(Machine):
         self.shell(advised.replace('DIR', shlex.quote(str(self.project))).replace('pi-plan.json', shlex.quote(str(PLAN))),
                    PI_LAB_IMAGE=other, PI_LAB_SESSION=session)
         self.assertEqual(self.ran_on(), {NEWEST})
+
+
+    def test_a_setting_that_run_would_refuse_is_named_and_the_run_is_not_lost(self):
+        later = f'--image {NAME}{NEWEST}'
+        line = f'run and delegate refuse a setting as it is: PI_LAB_IMAGE: image is not a Docker image reference'
+        done = self.quickstart('--yes', PI_LAB_IMAGE='a b')
+        self.assertIn(line, done.stdout)
+        self.assertIn(f'or pass {later} to them.', done.stdout)
+        self.assertIn('\nRun directory: /', done.stdout)
+        self.run_and_refused(session_of(done))
+        document = json.loads(self.quickstart('--yes', '--format', 'json', PI_LAB_IMAGE='a b').stdout)
+        self.assertEqual((document['status'], document['exit_code']), ('PASS', 0))
+        self.assertIn(line, document['steps'][3]['detail']['notes'][0])
+        self.assertTrue(document['export'].startswith('export PI_LAB_SESSION='))
+        self.assertTrue(Path(document['run_dir']).is_dir())
+
+    def run_and_refused(self, session):
+        """What the note says about `run`: it refuses as it is, and works with the option."""
+        run = ('run', '--session', session, '--project', str(self.project), '--plan', str(PLAN))
+        self.assertIn('[invalid-defaults]', self.pi(*run, code=2, PI_LAB_IMAGE='a b').stderr)
+        self.pi(*run, '--image', NAME + NEWEST, PI_LAB_IMAGE='a b')
+
+    def in_front_of_docker(self, when, then):
+        """A shell script between the runner and the docker stand-in."""
+        docker = self.top / 'fake-bin' / 'docker'
+        real = docker.with_name('docker-stand-in')
+        docker.rename(real)
+        docker.write_text(f'#!/bin/sh\n{when} {then}\nexec {shlex.quote(str(real))} "$@"\n')
+        docker.chmod(0o755)
+
+    def test_a_defaults_file_that_cannot_be_written_after_the_run_does_not_lose_the_run(self):
+        spoiled = Path(self.environment['PI_LAB_CONFIG_DIR']) / 'defaults.json'
+        first, second = self.top / 'first', self.top / 'second'
+        # The third agent of a quickstart is the run's last one: the smoke test has one, the demo plan two.
+        third = (f'[ -e {second} ] && /bin/mkdir -p {shlex.quote(str(spoiled))}; [ -e {first} ] && : > {second}; '
+                 f': > {first};; esac')
+        self.in_front_of_docker('case " $* " in *" /opt/pi-lab/worker.py agent "*)', third)
+        done = self.quickstart('--yes', code=2)
+        self.assertIn('7/7 run: PASS', done.stdout)
+        self.assertRegex(done.stdout, r'(?m)^export PI_LAB_SESSION=\S+\nRun directory: /.+$')
+        spoiled.rmdir()
+        first.unlink()
+        second.unlink()
+        document = json.loads(self.quickstart('--yes', '--format', 'json', code=2).stdout)
+        self.assertNotIn('failed', [step['status'] for step in document['steps']])
+        self.assertTrue(document['export'].startswith('export PI_LAB_SESSION='))
+        self.assertTrue(Path(document['run_dir']).is_dir())
+
+
+class BuildOutputTests(Machine):
+    """A build that fails under quickstart: what Docker said is where the remedy says it is."""
+
+    def setUp(self):
+        super().setUp()
+        lines = ' '.join(f'echo "line {number}" >&2;' for number in range(1, 31))
+        said = (f'{lines} printf "\\033[31mERROR: no space left http://name:word@10.0.0.9:3128/x {KEY}\\n" >&2; '
+                'printf "%0400d\\n" 0 >&2; exit 1; fi')
+        self.in_front_of_docker('if [ "$1 $2" = "buildx build" ]; then', said)
+
+    in_front_of_docker = SettingTests.in_front_of_docker
+
+    def test_in_json_the_image_step_has_the_last_lines_without_keys_addresses_or_control_characters(self):
+        done = self.quickstart('--yes', '--format', 'json', code=2)
+        self.assertEqual(json.loads(done.stderr)['reason'], 'image-build-failed')
+        report = json.loads(done.stdout)
+        self.assertIn('`build_output` of the image step', report['remedy'])
+        output = report['steps'][3]['detail']['build_output']
+        self.assertEqual(len(output), 20)
+        self.assertEqual(output[-4:-1], ['line 29', 'line 30', '\\x1b[31mERROR: no space left <REDACTED> <REDACTED>'])
+        self.assertEqual(output[-1], '0' * 300)
+        self.assertNotIn(KEY, done.stdout + done.stderr)
+        self.assertNotIn('10.0.0.9', done.stdout + done.stderr)
+
+    def test_in_text_the_output_is_above_the_message_as_before(self):
+        done = self.quickstart('--yes', code=2)
+        self.assertLess(done.stderr.index('line 30'), done.stderr.index('BLOCKED [image-build-failed]'))
+        self.assertNotIn('build_output', done.stdout)
+
+
+class NameTests(Machine):
+    """No name moves to an image of another release without a word, in text and in JSON."""
+    OLD_LABEL = {'org.pi-agentic-development.pi-version': NEWEST}
+
+    def told(self, seed, sentence, *arguments, **variables):
+        """Run the command on the seeded store, once as text and once with --format json."""
+        for extra in ([], ['--format', 'json']):
+            with self.subTest(format=extra or 'text'):
+                seed()
+                done = self.pi('ensure-image', *arguments, *extra, **variables)
+                self.assertEqual(json.loads(done.stdout).get('name_note'), sentence, done.stderr)
+                self.assertEqual(done.stderr.count(sentence), 0 if extra else 1, done.stderr)
+
+    def moved(self, name, now, before):
+        then = f'it held Pi {before} before' if before else 'the Pi release that it held before cannot be read'
+        return f'{name} now names an image of Pi {now}; {then}.'
+
+    def probes(self):
+        return sum(row['operation'] == 'probe' for row in fake_docker.read_lines(self.state / 'used.jsonl'))
+
+    def test_a_build_that_takes_the_built_in_name(self):
+        name = NAME + NEWEST
+        self.told(lambda: self.have(name, OLDER), self.moved(name, NEWEST, OLDER), '--pi-version', NEWEST)
+
+    def test_a_build_that_takes_a_typed_name(self):
+        name = NAME + NEWEST
+        self.told(lambda: self.have(name, NEWEST), self.moved(name, OLDER, NEWEST),
+                  '--pi-version', OLDER, '--image', name)
+
+    def test_a_build_that_takes_the_name_of_a_setting(self):
+        self.told(lambda: self.have('my-image:1', NEWEST), self.moved('my-image:1', OLDER, NEWEST),
+                  '--pi-version', OLDER, PI_LAB_IMAGE='my-image:1')
+
+    def test_the_build_policy_reads_the_label_and_starts_no_probe_for_it(self):
+        self.saved_default('my-image:1')
+        self.told(lambda: self.have('my-image:1', NEWEST, self.OLD_LABEL), self.moved('my-image:1', OLDER, NEWEST),
+                  '--pi-version', OLDER, '--policy', 'build')
+        self.assertEqual(self.probes(), 2)  # one for each new image
+
+    def test_the_build_policy_probes_an_image_without_the_label(self):
+        self.saved_default('my-image:1')
+        self.told(lambda: self.have('my-image:1', NEWEST), self.moved('my-image:1', OLDER, NEWEST),
+                  '--pi-version', OLDER, '--policy', 'build')
+        self.assertEqual(self.probes(), 4)
+
+    def test_an_image_that_cannot_be_probed_is_said_to_lose_the_name_without_a_release(self):
+        broken = 'case " $* " in *" sha256:{} "*) exit 1;; esac'
+        identity = self.have('my-image:1', NEWEST)
+        SettingTests.in_front_of_docker(self, 'if [ "$1" = run ]; then', broken.format(identity.split(':')[1]) + '; fi')
+
+        def seed():
+            store = fake_docker_images.read(self.state)
+            store['names']['my-image:1'] = identity
+            (self.state / 'images.json').write_text(json.dumps(store))
+
+        self.told(seed, self.moved('my-image:1', OLDER, None), '--pi-version', OLDER, '--image', 'my-image:1')
+
+    def test_a_label_that_is_no_version_is_not_repeated(self):
+        label = {'org.pi-agentic-development.pi-version': '\x1b[31m9'}
+        self.told(lambda: self.have('my-image:1', NEWEST, label), self.moved('my-image:1', OLDER, None),
+                  '--pi-version', OLDER, '--policy', 'build', '--image', 'my-image:1')
+
+    def test_a_reused_image_that_is_tagged_over_the_built_in_name(self):
+        def seed():
+            self.have(NAME + NEWEST, OLDER)
+            self.have(NAME + OLDER, NEWEST)
+
+        # The setting names an image that holds the asked release, under a name for another.
+        self.told(seed, self.moved(NAME + OLDER, OLDER, NEWEST), '--pi-version', OLDER, PI_LAB_IMAGE=NAME + NEWEST)
+        self.assertEqual(fake_docker.read_lines(self.state / 'builds.jsonl'), [])
+
+    def test_a_reused_image_that_is_tagged_over_a_typed_name(self):
+        def seed():
+            self.have('mine:1', NEWEST)
+            self.have('other:1', OLDER)
+
+        self.told(seed, self.moved('mine:1', OLDER, NEWEST), '--pi-version', OLDER, '--image', 'mine:1',
+                  '--reuse', 'other:1')
+        self.assertEqual(fake_docker.read_lines(self.state / 'builds.jsonl'), [])
+
+    def test_a_new_name_and_the_same_release_again_are_not_remarked_on(self):
+        for arguments in (['--pi-version', OLDER], ['--pi-version', OLDER, '--policy', 'build']):
+            done = self.pi('ensure-image', *arguments)
+            self.assertNotIn('now names', done.stdout + done.stderr)
+            self.assertNotIn('name_note', json.loads(done.stdout))
+
+    def test_a_new_image_that_fails_its_check_is_said_to_have_the_name(self):
+        sentence = f'my-image:1 already names the image of this build; it held Pi {NEWEST} before.'
+        refused = json.dumps({'writes': {'/opt': True}})
+        for extra in ([], ['--format', 'json']):
+            with self.subTest(format=extra or 'text'):
+                self.have('my-image:1', NEWEST)
+                done = self.pi('ensure-image', '--pi-version', OLDER, '--policy', 'build', '--image', 'my-image:1',
+                               *extra, code=2, FAKE_DOCKER_CONTRACT=refused)
+                self.assertIn('image-contract-violated', done.stderr)
+                self.assertIn(sentence, json.loads(done.stderr.splitlines()[-1])['message'] if extra else done.stderr)
+
+    def test_quickstart_says_it_in_the_image_step(self):
+        name = NAME + NEWEST
+        self.have(name, OLDER)
+        done = self.quickstart('--yes')
+        self.assertEqual(done.stderr.count(self.moved(name, NEWEST, OLDER)), 1, done.stderr)
+        self.have(name, OLDER)
+        again = self.quickstart('--yes', '--format', 'json')
+        self.assertEqual(again.stderr, '')
+        self.assertEqual(json.loads(again.stdout)['steps'][3]['detail']['notes'], [self.moved(name, NEWEST, OLDER)])
 
 
 class PrintedCommandTests(Machine):
@@ -330,6 +518,30 @@ class PrintedCommandTests(Machine):
     def test_in_json_it_confirms_the_session_of_the_caller(self):
         document = json.loads(self.paste(format_json=True).stdout)
         self.assertEqual(document['status'], 'PASS')
+
+    def test_a_home_directory_that_the_shell_left_as_a_tilde_is_written_out(self):
+        done = self.quickstart('--project', '~/work', '--plan', '~/work/pi-plan.json', code=11)
+        printed = shlex.split(next(row for row in done.stderr.splitlines() if row.startswith('Confirm command: ')))
+        work = self.environment['HOME'] + '/work'
+        self.assertEqual((printed[printed.index('--project') + 1], printed[printed.index('--plan') + 1]),
+                         (work, work + '/pi-plan.json'))
+
+    def test_without_a_model_the_advice_says_that_the_command_names_none(self):
+        for extra in ([], ['--format', 'json']):
+            with self.subTest(format=extra or 'text'):
+                done = self.pi('quickstart', '--base-url', self.base, *extra, code=11)
+                if extra:
+                    record = json.loads(done.stderr)
+                    advice, command = record['remedy'], record['confirm_command']
+                else:
+                    advice, command = [next(row for row in done.stderr.splitlines() if row.startswith(start))
+                                       for start in ('Remedy: ', 'Confirm command: ')]
+                self.assertNotIn('--model', command)
+                self.assertIn('names the server only, not a model', advice)
+                self.assertIn('env discover --base-url URL', advice)
+                self.assertNotIn('names both', advice)
+        named = self.quickstart(code=11)
+        self.assertIn('the confirm command names both', named.stderr)
 
 
 def page_blocks(page, heading):
@@ -375,7 +587,7 @@ class SkillPageCommands(Machine):
         for option in ('--base-url BASE_URL', '--model MODEL_ID', '--yes'):
             self.assertIn(' ' + option, again)
             again = again.replace(' ' + option, '')
-        self.typed(again)
+        self.assertNotIn('saved default image was', self.typed(again).stdout)  # nothing is replaced again
 
 
 class SkillPageWithoutContext(SkillPageCommands):
@@ -466,6 +678,20 @@ class MessageReferences(unittest.TestCase):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     with self.subTest(file=path.name, line=node.lineno):
                         self.check(node.value)
+
+
+def load_tests(loader, tests, pattern):
+    class Together(unittest.TestSuite):
+        def run(self, result, debug=False):
+            def cases(suite):
+                for test in suite:
+                    yield from cases(test) if isinstance(test, unittest.TestSuite) else [test]
+
+            with ThreadPoolExecutor(4) as pool:
+                list(pool.map(lambda test: test.run(result), cases(self)))
+            return result
+
+    return Together(tests)
 
 
 if __name__ == '__main__':

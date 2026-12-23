@@ -53,7 +53,7 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --pi-version 1.5.2
 export PI_LAB_IMAGE=pi-agent-tests:core-1.5.2
 ```
 
-The variable makes `doctor`, `preflight`, `smoke`, `run` and `delegate` in that shell use the image, above every saved default. `ensure-image --pi-version` without `--image` names the image `pi-agent-tests:core-RELEASE`, also when `PI_LAB_IMAGE` or a saved `image` is a name for another release; that name stays as it is.
+The variable makes `doctor`, `preflight`, `smoke`, `run` and `delegate` in that shell use the image, above every saved default. `ensure-image --pi-version` without `--image` names the image `pi-agent-tests:core-RELEASE`, also when `PI_LAB_IMAGE` or a saved `image` is a name for another release; that name stays as it is. A name with a registry in front, such as `localhost:5000/pi-agent-tests:core-1.5.2`, counts as your own name, and a name given with `--image` is taken as it is.
 
 Earlier reviewed releases (0.87.1, 1.2.0 and 1.5.2) stay selectable with their reviewed contracts. 0.87.1 and 1.2.0 are not qualified again, and no removal is scheduled. A release that has no reviewed contract is refused; nothing is substituted for it. The contracts are in [PI-COMPATIBILITY.md](PI-COMPATIBILITY.md), [PI-1.2.0.md](PI-1.2.0.md), [PI-1.5.2.md](PI-1.5.2.md) and [PI-1.11.0.md](PI-1.11.0.md).
 
