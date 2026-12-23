@@ -67,7 +67,7 @@ class Trace(Scripted):
         'half of a character as session id': ("lines[0] = json.dumps({**json.loads(lines[0]), 'id': '\\ud800'})", 'agent_incomplete'),
         'half of a character as event type': ("lines.append(json.dumps({'type': '\\ud800'}))", 'agent_incomplete'),
         'half of a character in the final text': ("lines = [line.replace('\"text\": \"', '\"text\": \"\\\\ud800') for line in lines]", 'pass'),
-        'counts of 4000 digits': ("import re; lines = [re.sub(r'\"(input|totalTokens)\": \\d+', r'\"\\1\": ' + '9' * 4000, line) for line in lines]", 'pass'),
+        'counts of 4300 digits': ("import re; lines = [re.sub(r'\"(input|totalTokens)\": \\d+', r'\"\\1\": ' + '9' * 4300, line) for line in lines]", 'pass'),
         '400000 lines that are no JSON': ("lines = ['x'] * 400000 + lines", 'agent_incomplete'),
         'an event type of 12 MB': ("lines.insert(5, json.dumps({'type': 'x' * 12000000}))", 'agent_incomplete'),
         'an outbox without permissions': ('outbox.chmod(0)', 'pass'),

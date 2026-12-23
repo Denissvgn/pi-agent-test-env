@@ -492,7 +492,7 @@ def health_check(endpoint: dict, store=None, timeout: float = 15.0, chat: bool =
     items = model_entries(listing)
     ids = [m.get('id') for m in items if isinstance(m, dict)]
     if endpoint.get('model') not in ids:
-        raise EnvError(f'Model {endpoint.get("model")} is no longer listed; server offers {ids[:8]}', 'broken',
+        raise EnvError(f'Model {untrusted.printable(str(endpoint.get("model")))} is no longer listed; server offers {ids[:8]}', 'broken',
                        'model-not-found')
     context=interpret_context(endpoint['model'],items,fetch_props(base_url,key,timeout))
     try:check_context(context,endpoint['context_window'])
@@ -753,7 +753,7 @@ def discovered_context(endpoint: dict, store) -> tuple[int | None, str]:
     listed = discover(endpoint['host_base_url'], endpoint['api_key_env'], store=store)['models']
     found = next((item for item in listed if item['id'] == endpoint['model']), None)
     if found is None:
-        raise EnvError(f'Model {endpoint["model"]} is not listed; server offers {[item["id"] for item in listed[:8]]}', 'broken',
+        raise EnvError(f'Model {untrusted.printable(endpoint["model"])} is not listed; server offers {[item["id"] for item in listed[:8]]}', 'broken',
                        'model-not-found')
     return found['context_window_hint'], f'reported by the server as {found["context_hint_source"]}'
 

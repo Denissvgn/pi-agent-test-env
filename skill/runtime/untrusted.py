@@ -1,7 +1,7 @@
 """What a test container or a model server wrote: parsed within bounds, and written out so that a terminal only shows it.
 
-Every reader of such JSON uses `loads` or `read_object`, whose only failure is a ValueError or an OSError. Every
-text line that can hold such text goes through `printable`, every JSON document through `json_text`.
+Every reader of such JSON uses `loads` or `read_object`, whose only failure is a ValueError or an OSError. For a
+terminal, a name goes through `printable`, a line of text through `printable_line` and a JSON document through `json_text`.
 """
 import json
 import math
@@ -14,22 +14,26 @@ DEPTH = 64
 # The events and sessions of Pi hold tool arguments, which a model nests as it likes.
 EVENT_DEPTH = 5000
 OBJECT_BYTES = 64 * 1024
-_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"?|[\[\]{}]', re.DOTALL)
-# Text that JSON may hold as it is and that a terminal acts on: DEL, C1, separators, direction controls, surrogates.
-_UNSAFE_IN_JSON = re.compile('[\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]')
+# In text without escapes. No group repeats: the memory of a match would grow with the string.
+_TOKEN = re.compile(r'"[^"]*"?|[\[\]{}]')
+# What a terminal acts on besides C0: DEL, C1, separators, direction controls, surrogates. JSON may hold it as it is.
+_UNSAFE = '\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff'
+_UNSAFE_IN_JSON = re.compile(f'[{_UNSAFE}]')
+_UNSAFE_IN_TEXT = re.compile(f'[\x00-\x1f{_UNSAFE}]')
 
 
 def _too_deep(text, depth):
     if text.count('[') + text.count('{') <= depth:
         return False
+    text = text.replace('\\\\', '').replace('\\"', '')
     level = 0
     for match in _TOKEN.finditer(text):
-        token = match.group()
-        if token in ('[', '{'):
+        token = text[match.start()]
+        if token in '[{':
             level += 1
             if level > depth:
                 return True
-        elif token in (']', '}'):
+        elif token != '"':
             level -= 1
     return False
 
@@ -78,14 +82,25 @@ def read_object(name, limit=OBJECT_BYTES, dir_fd=None):
     return value
 
 
+def _written_out(char):
+    return f'\\x{ord(char):02x}' if ord(char) < 256 else f'\\u{ord(char):04x}'
+
+
 def printable(text):
-    """Text for one terminal line: control characters and line breaks are written out."""
-    return ''.join(ch if ch.isprintable() else f'\\x{ord(ch):02x}' if ord(ch) < 256 else f'\\u{ord(ch):04x}' for ch in text)
+    """A name for one terminal line: every character without a shape of its own is written out, so that two names differ."""
+    return ''.join(ch if ch.isprintable() else _written_out(ch) for ch in text)
+
+
+def printable_line(text):
+    """Text for one terminal line: control characters and line breaks are written out, a tab becomes spaces.
+
+    The spaces and joiners that other languages and emoji use stay."""
+    return _UNSAFE_IN_TEXT.sub(lambda match: _written_out(match.group()), text.replace('\t', '    '))
 
 
 def printable_lines(text):
     """The same for text of more than one line: its own line breaks stay."""
-    return '\n'.join(map(printable, text.split('\n')))
+    return '\n'.join(map(printable_line, text.split('\n')))
 
 
 def _finite_values(value):

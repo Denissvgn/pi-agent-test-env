@@ -218,6 +218,22 @@ class StopTests(QuickstartCase):
         self.assertStopped(code, out, err, 'host', 2, 'docker-too-old')
         self.assertEqual(self.host.names(), ['host'])
 
+    def test_a_failure_of_several_lines_is_printed_as_one(self):
+        self.host.host_error = LabError('Déjà\xa0vu\n東京\u3000大阪\x1b[2J', 'docker-too-old', 'Upgrade\nDocker.')
+        code, out, err = self.quickstart('--base-url', BASE, '--yes')
+        self.assertStopped(code, out, err, 'host', 2, 'docker-too-old')
+        self.assertIn('Déjà\xa0vu 東京\u3000大阪\\x1b[2J\nRemedy: Upgrade Docker.\n', err)
+
+    def test_names_of_models_are_written_out(self):
+        self.host.models = ['model\x1b[2J']
+        code, out, err = self.quickstart('--base-url', BASE, '--yes')
+        self.assertEqual(code, 0, err)
+        self.assertIn('model model\\x1b[2J, confirmed', out)
+        self.host.models = ['model a', 'model\xa0a']
+        code, out, err = self.quickstart('--base-url', BASE, '--yes')
+        self.assertIn('model a, model\\xa0a', err)
+        self.assertNotIn('\x1b', out + err)
+
     def test_environment_without_a_saved_one_or_a_base_url(self):
         code, out, err = self.quickstart('--yes')
         self.assertStopped(code, out, err, 'environment', 10, 'environment-no-environment')

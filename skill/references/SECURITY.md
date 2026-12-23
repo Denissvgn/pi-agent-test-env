@@ -568,7 +568,8 @@ observed/trusted=false events linked to existing parent acceptance; stale/wrong/
 unknown targets cannot authorize anything. Observation statuses are sanitized;
 symlinked ack directories reject and repeated observations are deduplicated. One
 observation is kept for each command and status. Others are left out, and when the
-stage closes one more `observed` event holds their number in `observations_left_out`.
+stage closes one more `observed` event holds the number of different ones in
+`observations_left_out`.
 An ack that cannot be read adds nothing; `status` shows a heartbeat that cannot be
 read as `unreadable`.
 

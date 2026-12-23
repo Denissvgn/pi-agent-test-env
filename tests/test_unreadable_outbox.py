@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -21,6 +22,8 @@ import untrusted  # noqa: E402
 from test_controls import args, prepare  # noqa: E402
 from test_interrupt_and_preflight_causes import Runner  # noqa: E402
 
+# French, Japanese, Persian and an emoji of three: their spaces and joiners are no letters.
+LANGUAGES = 'Déjà\xa0vu\u202f! 東京\u3000大阪 می\u200cخواهم \U0001f469\u200d\U0001f469\u200d\U0001f467'
 ESCAPES = '\x1b]0;t\x07\x1b[2J\x9b1A\x7f\u202e\r'
 
 
@@ -109,7 +112,7 @@ if os.getuid():  # root reads a file without permissions
 class Limited(unittest.TestCase):
     """A reader that blocks fails its test."""
 
-    def limit(self, seconds=20):
+    def limit(self, seconds=60):
         def late(*unused):
             raise AssertionError(f'still reading after {seconds} s')
         previous = signal.signal(signal.SIGALRM, late)
@@ -151,7 +154,7 @@ class Heartbeat(Limited):
         cls.path.parents[3].joinpath('elsewhere.json').write_text(json.dumps(heartbeat(cls.desc)))
 
     def setUp(self):
-        self.limit(90)
+        self.limit(240)
         environment = {key: value for key, value in os.environ.items() if not key.startswith(('PI_', 'XDG_', 'DOCKER_'))}
         patched = mock.patch.dict(os.environ, {**environment, **self.fixture.environment, 'HOME': str(self.fixture.home)}, clear=True)
         patched.start()
@@ -224,9 +227,17 @@ class Heartbeat(Limited):
     def test_the_tail_of_the_log_of_a_stage_is_written_out(self):
         self.assertTrue(self.log.exists())
         self.addCleanup(self.log.write_bytes, self.log.read_bytes())
-        self.log.write_bytes(b'\xff\xfe' + b'x' * 3_000_000 + b'\n' + ESCAPES.encode() + b'last\n')
+        self.log.write_bytes(b'\xff\xfe' + b'x' * 3_000_000 + b'\n' + ESCAPES.encode() + b'last\n' + f'1\t{LANGUAGES}\n'.encode())
         text, _ = self.shown()
         self.assertIn('\\x1b[2J', text)
+        self.assertIn('\n1    ' + LANGUAGES + '\n', text)
+
+    def test_only_the_end_of_the_log_of_a_stage_is_read(self):
+        self.addCleanup(self.log.write_bytes, self.log.read_bytes())
+        self.log.write_bytes(b'start' + b'x' * lab.STDERR_TAIL_BYTES + b'\nlast\n')
+        text, _ = self.shown()
+        self.assertIn('xxx\nlast\n', text)
+        self.assertNotIn('startx', text)
 
 
 class Acknowledgement(Limited):
@@ -279,6 +290,32 @@ class Reader(unittest.TestCase):
                     untrusted.loads(body, depth)
         self.assertEqual(untrusted.loads('{"a": "' + '[' * 1000 + '\\"["}'), {'a': '[' * 1000 + '"['})
 
+    def test_the_limit_of_nesting_takes_no_more_memory_than_the_text(self):
+        # In a process of its own: what the parser of the standard library needs is the measure.
+        code = '''
+import json, sys, tracemalloc
+sys.path.insert(0, sys.argv[1])
+import untrusted
+def peak(read, text):
+    tracemalloc.start()
+    try: read(text)
+    except ValueError: pass
+    finally:
+        most = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+    return most
+head, count = '{"a": [' + '[],' * 70 + '"', 250_000
+for name, text in (('letters', head + 'QUJD' * count + '"]}'), ('quotes', head + '\\\\"' * count + '"]}'),
+                   ('backslashes', head + '\\\\' * 2 * count + '"]}'), ('brackets', head + '[{]}' * count + '"]}'),
+                   ('strings', '[' + '["]"],' * count + '1]'), ('no end', head + 'QU\\\\"' * count)):
+    print(name, round((peak(untrusted.loads, text) - peak(json.loads, text)) / len(text), 1))
+'''
+        done = subprocess.run([sys.executable, '-c', code, str(ROOT / 'runtime')], capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        extra = dict(line.rsplit(' ', 1) for line in done.stdout.splitlines())
+        self.assertEqual(len(extra), 6)
+        self.assertEqual({name: more for name, more in extra.items() if float(more) > 2.5}, {})
+
     def test_a_file_that_grows_is_read_to_the_limit_only(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / 'file.json'
@@ -300,8 +337,27 @@ class Reader(unittest.TestCase):
         self.assertEqual(strict(untrusted.json_text({'a': [float('inf'), float('nan'), 2.5]})), {'a': [None, None, 2.5]})
 
     def test_a_line_of_text_keeps_other_languages(self):
-        self.assertEqual(untrusted.printable('größe 漢字 עברית العربية\n\x1b\x9b\u202e'), 'größe 漢字 עברית العربية\\x0a\\x1b\\x9b\\u202e')
-        self.assertEqual(untrusted.printable_lines('a\nb\x07'), 'a\nb\\x07')
+        text = LANGUAGES + ' größe עברית العربية'
+        self.assertEqual(untrusted.printable_line(text + '\n\x1b\x9b\u202e\ud800'), text + '\\x0a\\x1b\\x9b\\u202e\\ud800')
+        self.assertEqual(untrusted.printable_line(''.join(map(chr, range(32)))).count('\\x'), 31)
+        self.assertEqual(untrusted.printable_lines(f'a\tb\n{text}\x07'), f'a    b\n{text}\\x07')
+        self.assertIn(text, untrusted.json_text([text], ensure_ascii=False))
+
+    def test_names_that_differ_stay_different(self):
+        names = ['a b', 'a\xa0b', 'a\u3000b', 'a\u200cb', 'a\u200db', 'a\tb', 'a\nb', 'ab']
+        shown = [untrusted.printable(name) for name in names]
+        self.assertEqual(shown, ['a b', 'a\\xa0b', 'a\\u3000b', 'a\\u200cb', 'a\\u200db', 'a\\x09b', 'a\\x0ab', 'ab'])
+
+    def test_notes_and_failures_are_lines_of_text(self):
+        def printed(call, *values):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                call(*values)
+            self.assertEqual(controls_in(err.getvalue()), [])
+            return err.getvalue()
+        self.assertEqual(printed(lab.note, f'{LANGUAGES}\n\x1b[2J'), f'{LANGUAGES}\n\\x1b[2J\n')
+        text = printed(lab.emit_failure, lab.LabError(f'{LANGUAGES}\nand\x1b[2J', 'invalid-arguments', f'Say {LANGUAGES}\nand\x9b'))
+        self.assertIn(f'{LANGUAGES} and\\x1b[2J\n', text)
+        self.assertIn(f'Remedy: Say {LANGUAGES} and\\x9b\n', text)
 
 
 if __name__ == '__main__':

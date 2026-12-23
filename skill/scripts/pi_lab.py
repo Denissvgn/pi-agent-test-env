@@ -71,7 +71,7 @@ import no_redirects
 import pi_contract
 import release_contracts
 import untrusted
-from untrusted import json_text, printable, printable_lines
+from untrusted import json_text, printable, printable_line, printable_lines
 from diagnostics import ENVIRONMENT_STATE_CODES, LabError, classify_docker_error, failure_text, first_line, remedy
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -3140,7 +3140,7 @@ def status_view(args) -> tuple[dict, list[str]]:
             'labelled_resources': labelled,
             'parent_budget': None, 'native_tool_budget': None, 'native_tool_budget_error': None, 'budget_commands': [],
             'telemetry': None, 'stderr_tail': []}
-    out = []
+    out, tail = [], []
     out.append("=== PI RUN STATUS ===")
     out.append(f"Run Directory: {runroot}")
     out.append(f"Overall Status: {summary.get('status', 'UNKNOWN')} (Started: {summary.get('started_at', 'unknown')})")
@@ -3215,13 +3215,12 @@ def status_view(args) -> tuple[dict, list[str]]:
     if fpath.exists() and fpath.stat().st_size > 0:
         with fpath.open('rb') as log:
             log.seek(max(0, fpath.stat().st_size - STDERR_TAIL_BYTES))
-            lines = log.read(STDERR_TAIL_BYTES).decode('utf-8', 'replace').splitlines()
+            lines = log.read().decode('utf-8', 'replace').splitlines()
         if lines:
             out.append(f"--- Tail of {stage_label}/stderr.log (last 5 lines) ---")
-            out.extend(line[:300] for line in lines[-5:])
-            view['stderr_tail'] = [line[:300] for line in lines[-5:]]
-    out.append("=====================")
-    return view, [printable(line) for line in out]
+            tail = [line[:300] for line in lines[-5:]]
+            view['stderr_tail'] = tail
+    return view, [*map(printable, out), *map(printable_line, tail), "====================="]
 
 
 def print_status(view: dict, lines: list[str], args) -> None:
@@ -3417,7 +3416,7 @@ def host_endpoint_check(endpoint: dict, key: str, timeout: float = 10.0) -> tupl
         return 'fail', f'Cannot reach host route {base}: {lab_env.cause(exc)}', 'endpoint-unreachable'
     ids = [m.get('id') for m in lab_env.model_entries(listing) if isinstance(m, dict)]
     if endpoint['model'] not in ids:
-        return 'fail', f'Model {endpoint["model"]} not listed; server offers {ids[:5]}', 'model-not-found'
+        return 'fail', f'Model {printable(endpoint["model"])} not listed; server offers {ids[:5]}', 'model-not-found'
     return 'ok', f'{endpoint["model"]} is listed by the server', ''
 
 
@@ -4726,9 +4725,9 @@ def emit_failure(exc, *, phase=None, held_by='', outcome=None, exit_code=None):
             label = f'{failure["status"]} [{failure["reason"]}]{location}{unmapped}'
         else:
             label = f'INTERNAL [{type(exc).__name__}]'
-        print(printable(' '.join(sanitize(f'{label}: {failure["message"]}').splitlines())), file=sys.stderr)
+        print(printable_line(' '.join(sanitize(f'{label}: {failure["message"]}').splitlines())), file=sys.stderr)
         if failure['kind'] == 'blocked' and failure['remedy']:
-            print('Remedy: ' + printable(' '.join(sanitize(failure['remedy']).splitlines())), file=sys.stderr)
+            print('Remedy: ' + printable_line(' '.join(sanitize(failure['remedy']).splitlines())), file=sys.stderr)
     if held_by:
         print(printable_lines(sanitize(held_by)), file=sys.stderr)
     if os.environ.get('PI_LAB_DEBUG') == '1':

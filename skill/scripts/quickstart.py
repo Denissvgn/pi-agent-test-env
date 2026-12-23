@@ -43,7 +43,7 @@ from diagnostics import ENVIRONMENT_STATE_CODES, LabError, remedy
 import lab_env
 import release_contracts
 import secret_store
-from untrusted import json_text, printable
+from untrusted import json_text, printable, printable_line
 
 STEPS = ('host', 'environment', 'key', 'image', 'preflight', 'smoke', 'run')
 SKILL = Path(__file__).resolve().parents[1]
@@ -397,7 +397,7 @@ class Quickstart:
     def choose(self, host, ids):
         if self.args.model:
             if self.args.model not in ids:
-                raise stop(2, LabError(f'The server at {host} does not list the model {self.args.model}; it lists '
+                raise stop(2, LabError(f'The server at {host} does not list the model {printable(self.args.model)}; it lists '
                                        f'{shown(ids)}', 'model-not-found'))
             return self.args.model
         if len(ids) == 1:
@@ -420,7 +420,7 @@ class Quickstart:
         if endpoint is not None:
             confirm = f'{self.python} env confirm --session {self.session}'
             # The endpoint is not in the message: a message hides every URL. `env status` prints it, and contacts nothing.
-            message = f'The saved environment (model {endpoint["model"]}) is not confirmed for this session, and {why}'
+            message = f'The saved environment (model {printable(endpoint["model"])}) is not confirmed for this session, and {why}'
             advice = (f'Show the endpoint and the model to the person: `{self.python} env status --session {self.session} --no-check` '
                       f'prints both. On their yes run the confirm command, then `export PI_LAB_SESSION={self.session}` and run '
                       'the same quickstart command again.')
@@ -435,7 +435,7 @@ class Quickstart:
             words += (['--no-auth'] if self.args.no_auth else []) + (['--format', 'json'] if self.args.format == 'json' else [])
             # The session goes with it: in another shell the command would confirm a new one.
             confirm = f'PI_LAB_SESSION={shlex.quote(self.session)} {self.python} {shlex.join([*words, "--yes"])}'
-            model = f', model {self.args.model}' if self.args.model else ''
+            model = f', model {printable(self.args.model)}' if self.args.model else ''
             message = f'Using the model server that --base-url names{model} needs a person\'s confirmation, and {why}'
             if self.args.model:
                 advice = ('Show the endpoint and the model to the person: the confirm command names both, and a message does '
@@ -493,9 +493,9 @@ class Quickstart:
             print(json_text(redactor.value(record), ensure_ascii=False), file=sys.stderr)
             return
         where = f' phase={self.current}' if self.current else ''
-        print(printable(f'{failure["status"]} [{failure["reason"]}]{where}: {sanitize(failure["message"])}'), file=sys.stderr)
+        print(printable_line(f'{failure["status"]} [{failure["reason"]}]{where}: {sanitize(failure["message"])}'), file=sys.stderr)
         if failure['remedy']:
-            print('Remedy: ' + printable(sanitize(failure['remedy'])), file=sys.stderr)
+            print('Remedy: ' + printable_line(sanitize(failure['remedy'])), file=sys.stderr)
         if confirm:
             print('Confirm command: ' + printable(confirm), file=sys.stderr)
 
@@ -532,7 +532,7 @@ def outcome_line(result):
 
 
 def shown(ids):
-    listed = ', '.join(ids[:SHOWN_MODELS])
+    listed = ', '.join(map(printable, ids[:SHOWN_MODELS]))
     return listed + (f' and {len(ids) - SHOWN_MODELS} more' if len(ids) > SHOWN_MODELS else '')
 
 
