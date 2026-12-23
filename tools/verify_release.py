@@ -69,9 +69,10 @@ def extract(path,destination,expected):
             target.chmod(record['mode'])
 
 
-def verify(archives,report,repository=REPO,*,test_timeout_seconds=DEFAULT_TEST_TIMEOUT):
+def verify(archives,report,repository=REPO,*,test_timeout_seconds=DEFAULT_TEST_TIMEOUT,test_processes=1):
     require(type(test_timeout_seconds) is int and 60<=test_timeout_seconds<=3600,
             'Test timeout must be an integer in 60..3600 seconds')
+    require(type(test_processes) is int and test_processes>=1,'Test processes must be a positive integer')
     repository = repository.resolve()
     source=repository/'skill';archives=archives.resolve(strict=True);report=report.absolute()
     for root in (source.resolve(),archives):
@@ -95,7 +96,7 @@ def verify(archives,report,repository=REPO,*,test_timeout_seconds=DEFAULT_TEST_T
     entry=build_release.changelog_entry(source)
     result={'status':'pass','version':version,'changelog_entry':entry,'publishable':entry==version and current_manifest and not state['dirty'],
             'archive_sha256':sums,'layouts':[],
-            'test_timeout_seconds':test_timeout_seconds}
+            'test_timeout_seconds':test_timeout_seconds,'test_processes':test_processes}
     with tempfile.TemporaryDirectory(prefix='pi-published-verification-') as temporary:
         temp=Path(temporary).resolve();roots=[]
         # Archives carry canonical modes (0644, or 0755 when owner-executable),
@@ -129,7 +130,8 @@ def verify(archives,report,repository=REPO,*,test_timeout_seconds=DEFAULT_TEST_T
         for name in ('plans','reports','dist','development','BACKLOG.md','RELEASE_BACKLOG.md','tools/release-hardening'):
             require(not (checkout/name).exists(),'Internal planning/history shipped in source archive')
         before=check_package.inventory(checkout)
-        result['unit_tests']=run([sys.executable,str(checkout/'tools/run_tests.py'),'-v'],checkout,timeout=test_timeout_seconds)
+        several=['--processes',str(test_processes)] if test_processes>1 else []
+        result['unit_tests']=run([sys.executable,str(checkout/'tools/run_tests.py'),'-v',*several],checkout,timeout=test_timeout_seconds)
         match=re.search(r'Ran (\d+) tests in ([\d.]+)s',result['unit_tests']['stderr'])
         verdict=re.search(r'\nOK(?: \(skipped=(\d+)\))?\n',result['unit_tests']['stderr'])
         require(match is not None and verdict is not None,'Missing test-suite verdict')
@@ -155,8 +157,10 @@ def main():
     parser.add_argument('--archives',required=True,type=Path);parser.add_argument('--report',required=True,type=Path)
     parser.add_argument('--test-timeout-seconds',type=int,default=DEFAULT_TEST_TIMEOUT,
                         help='Finite extracted-source test budget in 60..3600 seconds (default: 900)')
+    parser.add_argument('--test-processes',type=int,default=1,
+                        help='Run the extracted-source test files in this many processes (default: 1)')
     args=parser.parse_args()
-    try: result=verify(args.archives,args.report,test_timeout_seconds=args.test_timeout_seconds)
+    try: result=verify(args.archives,args.report,test_timeout_seconds=args.test_timeout_seconds,test_processes=args.test_processes)
     except (OSError,ValueError,KeyError,TypeError,subprocess.TimeoutExpired,zipfile.BadZipFile) as exc:
         value={'status':'fail','reason':str(exc)}
         if isinstance(exc,VerificationCommandError): value['failed_command']=exc.row
