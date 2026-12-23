@@ -118,6 +118,9 @@ FIXTURES=[
     ('endpoint_auth_failed',blocked('preflight','endpoint-auth-failed'),'endpoint_auth_failed','endpoint','preflight',None,'endpoint-auth-failed'),
     ('endpoint_error_preflight',blocked('preflight','LabError',termination={'reason':'process_error','process_exit_code':1},
         usage_summary=ran(('boundary','preflight'),('preflight','preflight'))),'endpoint_error','endpoint','preflight','preflight','process_error'),
+    ('blocked_model_not_found',blocked('preflight','model-not-found',termination={'reason':'process_error','process_exit_code':2},
+        usage_summary=ran(('boundary','preflight'),('preflight','preflight'))),'blocked','configuration','preflight','preflight','model-not-found'),
+    ('cancelled_by_interrupt',record(**stopped('interrupted',interrupts_applied=['command'])),'cancelled','operator','agent','agent-1-dev','interrupted'),
     ('endpoint_error_agent',record(**stopped('process_error',segments=provider(['error']))),'endpoint_error','endpoint','agent','agent-1-dev','error'),
     ('endpoint_error_retries_exhausted',record(**stopped('process_error',segments=provider(['error','error','error'],2,2))),'endpoint_error','endpoint','agent','agent-1-dev','error'),
     ('setup_failed',blocked('setup','LabError',termination={'reason':'process_error','process_exit_code':1},
@@ -158,6 +161,7 @@ FIXTURES=[
 # A record that matches two rows gets the earlier one:
 # name, record matching both rows, earlier outcome, its phase, record matching the later row only, later outcome.
 TURN_LIMIT=stopped('turn_limit',124)
+INTERRUPTED=stopped('interrupted',interrupts_applied=['command'])
 PROVIDER_ERROR=stopped('process_error',segments=provider(['error']))
 PRECEDENCE=[
     ('cancelled over blocked',blocked('secret','missing-secret',termination={'reason':'cancelled','process_exit_code':None}),'cancelled','admission',
@@ -186,6 +190,12 @@ PRECEDENCE=[
         record(**FAILING_CHECK),'check_failed'),
     ('protected inputs over incomplete agent',record(**{**stopped('process_error'),'protected_inputs':{'status':'changed'}}),'protected_input_changed','agent',
         record(**stopped('process_error')),'agent_incomplete'),
+    ('protected inputs over interrupt',record(**{**INTERRUPTED,'protected_inputs':{'status':'changed'}}),'protected_input_changed','agent',
+        record(**INTERRUPTED),'cancelled'),
+    ('provider errors over interrupt',record(**stopped('interrupted',interrupts_applied=['command'],segments=provider(['error']))),'endpoint_error','agent',
+        record(**INTERRUPTED),'cancelled'),
+    ('interrupt over failing check',record(**{**INTERRUPTED,**FAILING_CHECK}),'cancelled','agent',
+        record(**FAILING_CHECK),'check_failed'),
     ('incomplete agent over failing check',record(**{**stopped('process_error'),**FAILING_CHECK}),'agent_incomplete','agent',
         record(**FAILING_CHECK),'check_failed'),
 ]
@@ -403,7 +413,7 @@ class SealedRunTests(unittest.TestCase):
 
     def test_setup_failure_and_failed_preflight_are_named_from_the_stage_records(self):
         cases={'setup':('setup-1-prepare',{'outcome':'setup_failed','attribution':'configuration','phase':'setup','stage':'setup-1-prepare','reason':'process_error'}),
-               'preflight':('preflight',{'outcome':'endpoint_error','attribution':'endpoint','phase':'preflight','stage':'preflight','reason':'process_error'}),
+               'preflight':('preflight',{'outcome':'endpoint_error','attribution':'endpoint','phase':'preflight','stage':'preflight','reason':'preflight-failed'}),
                'boundary':('boundary',{'outcome':'blocked','attribution':'configuration','phase':'preflight','stage':'boundary','reason':'isolation-probe-failed'})}
         for name,(failing,expected) in cases.items():
             with self.subTest(stage=name),tempfile.TemporaryDirectory() as td,contextlib.ExitStack() as stack:

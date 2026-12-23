@@ -686,7 +686,7 @@ class PreflightDocumentTests(unittest.TestCase):
         self.assertTrue(self.V411 <= set(document), set(document))
 
     def test_failed_process_path_keeps_the_v411_fields_and_adds_reason(self):
-        code, document = self.run_preflight(1, 'HTTP 401 unauthorized\n')
+        code, document = self.run_preflight(1, 'PI_LAB_ERROR: HTTP 401 from /models: unauthorized\n')
         self.assertEqual(code, 2)
         self.assertEqual((document['schema'], document['document_type']), (1, 'preflight_report'))
         self.assertTrue(self.V411 <= set(document), set(document))

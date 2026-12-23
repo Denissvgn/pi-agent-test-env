@@ -3,6 +3,7 @@
 Two servers on 127.0.0.1: one answers every request with a redirect, the other is the target and writes down
 what reaches it. Nothing else is contacted.
 """
+import argparse
 import ast
 import contextlib
 from http.server import BaseHTTPRequestHandler
@@ -204,22 +205,24 @@ class RunTests(unittest.TestCase):
     def stderr(self, text):
         (self.root / 'preflight' / 'stderr.log').write_text(text)
 
+    def failure(self):
+        return lab.preflight_error(argparse.Namespace(endpoint='named'), self.root, 'preflight', {}, 'message')
+
     def test_the_run_is_blocked_with_the_reason_and_the_host(self):
         self.stderr('warning\nPI_LAB_ERROR: ' + no_redirects.MARK + '/models: ' + str(
             no_redirects.EndpointRedirected(302, 'http://target.invalid/' + PATH_SECRET, 'http://base.invalid').reason) + '\n')
-        with self.assertRaises(lab.LabError) as caught:
-            lab.refuse_redirect(self.root, 'preflight')
-        self.assertEqual(caught.exception.reason, 'endpoint-redirected')
-        self.assertIn('host target.invalid', str(caught.exception))
-        self.assertNotIn(PATH_SECRET, str(caught.exception))
+        error = self.failure()
+        self.assertEqual(error.reason, 'endpoint-redirected')
+        self.assertIn('host target.invalid', str(error))
+        self.assertNotIn(PATH_SECRET, str(error))
 
     def test_text_that_a_server_sent_is_not_taken_for_a_redirect(self):
         for text in ('', 'PI_LAB_ERROR: HTTP 500 from /models: ' + no_redirects.MARK + 'x\n',
                      'PI_LAB_ERROR: HTTP 500 from /models: text\nPI_LAB_ERROR: ' + no_redirects.MARK + 'x\n'):
             self.stderr(text)
-            lab.refuse_redirect(self.root, 'preflight')
+            self.assertNotEqual(self.failure().reason, 'endpoint-redirected', text)
         (self.root / 'preflight' / 'stderr.log').unlink()
-        lab.refuse_redirect(self.root, 'preflight')
+        self.assertEqual(self.failure().reason, 'preflight-failed')
 
     def test_run_and_preflight_report_the_redirect_of_a_stage_container(self):
         """The real command line; the fake docker hands the preflight stage to the real worker code."""

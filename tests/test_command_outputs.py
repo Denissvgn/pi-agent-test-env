@@ -76,6 +76,7 @@ ROWS = {
     ('runs', 'list'): (None, [], None, 'both'),
     ('runs', 'show'): ('both', ['nosuch'], 2, 'both'),
     ('runs', 'prune'): ('both', [], 2, 'both'),
+    ('validate-experiment',): ('stderr', ['--definition', MISSING + '.json'], 2, 'stderr'),
 }
 # Commands whose success needs no Docker and no model: their command line, and what stdout then holds.
 SUCCESS = {
@@ -97,6 +98,8 @@ SUCCESS_EVIDENCE = {
     ('run',): ('test_run_validation', 'test_a_dry_run_through_the_command_line_needs_no_docker'),
     ('delegate',): ('test_delegate', 'test_a_passing_run_prints_the_document_and_leaves_report_and_patch'),
     ('quickstart',): ('test_quickstart', 'test_one_document_with_the_seven_steps_and_their_results'),
+    ('validate-experiment',): ('test_interrupt_and_preflight_causes',
+                               'test_validate_experiment_still_accepts_a_named_endpoint_and_a_saved_environment'),
     ('diff',): ('test_run_changes', 'test_json_document_and_failed_run'),
     ('apply',): ('test_run_changes', 'test_the_command_line_finds_the_latest_run'),
     ('runs', 'show'): ('test_runs_command', 'test_show_prints_the_status_view_of_a_run_by_id_latest_or_directory'),
