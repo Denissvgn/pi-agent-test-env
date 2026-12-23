@@ -812,12 +812,12 @@ def layer_request(args):
 PI_VERSION_LABEL = 'org.pi-agentic-development.pi-version'
 
 
-def name_holder(name: str):
+def name_holder(name: str, timeout: int = 30):
     """(image id, Pi release of its label) of what has this name now; None when no image has it.
 
     (None, None) when Docker cannot say what has it."""
     try:
-        found = command(['docker', 'image', 'inspect', name], required=False)
+        found = command(['docker', 'image', 'inspect', name], timeout, required=False)
         if found.returncode:
             return None if 'no such image' in (found.stderr + found.stdout).lower() else (None, None)
         data = json.loads(found.stdout)[0]
@@ -843,42 +843,47 @@ def giving_name(args, name: str, release: str, held: str | None = None, probed: 
     """Every way `ensure-image` gives a name to an image goes through here, so that no name moves without a word.
 
     The body builds or tags. A name that had an image of another Pi release, or of one that cannot be read, is then
-    reported: a line on stderr, and `name_note` in the dictionary that this yields. `held` is the release that a probe
-    of the name has read, when it was `probed` already. Else the label of its image says it, and only an image without
-    that label (one that an earlier version built, or somebody else) is probed here: one container start."""
+    reported: a line on stderr, and `name_note` in the dictionary that this yields; under --format json a failure or an
+    interrupt that follows has it in its message (with_move). `held` is the release that a probe of the name has read,
+    when it was `probed` already. Else the label of its image says it, and only an image without that label (one that
+    an earlier version built, or somebody else) is probed here: one container start."""
     before, said = name_holder(name), {}
     if before and before[0]:
         held = held or before[1] or (None if probed else probed_release(args, name))
+    # A label or the probe of a foreign image can hold any text; only a version is repeated.
+    old = held if re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?', str(held)) else None
+    unsure = f'Docker did not say whether {name} names another image than before' + (f'; it held Pi {old} before.' if old else '.')
 
-    def moved(checked: bool) -> str:
-        if before is None:  # no image had the name
-            return ''
-        after = name_holder(name)
-        if after is None or (before[0] is not None and after[0] == before[0]):
-            return ''
-        if not checked and None in (before[0], after[0]):  # after a failure, say only what Docker shows
-            return ''
-        # A label or the probe of a foreign image can hold any text; only a version is repeated.
-        old = held if re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?', str(held)) else None
-        if checked and old == release:
-            return ''
-        now = f'{name} now names an image of Pi {release}' if checked else f'{name} already names the image of this build'
-        then = f'it held Pi {old} before' if old else 'the Pi release that it held before cannot be read'
-        note(f'{now}; {then}.')
-        return f'{now}; {then}.'
+    def tell(sentence):
+        said['name_note'] = OUTPUT['moved'] = sentence
+        note(sentence)
+
+    def look(checked, timeout=30):
+        if before is None or said:  # no image had the name, or it is told already
+            return
+        after = name_holder(name, timeout)
+        if after is None or (before[0] is not None and after[0] == before[0]) or (checked and old == release):
+            return
+        if not checked and None in (before[0], after[0]):
+            return tell(unsure)
+        # After a failure nothing is known about the new image, not even that this command built it.
+        now = f'{name} now names an image of Pi {release}' if checked else f'{name} already names another image'
+        then = (f'it held Pi {old} before' if old else 'the Pi release that it held before cannot be read' if before[0]
+                else 'Docker did not say whether another image had that name before')
+        tell(f'{now}; {then}.')
 
     try:
         yield said
+        look(True)
     except BaseException as exc:  # the name may have moved before a check of the new image failed
-        sentence = ''
-        with contextlib.suppress(Exception):  # the failure that is under way is the one to report
-            sentence = moved(False)
-        if sentence and json_output() and isinstance(exc, Exception):
-            exc.args = (f'{exc} {sentence}', *exc.args[1:])
+        try:
+            with contextlib.suppress(Exception):  # the failure that is under way is the one to report
+                look(False, 5 if isinstance(exc, KeyboardInterrupt) else 30)
+        except KeyboardInterrupt:  # one more interrupt: end now, without a look
+            if not said:
+                tell(unsure)
+            raise
         raise
-    sentence = moved(True)
-    if sentence:
-        said['name_note'] = sentence
 
 
 def discard_candidate(name: str, existed: set) -> None:
@@ -4659,6 +4664,11 @@ def classify_failure(exc, phase=None) -> dict:
             'message': str(exc), 'remedy': reasons.remedy(reasons.INTERNAL_ERROR), 'class': type(exc).__name__}
 
 
+def with_move(message: str) -> str:
+    """The message of a failure, under --format json with the sentence about a name that has moved: see giving_name."""
+    return f'{message.rstrip(".")}. {OUTPUT["moved"]}' if json_output() and OUTPUT['moved'] else message
+
+
 def emit_failure(exc, *, phase=None, held_by='', outcome=None, exit_code=None):
     """Print a redacted command failure and return its process exit code.
 
@@ -4677,7 +4687,7 @@ def emit_failure(exc, *, phase=None, held_by='', outcome=None, exit_code=None):
         if failure['kind'] == 'admission':
             held_by = _busy_holder({**failure['diagnostic'], 'error_digest': outcomes.error_digest(exc)}, exc)
         message = failure['message'] if failure['kind'] != 'internal' else f"{failure['class']}: {failure['message']}"
-        message = ' '.join(sanitize(message).splitlines())
+        message = ' '.join(sanitize(with_move(message)).splitlines())
         if held_by:
             message = ' '.join([message, *sanitize(held_by).splitlines()])
         record = {'status': failure['status'], 'reason': failure['reason'], 'phase': failure['phase'],
@@ -4741,12 +4751,12 @@ def cli_failure(exc, phase=None):
 def interruption() -> dict:
     """The classified failure of a command that an interrupt or a termination signal stopped."""
     return {'kind': 'interrupted', 'status': 'INTERRUPTED', 'exit_code': 130, 'reason': 'interrupted', 'phase': None,
-            'message': 'Interrupted', 'remedy': reasons.remedy('interrupted')}
+            'message': with_move('Interrupted'), 'remedy': reasons.remedy('interrupted')}
 
 
 @secret_store.diagnostic_scope()
 def cli(argv=None):
-    OUTPUT.update(format='text', op=None, command=(), document=False, short_key=False)
+    OUTPUT.update(format='text', op=None, command=(), document=False, short_key=False, moved=None)
     try:
         return main(argv)
     except KeyboardInterrupt:

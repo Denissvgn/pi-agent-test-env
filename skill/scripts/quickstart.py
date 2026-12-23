@@ -454,6 +454,8 @@ class Quickstart:
                     'exit_code': lab_env.EXIT_CODES.get(exc.state, 2)}
         failure = self.lab.classify_failure(exc)
         message = failure['message'] if failure['kind'] != 'internal' else f'{failure["class"]}: {failure["message"]}'
+        if self.current == 'image':  # later the notes of that step have it
+            message = self.lab.with_move(message)
         return {'status': failure['status'], 'reason': failure['reason'], 'message': message,
                 'remedy': failure['remedy'], 'exit_code': failure['exit_code']}
 
@@ -503,8 +505,11 @@ def last_lines(lab, stream, count=20):
     size = stream.buffer.seek(0, os.SEEK_END)
     stream.buffer.seek(max(0, size - 65536))
     text = stream.buffer.read().decode('utf-8', 'replace')
-    if size > 65536:
-        text = text.partition('\n')[2]  # the first line is cut and could hold part of a key
+    if size > 65536:  # the first line is cut and could hold part of a key
+        rest = text.partition('\n')[2]
+        if not rest.strip():  # one line is all there is: its end, far from the cut
+            return [lab.printable(line)[-300:] for line in lab_env.redacted(text)[8192:].splitlines()[-count:]] or ['<REDACTED>']
+        text = rest
     return [lab.printable(line)[:300] for line in lab_env.redacted(text).splitlines()[-count:]]
 
 

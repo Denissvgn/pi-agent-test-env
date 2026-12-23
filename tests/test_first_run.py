@@ -14,11 +14,14 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / 'skill'
@@ -373,6 +376,26 @@ class BuildOutputTests(Machine):
         self.assertNotIn(KEY, done.stdout + done.stderr)
         self.assertNotIn('10.0.0.9', done.stdout + done.stderr)
 
+    def test_one_line_longer_than_what_is_read_has_its_end_there_and_never_a_part_of_a_key(self):
+        text = self.top / 'said'
+        docker = self.top / 'fake-bin' / 'docker'
+        docker.write_text(f'#!/bin/sh\nif [ "$1 $2" = "buildx build" ]; then /bin/cat {shlex.quote(str(text))} >&2; exit 1; fi\n'
+                          f'exec {shlex.quote(str(docker.with_name("docker-stand-in")))} "$@"\n')
+        half = len(KEY) // 2  # what is read of the file begins in the middle of a key in both cases
+        address = 'http://10.0.0.9/'
+        for case, said, shown in (
+                ('keys', KEY * 1900 + 'x' * (65536 - half - len(KEY) * 1800 - 9) + ' the end', ' the end'),
+                ('one address', KEY + address + 'p' * (65536 - half - len(address)), '<REDACTED>')):
+            with self.subTest(case=case):
+                text.write_text(said)
+                self.assertTrue(said[-65536:].startswith(KEY[-half:]))
+                done = self.quickstart('--yes', '--format', 'json', code=2)
+                output = json.loads(done.stdout)['steps'][3]['detail']['build_output']
+                self.assertEqual(len(output), 1)
+                self.assertTrue(output[0].endswith(shown), output)
+                self.assertLessEqual(len(output[0]), 300)
+                self.assertNotIn(KEY[-8:], done.stdout + done.stderr)
+
     def test_in_text_the_output_is_above_the_message_as_before(self):
         done = self.quickstart('--yes', code=2)
         self.assertLess(done.stderr.index('line 30'), done.stderr.index('BLOCKED [image-build-failed]'))
@@ -466,7 +489,7 @@ class NameTests(Machine):
             self.assertNotIn('name_note', json.loads(done.stdout))
 
     def test_a_new_image_that_fails_its_check_is_said_to_have_the_name(self):
-        sentence = f'my-image:1 already names the image of this build; it held Pi {NEWEST} before.'
+        sentence = f'my-image:1 already names another image; it held Pi {NEWEST} before.'
         refused = json.dumps({'writes': {'/opt': True}})
         for extra in ([], ['--format', 'json']):
             with self.subTest(format=extra or 'text'):
@@ -475,6 +498,148 @@ class NameTests(Machine):
                                *extra, code=2, FAKE_DOCKER_CONTRACT=refused)
                 self.assertIn('image-contract-violated', done.stderr)
                 self.assertIn(sentence, json.loads(done.stderr.splitlines()[-1])['message'] if extra else done.stderr)
+        self.have(NAME + OLDER, NEWEST)
+        done = self.quickstart('--yes', '--pi-version', OLDER, '--format', 'json', code=2, FAKE_DOCKER_CONTRACT=refused)
+        self.assertIn(sentence.replace('my-image:1', NAME + OLDER), json.loads(done.stderr)['message'])
+
+    def test_a_failure_after_the_name_moved_says_it(self):
+        sentence = self.moved('my-image:1', OLDER, NEWEST)
+        (self.top / 'file').touch()
+        for extra in ([], ['--format', 'json']):
+            with self.subTest(format=extra or 'text'):
+                self.have('my-image:1', NEWEST, self.OLD_LABEL)
+                done = self.pi('ensure-image', '--pi-version', OLDER, '--policy', 'build', '--image', 'my-image:1',
+                               '--receipt', str(self.top / 'file' / 'receipt.json'), *extra, code=2)
+                self.assertEqual(done.stderr.count(sentence), 1, done.stderr)
+                if extra:
+                    self.assertIn(sentence, json.loads(done.stderr.splitlines()[-1])['message'])
+
+    def test_when_docker_did_not_say_what_had_the_name_nothing_is_claimed_about_it(self):
+        seen = self.top / 'seen'
+        SettingTests.in_front_of_docker(
+            self, f'if [ "$1 $2 $3" = "image inspect my-image:1" ] && [ ! -e {seen} ]; then', f': > {seen}; exit 1; fi')
+
+        def seed():
+            seen.unlink(missing_ok=True)
+            (self.state / 'images.json').unlink(missing_ok=True)
+
+        self.told(seed, f'my-image:1 now names an image of Pi {OLDER}; Docker did not say whether another image had '
+                        'that name before.', '--pi-version', OLDER, '--policy', 'build', '--image', 'my-image:1')
+
+    # Interrupts: a real signal to the real command, once the docker stand-in has reached the named state.
+
+    BUILD = ('ensure-image', '--pi-version', OLDER, '--policy', 'build', '--image', 'my-image:1')
+
+    def docker_that_waits(self, when, *, builds=True):
+        """Docker hangs where `when` holds, a shell condition; $T/built is there after the build, $T/STATE says it hangs."""
+        kept = '' if builds else 'exit 0; '
+        SettingTests.in_front_of_docker(self, f'T={self.top}; ' + when + '\nif [ "$1 $2" = "buildx build" ]; then',
+                                        f': > $T/built; {kept}fi')
+
+    CHECK = 'if [ "$1" = run ] && [ -e $T/built ]; then : > $T/checking; exec /bin/sleep 60; fi'
+    LOOK = 'if [ "$1 $2 $3" = "image inspect my-image:1" ] && [ -e $T/%s ]; then : > $T/looking; exec /bin/sleep 60; fi'
+
+    def interrupted(self, *argv, at, by=signal.SIGINT):
+        """Send the signal at each of these states; returns what the command said about it, and its standard output."""
+        for state in ('built', 'checking', 'looking'):
+            (self.top / state).unlink(missing_ok=True)
+        with subprocess.Popen([sys.executable, str(SKILL / 'scripts' / 'pi_lab.py'), *argv], env=self.environment,
+                              cwd=self.top, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                for state in at:
+                    deadline = time.monotonic() + 60
+                    while not (self.top / state).exists():
+                        self.assertIsNone(process.poll(), f'ended before {state}')
+                        self.assertLess(time.monotonic(), deadline, f'{state} not reached')
+                        time.sleep(0.02)
+                    process.send_signal(by)
+                out, err = process.communicate(timeout=40)  # less than Docker hangs
+            finally:
+                if process.poll() is None:
+                    process.kill()
+        self.assertEqual(process.returncode, 130, err)
+        if 'json' not in argv:
+            self.assertEqual(err.splitlines()[-1], 'INTERRUPTED')
+            return err, out
+        objects = [line for line in err.splitlines() if line.startswith('{')]
+        self.assertEqual(len(objects), 1, err)
+        record = json.loads(objects[0])
+        self.assertEqual((record['status'], record['reason'], record['exit_code']), ('INTERRUPTED', 'interrupted', 130))
+        return record['message'], out
+
+    def test_an_interrupt_in_the_check_of_the_new_image_says_that_the_name_moved(self):
+        self.docker_that_waits(self.CHECK)
+        sentence = f'my-image:1 already names another image; it held Pi {NEWEST} before.'
+        for by in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=by):
+                self.have('my-image:1', NEWEST, self.OLD_LABEL)
+                said, _ = self.interrupted(*self.BUILD, at=['checking'], by=by)
+                self.assertEqual(said.splitlines().count(sentence), 1, said)
+                self.have('my-image:1', NEWEST, self.OLD_LABEL)
+                said, out = self.interrupted(*self.BUILD, '--format', 'json', at=['checking'], by=by)
+                self.assertEqual(said, 'Interrupted. ' + sentence)
+                self.assertEqual(json.loads(out)['status'], 'INTERRUPTED')
+                self.assertEqual(self.names(), {'my-image:1': OLDER})
+
+    def test_an_interrupted_quickstart_says_that_the_name_moved_in_the_image_step_and_after_it(self):
+        name = NAME + NEWEST
+        later = 'case " $* " in *" /opt/pi-lab/worker.py probe "*) ;; *) if [ "$1" = run ] && [ -e $T/later ]; then ' \
+                ': > $T/checking; exec /bin/sleep 60; fi;; esac'
+        self.docker_that_waits(later + '\n' + self.CHECK.replace('; then', ' && [ ! -e $T/later ]; then', 1))
+        argv = ('quickstart', '--base-url', self.base, '--model', 'my-model', '--yes')
+        for sentence in (f'{name} already names another image; it held Pi {OLDER} before.', self.moved(name, NEWEST, OLDER)):
+            with self.subTest(sentence=sentence):
+                self.have(name, OLDER, {'org.pi-agentic-development.pi-version': OLDER})
+                self.assertEqual(self.interrupted(*argv, at=['checking'])[0].splitlines().count(sentence), 1)
+                self.have(name, OLDER, {'org.pi-agentic-development.pi-version': OLDER})
+                self.assertEqual(self.interrupted(*argv, '--format', 'json', at=['checking']), ('Interrupted. ' + sentence, ''))
+            (self.top / 'later').touch()  # now the image step passes and preflight hangs
+
+    def test_an_interrupt_while_the_command_looks_at_the_name_says_what_is_known(self):
+        self.docker_that_waits(self.LOOK % 'checking' + '\n' + self.CHECK)
+        sentence = f'Docker did not say whether my-image:1 names another image than before; it held Pi {NEWEST} before.'
+        self.have('my-image:1', NEWEST, self.OLD_LABEL)  # Docker does not answer
+        self.assertEqual(self.interrupted(*self.BUILD, '--format', 'json', at=['checking'])[0], 'Interrupted. ' + sentence)
+        self.have('my-image:1', NEWEST, self.OLD_LABEL)  # a second interrupt meanwhile
+        said, _ = self.interrupted(*self.BUILD, at=['checking', 'looking'])
+        self.assertEqual(said.splitlines().count(sentence), 1, said)
+
+    def test_an_interrupt_after_the_new_image_passed_its_check_says_that_the_name_moved(self):
+        self.docker_that_waits((self.LOOK % 'checked').replace('; then', ' && [ ! -e $T/looking ]; then', 1) + '\n'
+                               'if [ "$1" = run ]; then "$0-stand-in" "$@"; code=$?; : > $T/checked; exit $code; fi')
+        self.have('my-image:1', NEWEST, self.OLD_LABEL)
+        self.assertEqual(self.interrupted(*self.BUILD, '--format', 'json', at=['looking'])[0],
+                         f'Interrupted. my-image:1 already names another image; it held Pi {NEWEST} before.')
+
+    def test_the_look_after_an_interrupt_is_short_and_a_second_interrupt_ends_it_without_another(self):
+        looks, notes = [], []
+
+        def holder(name, timeout=30):
+            looks.append(timeout)
+            if len(looks) > 1:
+                raise KeyboardInterrupt
+            return 'sha256:old', NEWEST
+
+        with mock.patch.object(lab, 'name_holder', holder), mock.patch.object(lab, 'note', notes.append), \
+                mock.patch.dict(lab.OUTPUT), self.assertRaises(KeyboardInterrupt), \
+                lab.giving_name(None, 'my-image:1', OLDER):
+            raise KeyboardInterrupt
+        self.assertEqual(len(looks), 2)
+        self.assertLessEqual(looks[1], 5)
+        self.assertEqual(len(notes), 1)
+
+    def test_a_name_that_stays_with_its_image_is_not_remarked_on(self):
+        self.docker_that_waits(self.CHECK.replace('; then', ' && [ -e $T/hang ]; then', 1), builds=False)
+        self.have('my-image:1', OLDER)
+        refused = json.dumps({'writes': {'/opt': True}})
+        for extra in ([], ['--format', 'json']):  # the build gives the same image, and its check fails or is interrupted
+            with self.subTest(format=extra or 'text'):
+                (self.top / 'hang').unlink(missing_ok=True)
+                done = self.pi(*self.BUILD, *extra, code=2, FAKE_DOCKER_CONTRACT=refused)
+                self.assertNotIn('my-image:1', done.stderr)
+                (self.top / 'hang').touch()
+                said, _ = self.interrupted(*self.BUILD, *extra, at=['checking'])
+                self.assertNotIn('my-image:1', said)
 
     def test_quickstart_says_it_in_the_image_step(self):
         name = NAME + NEWEST
@@ -680,13 +845,27 @@ class MessageReferences(unittest.TestCase):
                         self.check(node.value)
 
 
+class LoadingTests(unittest.TestCase):
+    def test_a_class_with_a_set_up_of_its_own_is_refused_not_run_without_it(self):
+        for name in ('setUpClass', 'tearDownClass'):
+            with self.subTest(name=name):
+                case = type('Shared', (unittest.TestCase,), {name: classmethod(lambda cls: None), 'runTest': lambda self: None})
+                with self.assertRaisesRegex(TypeError, name):
+                    load_tests(None, unittest.TestSuite([unittest.TestSuite([case()])]), None)
+
+
 def load_tests(loader, tests, pattern):
+    def cases(suite):
+        for test in suite:
+            yield from cases(test) if isinstance(test, unittest.TestSuite) else [test]
+
+    for case in {type(test) for test in cases(tests)}:  # run() below calls the tests only
+        for name in ('setUpClass', 'tearDownClass'):
+            if getattr(case, name).__func__ is not getattr(unittest.TestCase, name).__func__:
+                raise TypeError(f'{case.__name__}.{name} would not be called here: use setUp, or change load_tests')
+
     class Together(unittest.TestSuite):
         def run(self, result, debug=False):
-            def cases(suite):
-                for test in suite:
-                    yield from cases(test) if isinstance(test, unittest.TestSuite) else [test]
-
             with ThreadPoolExecutor(4) as pool:
                 list(pool.map(lambda test: test.run(result), cases(self)))
             return result
