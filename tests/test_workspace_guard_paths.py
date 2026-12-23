@@ -1,15 +1,17 @@
 """The guard judges every file that Pi's write and edit tools may open for a path, or refuses the path. In a shell
-command it judges a link by the place it leads to, whether that place exists or not.
+command it judges a link by every place on its way, whether they exist or not.
 
 The tables hold the path forms that the tools of the admitted Pi releases accept, and the commands that write a file.
 `{out}` is a folder outside the workspace. A link is written as (where, target); the workspace holds `src/a.txt` and
-the outside `a.txt`.
+the outside `a.txt`. The folders under /opt exist in the container only: there the tables say which links they hold,
+and `node` lets the guard see those as if they were on the disk.
 """
 from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -36,7 +38,9 @@ REFUSED = (
     ('link to a folder that is not there', 'd/a.txt', ('d', '{out}/new')), ('link from the temporary directory', '{tmp}/l.txt', ('{tmp}/l.txt', '{out}/new.txt')),
     ('links to a file that is not there', 'l.txt', ('l.txt', 'src/m.txt'), ('src/m.txt', '../../out/new.txt')),
     ('link to a folder that is not there, and back', 'l.txt', ('l.txt', 'd/a.txt'), ('d', '{out}/new')),
-    ('link to itself', 'l.txt', ('l.txt', 'l.txt')), ('decomposed spelling is a link', NFC, (NFD, '{out}/a.txt')),
+    ('link to itself', 'l.txt', ('l.txt', 'l.txt')), ('link to a file in the temporary directory', 'l.txt', ('l.txt', '{tmp}/a.txt')),
+    ('longer than the system opens', 'n/' * 2100 + 'a.txt'), ('longer than that behind a link', 'd/' + 'n/' * 1650 + 'a.txt', ('d', 'n/' * 450)),
+    ('decomposed spelling is a link', NFC, (NFD, '{out}/a.txt')),
     ('curly spelling is a link', "l'a.txt", ('l\u2019a.txt', '{out}/a.txt')),
     ('decomposed and curly spelling is a link', "l'\u00e9.txt", ('l\u2019e\u0301.txt', '{out}/a.txt')),
     ('narrow-space spelling is a link', 'Shot 1 PM.txt', ('Shot 1\u202fPM.txt', '{out}/a.txt')),
@@ -50,8 +54,52 @@ COMMAND_LINKS = (
     ('file under /opt', True, 'l.txt', ('l.txt', CONTROL)), ('folder under /opt', True, 'd/a.txt', ('d', CONTROL)),
     ('two links to /opt', True, 'l.txt', ('l.txt', 'src/m.txt'), ('src/m.txt', CONTROL)),
     ('file inside', False, 'l.txt', ('l.txt', 'src/new.txt')), ('folder inside', False, 'd/a.txt', ('d', 'build/new')),
-    ('file elsewhere', False, 'l.txt', ('l.txt', '{out}/new.txt')), ('itself', False, 'l.txt', ('l.txt', 'l.txt')),
+    ('file elsewhere', False, 'l.txt', ('l.txt', '{out}/new.txt')), ('itself', True, 'l.txt', ('l.txt', 'l.txt')),
+    ('.. below a link to /opt', True, 'd/../a.txt', ('d', '/opt/pi-control/outbox/acks')),
+    ('pattern for a link to /opt', True, 'l?txt', ('l.txt', CONTROL)), ('pattern that is the name of a link', True, 'l[1].txt', ('l[1].txt', CONTROL)),
+    ('pattern for the bytes of a link', True, 'l??', ('l\u00e9', CONTROL)), ('pattern with a class', True, '[[:alpha:]].txt', ('l.txt', CONTROL)), ('pattern for a file inside', False, 'l?txt', ('l.txt', 'src/new.txt')),
+    ('unset variable after a link', True, 'l.txt$unset', ('l.txt', CONTROL)), ('quoted bytes of a link', True, "$'\\x6c.txt'", ('l.txt', CONTROL)),
+    ('quoted bytes that are not text', True, "$'l\\xff'"), ('quoted bytes of a file inside', False, "$'src/\\x61.txt'"),
+    ('longer than the system opens', True, 'n/' * 2100 + 'a.txt'),
 )
+# What the outbox holds, seen from the workspace through the link `o`: commands that act on the entry itself and
+# commands that write to the place it leads to.
+OUTBOX = {'/opt/pi-control/outbox/' + name: target for name, target in (
+    ('dangling', '/workspace/none'), ('file', '/workspace/src/a.txt'), ('loop', 'loop'), ('one', 'two'), ('two', 'one'))}
+ENTRY_WRITERS = ('rm {}', 'rm -f {}', 'mv src/a.txt {}', 'ln -sfn src/a.txt {}', 'touch -h {}', 'unlink {}', 'echo x > {}', 'cp src/a.txt {}')
+# Links whose target is not UTF-8, as the disk of a container may hold them: a name of its own, and one on the way.
+BYTE_LINKS = {'/workspace/x\xff': '/elsewhere/a.txt', '/workspace/l.txt': 'x\xff', '/workspace/d\xff': '/elsewhere',
+              '/workspace/m.txt': 'd\xff/a.txt', '/workspace/n.txt': 'src/a.txt'}
+
+
+def container(links):
+    """JavaScript that shows the guard these links, whose names and targets are bytes written as latin-1, and the
+    folders of the outbox."""
+    return f"""
+import fs from 'node:fs';
+const links = {json.dumps(links)};
+const given = fs.readlinkSync;
+fs.readlinkSync = (name, options) => {{
+  const target = links[Buffer.from(name).toString('latin1')];
+  if (target === undefined) return given(name, options);
+  const bytes = Buffer.from(target, 'latin1');
+  return (options?.encoding ?? options) === 'buffer' ? bytes : bytes.toString();
+}};
+const outbox = '/opt/pi-control/outbox';
+const looked = fs.statSync;
+fs.statSync = (name, ...options) => name === outbox || links[name]?.startsWith(outbox) ? {{ isDirectory: () => true }} : looked(name, ...options);
+"""
+
+
+def judged(commands, cwd, links={}):
+    """Which of these shell commands the guard blocks."""
+    return node(f"""{container(links)}
+const {{ default: register }} = await import('{GUARD.as_uri()}');
+let handler;
+register({{ on(event, given) {{ if (event === 'tool_call') handler = given; }} }});
+console.log(JSON.stringify({json.dumps(commands)}.map((command) =>
+  handler({{ toolName: 'bash', input: {{ command }} }}, {{ cwd: {json.dumps(cwd)} }})?.block === true)));
+""")
 
 
 def node(script, **environment):
@@ -111,16 +159,91 @@ console.log(JSON.stringify(['write', 'edit'].flatMap((toolName) => ['~/a.txt', '
         for form, blocked, path, *links in COMMAND_LINKS:
             commands = [writer.format(path) for writer in WRITERS]
             with workspace(links) as places:
-                judged = node(f"""
-import register from '{GUARD.as_uri()}';
+                answers = judged(commands, places['work'])
+            for command, answer in zip(commands, answers, strict=True):
+                with self.subTest(form=form, command=command[:80]):
+                    self.assertEqual(answer, blocked)
+
+    def test_a_command_that_acts_on_an_entry_of_the_outbox_is_blocked_wherever_the_entry_leads(self):
+        links = {'/workspace/o': '/opt/pi-control/outbox', **OUTBOX}
+        commands = [writer.format(folder + '/' + Path(entry).name) for writer in ENTRY_WRITERS for entry in OUTBOX
+                    for folder in ('o', '/opt/pi-control/outbox', './src/../o')]
+        for command, answer in zip(commands, judged(commands, '/workspace', links), strict=True):
+            with self.subTest(command=command):
+                self.assertTrue(answer)
+
+    def test_a_changed_directory_does_not_hide_the_outbox(self):
+        links = {'/workspace/o': '/opt/pi-control/outbox', '/workspace/e': '/opt/pi-control/outbox/acks'}
+        for command, blocked in (('cd o && touch a', True), ('cd -P e/.. && touch a', True), ('env -C e/.. touch a', True), ('cd o; cd ../none; touch a', True),
+                                 ('cd o; cd /; touch "$OLDPWD/a"', True), ('cd /workspace; touch "$PWD/o/a"', True), ("cd $'d\\xff' && echo x > a", True), ('cd -- o; touch ./a', True),
+                                 ('cd o; cd /; touch ~-/a', True), ('cd "$(cat a)"; touch o/a', True), ('cd /opt/pi-control/*; cd ../../../none; echo x > a', True), ('cd "$(cat a)"; touch a', False),
+                                 ('cd src && touch a "$PWD/b"', False),
+                                 ('cd -P src && touch a', False), ('env -C src touch a', False)):
+            with self.subTest(command=command):
+                self.assertEqual(judged([command], '/workspace', links), [blocked])
+
+    def test_a_copy_into_a_folder_is_judged_by_the_name_that_it_gets_there(self):
+        for command, blocked in (('cp src/a.txt d', True), ('cp -t d src/a.txt', True), ('cp src/b.txt src/a.txt d/', True), ('cp src/b.txt d', False)):
+            with self.subTest(command=command):
+                self.assertEqual(judged([command], '/workspace', {'/workspace/d/a.txt': CONTROL}), [blocked])
+
+    def test_the_decomposed_spelling_of_a_name_is_judged_on_every_file_system(self):
+        """The one of macOS finds a file by either form, so only the shown link tells the forms apart there."""
+        link = {('/workspace/' + NFD).encode().decode('latin-1'): '/elsewhere/a.txt'}
+        self.assertFalse(node(f"""{container(link)}
+const {{ isWritablePath }} = await import('{GUARD.as_uri()}');
+console.log(isWritablePath({json.dumps(NFC)}, '/workspace', '/workspace', ''));
+"""))
+
+    def test_a_link_whose_target_is_not_text_is_refused_by_the_tools_and_in_a_command(self):
+        paths = {'l.txt': False, 'm.txt': False, 'n.txt': True}
+        admitted = node(f"""{container(BYTE_LINKS)}
+const {{ isWritablePath }} = await import('{GUARD.as_uri()}');
+console.log(JSON.stringify({json.dumps(list(paths))}.map((path) => isWritablePath(path, '/workspace', '/workspace', ''))));
+""")
+        self.assertEqual(dict(zip(paths, admitted, strict=True)), paths)
+        for path, inside in paths.items():
+            commands = [writer.format(path) for writer in WRITERS]
+            for command, answer in zip(commands, judged(commands, '/workspace', BYTE_LINKS), strict=True):
+                with self.subTest(command=command):
+                    self.assertEqual(answer, not inside)
+
+    def test_such_links_on_the_disk_are_refused(self):
+        """By the guard on Linux; on macOS the file system has no such names, which is checked instead."""
+        for form, name, target, link in (('file', b'x\xff', '{out}/a.txt', b'x\xff'), ('new file', b'x\xff', '{out}/new.txt', b'x\xff'),
+                                         ('folder', b'x\xff', '{out}', b'x\xff/a.txt'), ('under /opt', b'x\xff', CONTROL, b'x\xff'),
+                                         ('part of a character', b'x\xe2\x82', CONTROL, b'x\xe2\x82')):
+            with self.subTest(form=form), workspace(()) as places:
+                work = os.fsencode(places['work'])
+                if sys.platform == 'darwin':
+                    with self.assertRaises(OSError):
+                        os.symlink(os.fsencode(target.format(**places)), work + b'/' + name)
+                    continue
+                os.symlink(os.fsencode(target.format(**places)), work + b'/' + name)
+                os.symlink(link, work + b'/l.txt')
+                arguments = ', '.join(json.dumps(value) for value in ('l.txt', places['work'], places['work'], places['tmp']))
+                self.assertFalse(node(f"import {{ isWritablePath }} from '{GUARD.as_uri()}';\nconsole.log(isWritablePath({arguments}));"))
+                self.assertEqual(judged(['echo x > l.txt', 'echo x > ' + 'x???'[:len(name)], 'touch src/a.txt'], places['work']), [True, target == CONTROL, False])
+
+    def test_a_temporary_directory_that_is_a_link_is_not_followed(self):
+        with workspace((('{tmp}/../moved', '{out}'),)) as places:
+            moved = str(Path(places['tmp']).parent / 'moved')
+            arguments = ', '.join(json.dumps(value) for value in (moved + '/a.txt', places['work'], places['work'], moved))
+            self.assertFalse(node(f"import {{ isWritablePath }} from '{GUARD.as_uri()}';\nconsole.log(isWritablePath({arguments}));"))
+
+    def test_a_path_of_many_parts_is_judged_without_following_it(self):
+        steps = node(f"""{container({})}
+const {{ default: register, isWritablePath }} = await import('{GUARD.as_uri()}');
+let steps = 0;
+const counted = fs.readlinkSync;
+fs.readlinkSync = (...given) => {{ steps += 1; return counted(...given); }};
 let handler;
 register({{ on(event, given) {{ if (event === 'tool_call') handler = given; }} }});
-console.log(JSON.stringify({json.dumps(commands)}.map((command) =>
-  handler({{ toolName: 'bash', input: {{ command }} }}, {{ cwd: {json.dumps(places['work'])} }})?.block === true)));
+const path = 'n/'.repeat(100000) + 'a.txt';
+const answers = [isWritablePath(path, '/workspace'), handler({{ toolName: 'bash', input: {{ command: 'echo x > ' + path }} }}, {{ cwd: '/workspace' }})?.block];
+console.log(JSON.stringify([...answers, steps < 100]));
 """)
-            for command, answer in zip(commands, judged, strict=True):
-                with self.subTest(form=form, command=command):
-                    self.assertEqual(answer, blocked)
+        self.assertEqual(steps, [False, True, True])
 
 
 if __name__ == '__main__':

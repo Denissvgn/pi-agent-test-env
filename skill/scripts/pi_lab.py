@@ -2188,18 +2188,31 @@ def endpoint_secret(endpoint: dict, args) -> str:
 
 
 def refuse_stored_key_in_templates(endpoint: dict, templates, store, references=()) -> None:
-    """For a command that shows or stores an endpoint before it needs the key: no template may have brought the key,
-    or a stored application credential that `references` names, into it. An unusable store is reported where the
-    secret is needed."""
+    """For a command that shows or stores an endpoint before it needs the key: no template may have brought the key
+    into it, and it holds no stored application credential that `references` names. An unusable store is reported
+    where the secret is needed."""
+    credentials = stored_values(references, store)
     if templates:
         # Only the key may come from the environment; an application credential comes from the store.
-        for read, name in ((lambda *key: secret_store.resolve_secret(*key)[0], endpoint['api_key_env']),
-                           *((secret_store.read_value, reference) for reference in references)):
-            try:
-                value = read(name, store)
-            except secret_store.SecretError:
-                continue
-            input_rules.refuse_expanded_secrets(templates, [value])
+        try:
+            key = secret_store.resolve_secret(endpoint['api_key_env'], store)[0]
+        except secret_store.SecretError:
+            key = ''
+        input_rules.refuse_expanded_secrets(templates, [key, *credentials])
+    # The saved environment and the text of the file name no template and may hold one all the same.
+    if application_credentials.Redactor(credentials).contains(json.dumps(endpoint, ensure_ascii=False).encode()):
+        raise LabError('The endpoint holds an application credential, and a secret never becomes part of a URL or a model id. '
+                       'Write the address or the model id that the field needs into the endpoint file, or save the environment again',
+                       'invalid-endpoint')
+
+
+def stored_values(references, store) -> list[str]:
+    """The stored values of these references that can be read, for a command that only compares them."""
+    values = []
+    for reference in references:
+        with contextlib.suppress(secret_store.SecretError):
+            values.append(secret_store.read_value(reference, store))
+    return values
 
 
 def note_short_key() -> None:

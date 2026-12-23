@@ -386,6 +386,9 @@ def compile_artifact(spec_path,output_dir,runtime_receipt_path,*,endpoint_path=N
         runtime=_runtime(source,_json(runtime_receipt_path))
         inference=_inference(endpoint_path,inference_env_id,catalog_root)
         _credential_scope(source,inference)
+        # A template was refused; the catalog and the file of the saved environment hold expanded values.
+        import indexed_contract
+        indexed_contract.secret_free(inference['configuration'],pi_lab.stored_values(source['application']['credentials'].values(),None))
         runner=_runner();files={};scorers=[]
         for check in source['checks']:
             for asset in check.get('scorer',{}).get('assets',[]):
@@ -408,7 +411,7 @@ def compile_artifact(spec_path,output_dir,runtime_receipt_path,*,endpoint_path=N
         _publish(output,files)
         return {'plan':copy.deepcopy(plan),'manifest':copy.deepcopy(manifest),'root':str(output)}
     except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError,pi_lab.LabError) as exc:
-        if getattr(exc,'key_name',False):raise
+        if getattr(exc,'key_name',False) or getattr(exc,'reason',None)=='inference-configuration-secret':raise
         raise PreparationError() from None
 
 

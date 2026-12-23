@@ -28,8 +28,12 @@ check `tmp-writable` for the caller's uid and for uid 65534. Native bind behavio
 workspace-boundary.mjs adds write/edit lexical/realpath checks (workspace or
 TMPDIR only) and a lexical Bash check that refuses commands writing under `/opt`.
 Write and edit take plain paths: one that starts with `~` or `file://` is refused, and so is a name
-when another spelling that Pi may open leads outside. Both checks judge a link by the place it leads
-to, also when nothing exists there yet.
+when another spelling that Pi may open leads outside. Both checks judge a symbolic link by the place it
+leads to, also when nothing exists there yet; the Bash check also looks at every step on the way. A path is
+refused when nobody can tell where it leads: through a loop of links, through a link whose target is not
+UTF-8 text, or beyond the 4,095 bytes that the system opens. A link in the workspace to a file under TMPDIR
+is refused as well; name that file directly. The Bash check reads names and links before the command runs, so it
+does not see what the command itself changes.
 `/opt/pi-control/outbox` is mounted writable, so for the outbox that check is
 the only in-container guard. It is not general confinement: a script file or any
 program the agent runs can write any writable mount. Path checks alone are not race-proof host patching.
@@ -222,6 +226,9 @@ environment variable only when the name starts with `PI_` or ends with `_BASE_UR
 never when the value turns out to be the endpoint's key or an application credential of
 the run. `api_key_env` names `PI_API_KEY` or a variable that ends with `_API_KEY` or
 `_TOKEN`. A refusal has the reason `invalid-endpoint` and names the variable and the rule.
+The saved environment and the catalog hold the values that were put in, so `experiment-prepare` and
+`compile-application-plan` also refuse an endpoint in which a stored application credential of a plan occurs, for a
+catalog entry with the reason `inference-configuration-secret`.
 
 A name says that it holds a credential when it ends with `API_KEY`, `_TOKEN`, `PASSWORD`
 or `SECRET`, or when one of its parts between underscores is `KEY`, `KEYS`, `TOKEN`,

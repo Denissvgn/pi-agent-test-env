@@ -108,7 +108,6 @@ def compile_input(path,lab,catalog=None,session=None,freeze=False):
             contract.secret_free(list(selected.values()),keys)
             import application_credentials
             plans=[lab.validate_plan(experiments.read_json(case['plan']),Path(case['plan']).parent) for case in transformed['cases']]
-            contract.secret_free([transformed,plans],keys)
             all_values=list(keys)
             actor_authorities={}
             for case,plan in zip(transformed['cases'],plans):
@@ -120,6 +119,8 @@ def compile_input(path,lab,catalog=None,session=None,freeze=False):
                         value=assigned[task['name']][variable]
                         if value in actor_authorities and actor_authorities[value]!=reference:raise application_credentials.CredentialError('Distinct application references share an authority')
                         actor_authorities[value]=reference;all_values.append(value)
+            # The catalog holds expanded values: compare the credentials themselves, not the names of templates.
+            contract.secret_free([list(selected.values()),transformed,plans],all_values)
             redactor=application_credentials.Redactor(all_values)
             for case in transformed['cases']:
                 if not application_credentials.workspace_inspected_clean(Path(case['project']),redactor):raise IndexedError('inference-input-unsafe')
@@ -212,10 +213,13 @@ def admit_work(root,metadata,cells,lab,session):
     if len(selected)>contract.MAX_SELECTED:raise IndexedError()
     keys={name:catalog.admit(binding,session) for name,binding in selected.items()}
     contract.secret_free(list(selected.values()),keys.values())
+    values=[]
     for cell in cells:
         plan=frozen_plan(root,cell,lab)
         check_deadlines(plan,experiments.read_json(root/cell['inference_bindings']),metadata['indexed_execution'])
         for name,binding in selected.items():
-            application_credentials.resolve(plan,binding['configuration']['endpoint'],keys[name],catalog.store,
+            assigned=application_credentials.resolve(plan,binding['configuration']['endpoint'],keys[name],catalog.store,
                 root/cell['source'],root/'runs',False,forbidden_roots=[lab.ROOT,root])
+            values+=[value for stage in assigned.values() for value in stage.values()]
+    contract.secret_free(list(selected.values()),values)
     return {'bindings':selected,'keys':list(keys.values())}
