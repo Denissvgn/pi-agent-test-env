@@ -136,13 +136,14 @@ qualified: it is checked by the probe and the image contract only.
 `--project DIR --plan FILE`:
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" quickstart --base-url http://host.docker.internal:8000/v1 [--model ID] [--no-auth]
+python3 "$SKILL_DIR/scripts/pi_lab.py" quickstart --base-url http://host.docker.internal:8000/v1 [--model ID] [--no-auth] [--pi-version RELEASE]
 ```
 
 It prints seven steps as `n/7 name: result` (one JSON document with `--format json`):
 host (the Docker version and platform gates), environment (`env discover`, `env save`,
 `env confirm`), key, image (`ensure-image --policy auto` for the newest reviewed Pi
-release, profile core, the native platform and `assets/resources/low-impact.json`),
+release or the one of `--pi-version`, under the name `pi-agent-tests:core-RELEASE`,
+profile core, the native platform and `assets/resources/low-impact.json`),
 preflight, smoke and run. The newest reviewed release, 1.11.0, is not qualified yet
 ([SUPPORT.md](SUPPORT.md#pi-releases) says how to work with the qualified one). Each step
 runs the existing command in the same process. The first step that fails ends the command
@@ -154,18 +155,21 @@ key is neither exported nor stored (store it with
 Confirming the endpoint is the user's decision. On a terminal quickstart shows the
 endpoint and the model and asks once. Without a terminal it exits 11 before Docker or the
 model server is asked and prints the confirm command: `env confirm --session ID` for the
-saved environment, or the same quickstart command with `--yes` for a new one. A parent
+saved environment, or the same quickstart command with `--yes` for a new one, with
+`PI_LAB_SESSION` set in front of it so that it confirms the same session. A parent
 agent passes `--yes` only when the user named that endpoint.
 
 A second invocation skips what the real state shows to be done. The saved environment is
 reused when `--base-url`, `--host-base-url` and `--model` are left out or equal to it; it is
 done when it is also confirmed for this session (`PI_LAB_SESSION`), and one that is only
 saved is confirmed again, never saved again. The image is done when `ensure-image` admits
-it for the newest reviewed release on the native platform; an image of another release or
+it for that release on the native platform; an image of another release or
 platform is built. Preflight, smoke and the run always run. On success quickstart merges
 `image`, `resources` and `host_gateway` into the user `defaults.json`, replacing a value that the user set there for one of these three keys (every other key
 stays; a damaged file is refused with its path and left as it is) and prints the line that
-exports `PI_LAB_SESSION`, the run directory and the next commands.
+exports `PI_LAB_SESSION`, the run directory and the next commands. It says which image a
+saved default named before, when it was another one, and when `PI_LAB_IMAGE` or a config
+file still sets another image for later commands.
 
 ## Generating a plan
 

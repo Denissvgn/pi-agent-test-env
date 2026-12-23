@@ -91,10 +91,12 @@ def handle(args, state, standin):
         if found is None:
             done(f'Error response from daemon: No such image: {name}\n', 1)
         tags = sorted(tag for tag, value in images.items() if value == found and tag)  # '' stands for no name
+        given = state / 'labels.json'  # {image id: labels}, for a test that wants them
+        labels = json.loads(given.read_text()) if given.exists() else {}
         done(json.dumps([{'Id': found, 'Os': 'linux', 'Architecture': standin['image_arch'], 'RepoTags': tags,
                           'RepoDigests': [f"{tag.rsplit(':', 1)[0]}@{found}" for tag in tags],
                           'Size': int(os.environ.get('FAKE_DOCKER_SIZE', '4096')),
-                          'Config': {'Env': [], 'User': 'node'}, 'Created': '2026-01-01T00:00:00Z'}]))
+                          'Config': {'Env': [], 'User': 'node', 'Labels': labels.get(found)}, 'Created': '2026-01-01T00:00:00Z'}]))
     if args[:2] == ['image', 'ls']:
         done(''.join(value + '\n' for value in sorted(set(images.values()))))
     if args[:2] == ['image', 'save']:

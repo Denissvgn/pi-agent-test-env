@@ -10,7 +10,7 @@ Two layers of state, both outside any project and never containing a secret:
   saved environment invalidates earlier confirmations.
 
 Resulting states (`evaluate`): no-environment, needs-confirmation, ready, broken. The agent protocol that
-uses them is documented in SKILL.md ("Environment gate").
+uses them is documented in SKILL.md ("Setup once (environment gate)").
 """
 from __future__ import annotations
 import hashlib

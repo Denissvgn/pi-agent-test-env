@@ -56,19 +56,30 @@ versions: the documentation of your version wins. The values (`32768`, `my-model
 let the server listen on `127.0.0.1`. On Docker Desktop try that first: `preflight` shows whether a container reaches it.
 On Linux use the bridge address in its place, here and in `env discover`.
 
-After starting a server, save it with the context window that you set there, then test it:
+Once, before the first server: say where the skill is (`SKILL_DIR`, the folder that holds `SKILL.md`), build the image,
+make a session ID, and store the server's key at the hidden prompt of your own terminal. A server without a key needs no
+`secrets set`:
+
+```bash
+export SKILL_DIR=/path/to/the/skill
+python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --pi-version 1.11.0
+export PI_LAB_SESSION=$(python3 "$SKILL_DIR/scripts/pi_lab.py" env new-session)
+python3 "$SKILL_DIR/scripts/pi_lab.py" secrets set PI_API_KEY
+```
+
+After starting a server, in the same terminal, save it with the context window that you set there, then test it:
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" env discover --base-url http://127.0.0.1:PORT/v1
-python3 "$SKILL_DIR/scripts/pi_lab.py" env save --session "$SESSION" --base-url http://host.docker.internal:PORT/v1 \
+python3 "$SKILL_DIR/scripts/pi_lab.py" env save --session "$PI_LAB_SESSION" --base-url http://host.docker.internal:PORT/v1 \
   --model MODEL_ID --context-window 32768 --max-tokens 4096
 python3 "$SKILL_DIR/scripts/pi_lab.py" preflight
 python3 "$SKILL_DIR/scripts/pi_lab.py" smoke
 ```
 
-`SESSION` comes from `env new-session`; `preflight` and `smoke` need an image and take the session from
-`PI_LAB_SESSION` or `--session` ([first run](PROJECTS.md#one-command-first-run)). Store a key with
-`secrets set PI_API_KEY` in your own terminal; add `--no-auth` to `env save` for a server without one.
+`MODEL_ID` is one of the IDs that `env discover` prints. For a server without a key add `--no-auth` to `env save`; on Linux
+add `--host-gateway` to it. A saved default image or `PI_LAB_IMAGE` wins over the image built here
+([first run](PROJECTS.md#one-command-first-run)).
 
 ### llama.cpp server
 
@@ -111,9 +122,17 @@ Not qualified; `smoke` is the test.
 OLLAMA_HOST=127.0.0.1:11434 OLLAMA_CONTEXT_LENGTH=64000 ollama serve
 ```
 
+In a second terminal, while it runs, download a model and list the names:
+
+```bash
+ollama pull NAME
+ollama ls
+```
+
 | For | Option | Source |
 |---|---|---|
 | Base URL | `OLLAMA_HOST`; the default is `127.0.0.1` port `11434`, so `http://host.docker.internal:11434/v1`. The same page says how to set a variable for the macOS app and for the Linux service | [FAQ](https://docs.ollama.com/faq), 2026-12-22 |
+| Model to use | `ollama pull` downloads one and `ollama ls` lists the names; take `MODEL_ID` as `env discover` prints it | [CLI reference](https://docs.ollama.com/cli), 2026-12-23 |
 | Tool calls | No server option is named; the page lists tools and streaming as supported on `/v1/chat/completions` | [OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility), 2026-12-22 |
 | Context window | `OLLAMA_CONTEXT_LENGTH`. The default can be as small as 4k; the page advises at least 64000 for agents and coding tools. `ollama ps` shows the context of a loaded model | [context length](https://docs.ollama.com/context-length), 2026-12-22 |
 | Context of one model | `PARAMETER num_ctx` in a Modelfile; a `/v1` request cannot set it | [OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility), 2026-12-22 |
@@ -128,12 +147,14 @@ Not qualified; `smoke` is the test.
 
 ```bash
 lms server start --port 1234 --bind 127.0.0.1
+lms ls
 lms load MODEL_KEY --context-length 32768 --identifier my-model
 ```
 
 | For | Option | Source |
 |---|---|---|
 | Base URL | `--port`, otherwise the last port used, and `--bind`, `127.0.0.1` by default; here `http://host.docker.internal:1234/v1` | [lms server start](https://lmstudio.ai/docs/cli/serve/server-start), 2026-12-22 |
+| Model to load | `lms ls` lists the downloaded models; `MODEL_KEY` is the key of the one to load, as listed there | [lms load](https://lmstudio.ai/docs/cli/local-models/load), 2026-12-23 |
 | Model ID | `--identifier` | [lms load](https://lmstudio.ai/docs/cli/local-models/load), 2026-12-22 |
 | Tool calls | No option is named. Every model gets some support; models with native support generally do better | [tool use](https://lmstudio.ai/docs/developer/openai-compat/tools), 2026-12-22 |
 | Context window | `--context-length` | [lms load](https://lmstudio.ai/docs/cli/local-models/load), 2026-12-22 |
@@ -163,8 +184,9 @@ depends on the model and the server, and no typical value has been measured.
   the number is what `docker image ls` shows there as disk usage. The two images share layers, so together they take
   less than the sum. Nothing was measured for Pi 1.11.0 or for AMD64.
 - **Network of a build**: Docker Hub (`docker.io`) for the base image and BuildKit, the Debian package repositories that
-  the base image names, `github.com` for `fd`, and the npm registry for Pi. A run needs only the model server, unless
-  you allow the network for a setup or check stage.
+  the base image names, `github.com` for `fd` and `release-assets.githubusercontent.com`, where GitHub sends that download
+  ([domains](https://docs.github.com/en/actions/reference/runners/self-hosted-runners), read 2026-12-23), and the npm
+  registry for Pi. A run needs only the model server, unless you allow the network for a setup or check stage.
 
 ### The smallest Docker allocation
 
@@ -253,5 +275,8 @@ jobs:
   `--host-gateway` to the last three commands. `--endpoint` skips the confirmation of a saved environment, so whoever
   sets `PI_BASE_URL` decides where the project text goes.
 - For a server without a key, set the secret to any value of at least eight characters.
+- Store `PI_BASE_URL` without a slash at the end. GitHub redacts a secret where the log has exactly its value
+  ([secure use](https://docs.github.com/en/actions/reference/security/secure-use), read 2026-12-23), and the runner
+  drops that slash from the address, which the job log would then show.
 - Each command ends with a non-zero exit code when it does not pass, which fails the job. The run directory stays on the
   runner and holds the endpoint address, prompts and replies: do not upload it as it is.

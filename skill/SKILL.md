@@ -56,27 +56,31 @@ python3 SKILL_DIR/scripts/pi_lab.py env status --session SESSION_ID
 ```
 | Exit and state | What to do |
 |---|---|
-| 0 `ready` | Go on, without asking for the key or server again. No image yet: run `quickstart` without `--base-url`. |
+| 0 `ready` | Go on, without asking for the key or server again. No image yet: run the `quickstart` line below, with its `PI_LAB_SESSION`, without `--base-url`, `--model` and `--yes`. |
 | 10 `no-environment` | Tell the user you need the base URL of their model server, then run `quickstart`. |
 | 11 `needs-confirmation` | Show the URL, model, context window and key variable name; ask: use it, or set up another? To use it, run `env confirm --session SESSION_ID`. |
 | 12 `broken` | Say what failed (`reason`, `detail`) and ask: fix it, or set up another? Do not pick another yourself. |
 
 `quickstart` saves and confirms the server, gets or builds an image, runs a tool-call smoke test and a demo, and keeps the image as your default.
+It takes the newest reviewed Pi, which is not qualified; `--pi-version 1.5.2` takes the qualified one.
 The user chooses the model: if they named none, list them with `env discover --base-url HOST_URL` (BASE_URL, with
-`127.0.0.1` for a server on this machine) and ask. Run this only after their yes to both the server and the model:
+`127.0.0.1` in place of `host.docker.internal`) and ask. A model that the server does not list ends with `model-not-found`,
+which names the listed ones. Run this only after the user has named or approved both the server and the model:
 ```bash
 PI_LAB_SESSION=SESSION_ID python3 SKILL_DIR/scripts/pi_lab.py quickstart --base-url BASE_URL --model MODEL_ID --yes
 ```
-Add `--no-auth` for a server without a key. Without `--yes` and a terminal it contacts nothing and exits 11: run the
-block above, not the command it prints for a new server, which carries no session. Exit 3 means the key is missing (see
-Keys): run it again once it is stored. Tell the user the saved context window and reply cap (`env status` shows them).
+Add `--no-auth` for a server without a key. Without `--yes`, and with no terminal to ask on, it contacts nothing and
+exits 11; the confirm command that it prints keeps this session and is for after the user's yes. Exit 3 means the key is
+missing (see Keys): run it again once it is stored. Tell the user the saved context window and reply cap (`env status`
+shows them).
 
-If it stops with `context-unknown`, ask the user for both numbers (never take them from a model card), save them with
-this in place of the examples (add `--no-auth` without a key, `--host-gateway` on Linux), and run `quickstart` again:
+If it stops with `context-unknown`, ask the user for both numbers (never take them from a model card), put them in place
+of the two example numbers, save with this (add `--no-auth` without a key, `--host-gateway` on Linux), and run the
+`quickstart` line again:
 ```bash
 python3 SKILL_DIR/scripts/pi_lab.py env save --session SESSION_ID --base-url BASE_URL --model MODEL_ID --context-window 32768 --max-tokens 4096
 ```
-`--image-input` (no smoke test checks it) and `--reasoning-level` need the user's word too. For another image or model,
+The `env save` options `--image-input` (no smoke test checks it) and `--reasoning-level` need the user's word too. For another image or model,
 run `preflight` and `smoke`, and stop if either fails. Checking an image runs it: use only images from trusted sources.
 
 ## Delegate one task
@@ -182,8 +186,9 @@ python3 SKILL_DIR/scripts/pi_lab.py runs prune --keep 5
   `evidence.json` and `final.txt`. Report the image, Pi version, model, budgets, test counts, assistance, failures
   and RUN. Never turn a missing number into zero, or claim that something ran without evidence of it.
 - `report` leaves out the agents' text. `--agent-text` adds it, filtered by patterns that can miss: read before you post.
-- Exit codes: 0 pass; 1 fail, assisted or recovered; 2 blocked or wrong usage (`run`, `preflight`, `smoke` if unready), or
-  a started run or experiment interrupted; 3 missing key; 10, 11, 12 environment states; 70 internal error; 130 other interrupts.
+- Exit codes: 0 pass; 1 fail, assisted or recovered; 2 blocked or wrong usage (also `run`, `preflight` and `smoke` without
+  a ready environment), or a started run or experiment interrupted; 3 missing key; 10, 11, 12 environment states; 70
+  internal error; 130 other interrupts.
 
 ## Reference map
 

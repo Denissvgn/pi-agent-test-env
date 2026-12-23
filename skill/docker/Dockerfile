@@ -52,6 +52,7 @@ ENV PUPPETEER_SKIP_DOWNLOAD=true \
     CHROME_BIN=/usr/bin/chromium \
     PYTHONDONTWRITEBYTECODE=1
 LABEL org.pi-agentic-development.schema="2"
+LABEL org.pi-agentic-development.pi-version="${PI_VERSION}"
 WORKDIR /workspace
 USER node
 ENTRYPOINT ["pi"]

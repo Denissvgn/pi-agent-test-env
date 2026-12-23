@@ -192,7 +192,7 @@ TABLE = (
     Reason('image-missing', CONFIGURATION,
            'The selected image is not present locally or could not be reused.',
            ('Reuse or build the image: `python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --image '
-            '{image} --policy auto ...` (see SKILL.md section 3).')),
+            '{image} --policy auto --pi-version RELEASE`, with the Pi release that the image is for; references/SUPPORT.md lists the releases.')),
     Reason('image-incompatible', CONFIGURATION,
            ('The image reports validator packages that the selected Pi release does not review, or a layered '
             'image does not keep what its base has.'),
@@ -216,7 +216,8 @@ TABLE = (
             'a rebuild is only needed when the image itself is at fault.')),
     Reason('image-build-failed', INFRASTRUCTURE,
            'The bounded image build was refused, failed or ran past its wall-time budget.',
-           ('Read the build output printed above the message. Check that Docker can download the packages, '
+           ('Read the build output printed above the message; under `quickstart --format json` its last lines '
+            'are in `build_output` of the image step. Check that Docker can download the packages, '
             'that the disk has free space and that Docker has the CPU and memory of the build policy, then '
             're-run `ensure-image`; raise --build-timeout if the build ran out of time.')),
     Reason('image-probe-failed', CONFIGURATION,

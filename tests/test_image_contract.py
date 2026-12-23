@@ -440,6 +440,11 @@ class CommandLine(unittest.TestCase):
                 self.assertEqual([item for item in other if item[0] in ('build', 'buildx') or item == ['image', 'tag']], [], other)
 
 
+def tagged(command):
+    """The `docker image tag` calls of a mock of pi_lab.command."""
+    return [call.args[0] for call in command.call_args_list if call.args[0][:3] == ['docker', 'image', 'tag']]
+
+
 class EnsureImageUnits(Isolated):
     """ensure-image with a replaced probe: the build path, the reuse path and the name of a reused image."""
 
@@ -483,7 +488,7 @@ class EnsureImageUnits(Isolated):
                 mock.patch.object(lab, 'probe_image', side_effect=[lab.LabError('missing'), older]), \
                 mock.patch.object(lab, 'command') as docker:
             receipt = lab.ensure_image(args)
-        docker.assert_called_once_with(['docker', 'image', 'tag', IMAGE, 'pi-agent-tests:core-0.87.1'])
+        self.assertEqual(tagged(docker), [['docker', 'image', 'tag', IMAGE, 'pi-agent-tests:core-0.87.1']])
         self.assertEqual(receipt['alias'], 'pi-agent-tests:core-0.87.1')
 
 
@@ -500,7 +505,7 @@ class Names(Isolated):
                         mock.patch.object(lab, 'probe_image', side_effect=[lab.LabError('missing'), probed(pi=release)]), \
                         mock.patch.object(lab, 'command') as docker:
                     receipt = lab.ensure_image(args)
-                docker.assert_called_once_with(['docker', 'image', 'tag', IMAGE, wanted])
+                self.assertEqual(tagged(docker), [['docker', 'image', 'tag', IMAGE, wanted]])
                 self.assertEqual(receipt['alias'], wanted)
 
     def test_a_violating_candidate_ends_the_command_whichever_candidate_it_is(self):

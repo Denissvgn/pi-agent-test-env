@@ -607,6 +607,23 @@ def builtin_default(lab, args, key, typed):
     return getattr(args, key)
 
 
+# The names that this package gives to images say which Pi release they hold.
+NAMED_RELEASE = re.compile(r'docker\.io/library/pi-agent-tests:(?:core|browser)-(\d+\.\d+\.\d+)(?![\d.])')
+
+
+def named_release(lab, image):
+    """The Pi release in the name of an image of this package, however the name is spelled; else None."""
+    match = NAMED_RELEASE.match(lab.tagged_name(image))
+    return match[1] if match else None
+
+
+def named_for_another_release(lab, args, image):
+    """Whether `ensure-image --pi-version X` must not build or reuse under `image`, a name for another release."""
+    pin = getattr(args, 'pi_version', '')
+    return (args.op == 'ensure-image' and pin in lab.release_contracts.RELEASES and getattr(args, 'from_image', None) is None
+            and named_release(lab, image) not in (None, pin))
+
+
 def exclude_line(lab, outcome):
     """One line for the terminal: how many exclude patterns came from which layer; the project file is named."""
     counts = {}
@@ -644,6 +661,13 @@ def apply(lab, args, make_parser, tokens):
             if any(name not in (BUILT_IN, COMMAND) for name in source or ()):
                 args.exclude = list(outcome.values['exclude'])
                 changed.append(key)
+        elif (key == 'image' and key not in typed and source not in (None, BUILT_IN)
+              and named_for_another_release(lab, args, outcome.values[key])):
+            other, args.image = outcome.values[key], builtin[key]
+            args.reuse = [other, *args.reuse]  # still looked at: it is reused when it holds the release that was asked for
+            lab.note(f'{outcome.origins[source]["image"]} sets image to {other}, a name for Pi {named_release(lab, other)}. '
+                     f'Pi {args.pi_version} goes under {args.image}; {other} and that setting stay, so pass --image '
+                     f'{args.image} to later commands.')
         elif key not in typed and source not in (None, BUILT_IN) and key not in ignore:
             setattr(args, key, outcome.values[key])
             changed.append(key)

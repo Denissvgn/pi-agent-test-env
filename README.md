@@ -103,7 +103,8 @@ With Docker and a model server running, one command does the steps below and sto
 first one that needs you (see the
 [one-command first run](skill/references/PROJECTS.md#one-command-first-run)); the steps
 below do the same one at a time. `quickstart` takes the newest reviewed Pi release, 1.11.0,
-which is not qualified yet; the steps below build the qualified 1.5.2:
+which is not qualified yet (`--pi-version 1.5.2` takes the qualified one); the steps below
+build the qualified 1.5.2:
 
 ```bash
 python3 skill/scripts/pi_lab.py quickstart --base-url http://host.docker.internal:8000/v1
