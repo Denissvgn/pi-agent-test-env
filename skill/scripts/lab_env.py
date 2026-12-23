@@ -14,6 +14,7 @@ uses them is documented in SKILL.md ("Setup once (environment gate)").
 """
 from __future__ import annotations
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,7 @@ import input_rules
 import key_rules
 import no_redirects
 import pi_contract
+import untrusted
 
 SESSION_RE = re.compile(r'[A-Za-z0-9_.-]{1,64}')
 SESSION_TTL_SECONDS = 7 * 24 * 3600
@@ -346,7 +348,7 @@ def http_json(url: str, key: str = '', timeout: float = 10.0, body: dict | None 
     data = json.dumps(body).encode() if body is not None else None
     request = Request(url, data=data, headers=headers, method='POST' if body is not None else 'GET')
     with _opener().open(request, timeout=timeout) as response:
-        return json.loads(response.read(8 * 1024 * 1024))
+        return untrusted.loads(response.read(8 * 1024 * 1024))
 
 
 def normalize_base_url(value: str) -> str:
@@ -385,6 +387,11 @@ def redacted_row(row: dict) -> dict:
     return {key: item if key in ('check', 'status', 'reason', 'remedy') else walk(item) for key, item in row.items()}
 
 
+def cause(exc: Exception) -> str:
+    """What went wrong with an answer. The text of an HTTPException is text of the server; its name is not."""
+    return f'malformed HTTP response ({type(exc).__name__})' if isinstance(exc, HTTPException) else str(exc)
+
+
 def classify_http(exc: Exception) -> tuple[str, str]:
     if isinstance(exc, no_redirects.EndpointRedirected):
         return 'endpoint-redirected', exc.reason
@@ -392,7 +399,7 @@ def classify_http(exc: Exception) -> tuple[str, str]:
         return ('endpoint-auth-failed' if exc.code in (401, 403) else 'endpoint-unreachable'), f'HTTP {exc.code}'
     if isinstance(exc, (URLError, OSError, TimeoutError)):
         return 'endpoint-unreachable', str(getattr(exc, 'reason', exc))
-    return 'endpoint-unreachable', f'unreadable response: {exc}'
+    return 'endpoint-unreachable', f'unreadable response: {cause(exc)}'
 
 
 # --------------------------------------------------------------------------- discovery
@@ -439,7 +446,7 @@ def discover(base_url: str, api_key_env: str, timeout: float = 10.0, store=None)
         if reason == 'endpoint-auth-failed' and not key:
             detail += f'; no key found in {api_key_env}. Store it with `secrets set {api_key_env}`'
         raise EnvError(f'Cannot list models at {base_url}/models: {detail}', 'broken', reason)
-    items = [m for m in listing.get('data', []) if isinstance(m, dict) and m.get('id')] \
+    items = [m for m in listing.get('data', []) if isinstance(m, dict) and isinstance(m.get('id'), str) and m['id']] \
         if isinstance(listing, dict) else []
     if not items:
         raise EnvError(f'{base_url}/models answered but listed no models', 'broken', 'model-not-found')
@@ -693,7 +700,7 @@ def run(args, validate_endpoint, note, store=None) -> int:
     """`validate_endpoint(path) -> dict` is the runner's load_endpoint and `note(text)` prints a line for people;
     both are injected to avoid a circular import."""
     def out(value):
-        print(json.dumps(value, indent=2))
+        print(untrusted.json_text(value, indent=2))
 
     op = args.env_op
     if op in ('list','inspect','register','update','revoke','delete') or getattr(args,'id',None) is not None:

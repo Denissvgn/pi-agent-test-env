@@ -43,6 +43,7 @@ from diagnostics import ENVIRONMENT_STATE_CODES, LabError, remedy
 import lab_env
 import release_contracts
 import secret_store
+from untrusted import json_text, printable
 
 STEPS = ('host', 'environment', 'key', 'image', 'preflight', 'smoke', 'run')
 SKILL = Path(__file__).resolve().parents[1]
@@ -224,7 +225,7 @@ class Quickstart:
         model = self.choose(host, [item['id'] for item in listing.get('models', [])])
         if not self.ask(base, model):
             raise self.unconfirmed(None, declined=True)
-        tokens = ['env', 'save', '--base-url', base, '--model', model, '--session', self.session]
+        tokens = ['env', 'save', '--base-url', base, '--model=' + model, '--session', self.session]
         if wanted['host_base_url']:
             tokens += ['--host-base-url', wanted['host_base_url']]
         if sys.platform.startswith('linux') and container_route.classify(base) == 'docker-host':
@@ -410,7 +411,7 @@ class Quickstart:
             return True
         if not secret_store.has_terminal():
             return False
-        print(f'Use the model server {base_url} with the model {model}? [y/N] ', end='', file=sys.stderr, flush=True)
+        print(printable(f'Use the model server {base_url} with the model {model}? [y/N] '), end='', file=sys.stderr, flush=True)
         return sys.stdin.readline().strip().lower() in ('y', 'yes')
 
     def unconfirmed(self, endpoint, declined=False):
@@ -465,7 +466,7 @@ class Quickstart:
         if detail:
             step['detail'] = detail
         if not self.lab.json_output():
-            print(f'{step["step"]}/{len(STEPS)} {step_name}: {result}', flush=True)
+            print(printable(f'{step["step"]}/{len(STEPS)} {step_name}: {result}'), flush=True)
 
     def report(self, failure):
         document = {'schema': 1, 'document_type': 'quickstart_report', 'status': failure['status'] if failure else 'PASS',
@@ -489,14 +490,14 @@ class Quickstart:
                       'message': sanitize(failure['message']),
                       'remedy': sanitize(failure['remedy']) if failure['remedy'] else None,
                       'exit_code': failure['exit_code'], **({'confirm_command': confirm} if confirm else {})}
-            print(json.dumps(redactor.value(record), ensure_ascii=False), file=sys.stderr)
+            print(json_text(redactor.value(record), ensure_ascii=False), file=sys.stderr)
             return
         where = f' phase={self.current}' if self.current else ''
-        print(f'{failure["status"]} [{failure["reason"]}]{where}: {sanitize(failure["message"])}', file=sys.stderr)
+        print(printable(f'{failure["status"]} [{failure["reason"]}]{where}: {sanitize(failure["message"])}'), file=sys.stderr)
         if failure['remedy']:
-            print('Remedy: ' + sanitize(failure['remedy']), file=sys.stderr)
+            print('Remedy: ' + printable(sanitize(failure['remedy'])), file=sys.stderr)
         if confirm:
-            print('Confirm command: ' + confirm, file=sys.stderr)
+            print('Confirm command: ' + printable(confirm), file=sys.stderr)
 
 
 def last_lines(lab, stream, count=20):

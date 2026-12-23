@@ -34,6 +34,7 @@ BROWSER_OPTIONS='runtime/browser-options.mjs'
 REGISTRY_DIAGNOSTICS='scripts/registry_diagnostics.py'
 REASONS='scripts/reasons.py'
 KEY_RULES='runtime/key_rules.py'
+UNTRUSTED='runtime/untrusted.py'
 DRIVER='runtime/application-browser-cdp.mjs'
 NODE_LINKER=r"""
 import cp from 'node:child_process';import net from 'node:net';
@@ -90,7 +91,7 @@ class BrowserBundleTests(unittest.TestCase):
                 self.assertTrue(process.stdout.closed and process.stderr.closed)
 
     def test_genuine_freezer_includes_every_local_javascript_dependency(self):
-        self.assertEqual(set(self.identity),LEGACY_KEYS|{BROWSER_OPTIONS,REGISTRY_DIAGNOSTICS,REASONS,KEY_RULES})
+        self.assertEqual(set(self.identity),LEGACY_KEYS|{BROWSER_OPTIONS,REGISTRY_DIAGNOSTICS,REASONS,KEY_RULES,UNTRUSTED})
         self.assertEqual(set(client.TRUSTED_CODE),set(self.identity))
         self.assertEqual({str(p.relative_to(self.code))for p in self.code.rglob('*')if p.is_file()},set(self.identity))
         for name,expected in self.identity.items():

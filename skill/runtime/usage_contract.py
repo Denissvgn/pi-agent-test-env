@@ -1,5 +1,6 @@
 """Completed assistant usage only; streaming updates are cumulative, never additive."""
 FIELDS={'input':'input','output':'output','cache_read':'cacheRead','cache_write':'cacheWrite','total':'totalTokens'}
+COUNT_LIMIT=10**15
 
 
 def summarize(messages):
@@ -9,7 +10,7 @@ def summarize(messages):
         meaningful=any(type(v) is int and v>0 for v in usage.values())
         for name,key in FIELDS.items():
             value=usage.get(key)
-            if meaningful and type(value) is int and value>=0:categories[name]['known_sum']+=value
+            if meaningful and type(value) is int and 0<=value<=COUNT_LIMIT:categories[name]['known_sum']+=value
             else:categories[name]['missing_messages']+=1
     for value in categories.values():
         if messages and value['missing_messages']==0:value['reported']=value['known_sum']

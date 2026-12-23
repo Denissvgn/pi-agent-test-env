@@ -70,6 +70,8 @@ import key_rules
 import no_redirects
 import pi_contract
 import release_contracts
+import untrusted
+from untrusted import json_text, printable, printable_lines
 from diagnostics import ENVIRONMENT_STATE_CODES, LabError, classify_docker_error, failure_text, first_line, remedy
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -110,13 +112,13 @@ def json_output() -> bool:
 def note(text: str) -> None:
     """Human text for the terminal: stderr, unless the command's output is JSON."""
     if not json_output():
-        print(text, file=sys.stderr)
+        print(printable_lines(text), file=sys.stderr)
 
 
 def emit_document(value: dict, **options) -> None:
     """Print one JSON document on stdout; the failure path checks that it printed one."""
     OUTPUT['document'] = True
-    print(json.dumps(value, **{'indent': 2, **options}))
+    print(json_text(value, **{'indent': 2, **options}))
 
 
 def now() -> str:
@@ -131,7 +133,7 @@ def save(path: Path, value: Any) -> None:
     temp = path.with_name('.' + path.name + '-' + uuid.uuid4().hex)
     try:
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'w', encoding='utf-8') as output:
+        with os.fdopen(fd, 'w', encoding='utf-8', errors='backslashreplace') as output:  # half of a character, as JSON allows it, is written as its escape
             output.write(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
             output.flush()
             os.fsync(output.fileno())
@@ -716,7 +718,7 @@ def probe_image(args, image: str, observe_only=False) -> dict:
             require_started_container(result, detail)
             raise LabError(f'Image capability probe failed: {detail}', 'image-probe-failed')
         try:
-            info['capabilities'] = json.loads((top / 'logs/stdout.jsonl').read_text())
+            info['capabilities'] = untrusted.loads((top / 'logs/stdout.jsonl').read_bytes())
         except ValueError as exc:
             raise LabError('Image probe did not produce valid JSON', 'image-probe-failed') from exc
         if observe_only:
@@ -1504,11 +1506,6 @@ def snapshot_line(report: dict) -> str:
     return line + '; see copy.skipped in summary.json'
 
 
-def printable(text: str) -> str:
-    """Text for one terminal line: control characters and line breaks are written out."""
-    return ''.join(ch if ch.isprintable() else f'\\x{ord(ch):02x}' if ord(ch) < 256 else f'\\u{ord(ch):04x}' for ch in text)
-
-
 def copy_record(report: dict, patterns: list[str]) -> dict:
     """What a project copy adds to its record: the links, the includes and the skip classes."""
     unmatched = [patterns[i] for i in range(len(patterns)) if i not in report['matched']]
@@ -1969,14 +1966,14 @@ def change_line(record: dict) -> str:
                       ('added', 'modified', 'deleted', 'mode_only', 'type_changed', 'links'))
     line = 'Changes: ' + counts
     if record['omitted']:
-        first = ', '.join(f'{row["path"]} ({row["rule"]})' for row in record['omitted'][:3])
+        first = ', '.join(printable(f'{row["path"]} ({row["rule"]})') for row in record['omitted'][:3])
         line += f'; omitted {record.get("omitted_total", len(record["omitted"]))}: {first}'
     return line
 
 
 def record_size(value) -> int:
     """The bytes that save() writes for `value`."""
-    return len((json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode())
+    return len((json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8', 'backslashreplace'))
 
 
 # The link targets are listed in protected-links.json and again, one level deeper, in summary.json and
@@ -2220,7 +2217,7 @@ def run_stage(args, image: str, runroot: Path, workspace: Path, label: str,
             if settlement_failure_recorded(coordinator):
                 result['application_settlement_failure']=settlement_diagnostic(coordinator=coordinator)
         try:
-            with controls.bounded_locks():controls.capture_observations(runroot,desc)
+            with controls.bounded_locks():controls.capture_observations(runroot,desc,closing=True)
         except (OSError,ValueError,controls.ControlError) as exc:
             if isinstance(exc,controls.LockBusy):note_control_lock_busy(result)
             result['observation_error']=True;result['exit_code']=2
@@ -2796,7 +2793,7 @@ def _execute_suite(args,attempt,smoke=False):
             evidence = r.get('evidence') or analyze(runroot / label / 'stdout.jsonl', endpoint['model'], task['require_tools'], r['exit_code'], args.event_contract,
                                release=version.group(1) if version else None, provider_retries=endpoint.get('transient_retries',0))
             save(runroot / label / 'evidence.json', evidence)
-            (runroot / label / 'final.txt').write_text(evidence['final_text'])
+            (runroot / label / 'final.txt').write_text(evidence['final_text'], encoding='utf-8', errors='backslashreplace')
             observations=[{'segment_id':s['segment_id'],**s['evidence'].get('agent_profile',{})} for s in r.get('segments',[])]
             summary['agent_profile'].setdefault('observed_stages',[]).append({'name':task['name'],'segments':observations})
             if observations and all(s.get('loading')=='observed' for row in summary['agent_profile']['observed_stages'] for s in row['segments']):summary['agent_profile']['loading']='observed'
@@ -2929,7 +2926,7 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
         except (OSError,LabError,controls.ControlError):
             # A launch/cleanup exception cannot authorize another runtime stage.
             process={'exit_code':2,'cleanup_confirmed':False}
-        output=(runroot/label/'stdout.jsonl').read_text() if (runroot/label/'stdout.jsonl').exists() else ''
+        output=(runroot/label/'stdout.jsonl').read_text(errors='replace') if (runroot/label/'stdout.jsonl').exists() else ''
         result=scoring.evaluate(check.get('scorer'),receipts.get(index),process,output,summary['run_id'],summary['attempt_id'])
         if process.get('cleanup_confirmed') is True and protected_hashes(copy_root,protected)!=protected_before:
             result.update(status='error',reason='acceptance_inputs_changed',task_status='unknown',score=None,test_counts=None)
@@ -3102,6 +3099,10 @@ def budget_warnings(heartbeat: dict, threshold: float = 0.8) -> list[str]:
     return out
 
 
+# Five lines of a log are shown, each cut at 300 characters; the rest of a line that is longer is not read.
+STDERR_TAIL_BYTES = 64 * 1024
+
+
 def status_view(args) -> tuple[dict, list[str]]:
     """Read the run once. The text lines and the JSON view are both built from these values."""
     runroot = find_run_dir(args)
@@ -3118,15 +3119,10 @@ def status_view(args) -> tuple[dict, list[str]]:
             raise LabError('Unknown/ambiguous stage', 'invalid-stage-control')
         desc = None
     stage_label = active.get('label') or 'unknown'
-    heartbeat_file = Path(desc['outbox']) / 'heartbeat.json' if desc else None
     heartbeat = {}
     credential_stage = desc and (runroot / 'stages' / desc['stage_id'] / 'application-credentials.json').exists()
-    if heartbeat_file and heartbeat_file.exists() and not credential_stage:
-        try:
-            observed = controls.observations(desc)
-            heartbeat = observed.get('heartbeat', {})
-        except ValueError:
-            heartbeat = {}
+    if desc and not credential_stage:
+        heartbeat = controls.observations(desc).get('heartbeat', {})
 
     labelled = __import__('run_cleanup').labelled_resources(runroot)
     verdict = summary.get('verdict') if isinstance(summary.get('verdict'), dict) and isinstance(summary['verdict'].get('outcome'), str) else None
@@ -3217,18 +3213,20 @@ def status_view(args) -> tuple[dict, list[str]]:
     # Tail the stage's real stderr log (stdout.jsonl holds large JSON events).
     fpath = Path(active.get('logs',runroot/stage_label)) / 'stderr.log'
     if fpath.exists() and fpath.stat().st_size > 0:
-        lines = fpath.read_text(errors='replace').splitlines()
+        with fpath.open('rb') as log:
+            log.seek(max(0, fpath.stat().st_size - STDERR_TAIL_BYTES))
+            lines = log.read(STDERR_TAIL_BYTES).decode('utf-8', 'replace').splitlines()
         if lines:
             out.append(f"--- Tail of {stage_label}/stderr.log (last 5 lines) ---")
             out.extend(line[:300] for line in lines[-5:])
             view['stderr_tail'] = [line[:300] for line in lines[-5:]]
     out.append("=====================")
-    return view, out
+    return view, [printable(line) for line in out]
 
 
 def print_status(view: dict, lines: list[str], args) -> None:
     if getattr(args, 'format', 'text') == 'json':
-        print(json.dumps(view, ensure_ascii=False, indent=None if getattr(args, 'watch', False) else 2))
+        print(json_text(view, ensure_ascii=False, indent=None if getattr(args, 'watch', False) else 2))
     else:
         print('\n'.join(lines))
 
@@ -3402,20 +3400,21 @@ def _cmd_patch_session(args):
 def host_endpoint_check(endpoint: dict, key: str, timeout: float = 10.0) -> tuple[str, str, str]:
     """GET /models from the host. Returns (status, detail, reason). Container reachability is
     confirmed separately by `preflight`; a host pass does not prove the child can connect."""
+    from http.client import HTTPException
     from urllib.error import HTTPError, URLError
     from urllib.request import ProxyHandler, Request
     base=endpoint.get('host_base_url',endpoint['base_url'])
     try:
         req = Request(base.rstrip('/') + '/models', headers={'Authorization': key_rules.authorization(key)})
         with no_redirects.opener(ProxyHandler({})).open(req, timeout=timeout) as response:
-            listing = json.loads(response.read(4 * 1024 * 1024))
+            listing = untrusted.loads(response.read(4 * 1024 * 1024))
     except no_redirects.EndpointRedirected as exc:
         return 'fail', f'/models: {exc.reason}', 'endpoint-redirected'
     except HTTPError as exc:
         reason = 'endpoint-auth-failed' if exc.code in (401, 403) else 'endpoint-unreachable'
         return 'fail', f'HTTP {exc.code} from /models', reason
-    except (URLError, OSError, ValueError) as exc:
-        return 'fail', f'Cannot reach host route {base}: {exc}', 'endpoint-unreachable'
+    except (URLError, OSError, ValueError, HTTPException) as exc:
+        return 'fail', f'Cannot reach host route {base}: {lab_env.cause(exc)}', 'endpoint-unreachable'
     ids = [m.get('id') for m in lab_env.model_entries(listing) if isinstance(m, dict)]
     if endpoint['model'] not in ids:
         return 'fail', f'Model {endpoint["model"]} not listed; server offers {ids[:5]}', 'model-not-found'
@@ -3467,8 +3466,10 @@ def _tmp_check(args, image) -> dict:
         name = 'pi-lab-tmp-check-' + uuid.uuid4().hex[:10]
         argv = docker_args(other, image['id'], workspace, control, state, name, 'none', access='ro')
         result = stream_run(argv + ['boundary'], top / 'logs', 60, name)
-        rows = [json.loads(line) for line in (top / 'logs/stdout.jsonl').read_text(errors='replace').splitlines()
-                if line.startswith('{')] if (top / 'logs/stdout.jsonl').exists() else []
+        rows = []
+        for line in (top / 'logs/stdout.jsonl').read_text(errors='replace').splitlines() if (top / 'logs/stdout.jsonl').exists() else []:
+            with contextlib.suppress(ValueError):
+                rows += [untrusted.loads(line)] if line.startswith('{') else []
         observed['uid_' + str(TMP_CHECK_OTHER_UID)] = next((row.get('tmp') for row in rows if 'tmp' in row), None)
         if result.get('exit_code'):
             observed['error'] = (top / 'logs/stderr.log').read_text(errors='replace')[-300:] if (top / 'logs/stderr.log').exists() else ''
@@ -4052,7 +4053,7 @@ class ArgumentParser(argparse.ArgumentParser):
         failure = {'status': 'BLOCKED', 'reason': 'invalid-arguments', 'phase': None,
                    'message': ' '.join(failure_text(message, redactor).splitlines()),
                    'remedy': fit_command(reasons.remedy('invalid-arguments')), 'exit_code': 2}
-        print(json.dumps(redactor.value(failure), ensure_ascii=False), file=sys.stderr)
+        print(json_text(redactor.value(failure), ensure_ascii=False), file=sys.stderr)
         if OUTPUT['op'] and not OUTPUT['document']:
             document = failure_document(OUTPUT['op'], failure)
             if document is not None:
@@ -4609,10 +4610,10 @@ def browser_check(args):
                             ['browser'] + (['--webgl'] if args.software_webgl else []), network='none', timeout=90)
         report['process'] = process
         stdout = root / 'browser' / 'stdout.jsonl'
-        observations = [json.loads(line) for line in stdout.read_text().splitlines() if line.strip()]
+        observations = [untrusted.loads(line) for line in stdout.read_text().splitlines() if line.strip()]
         report['observations'] = observations
         dom = [row for row in observations if isinstance(row, dict) and row.get('browser_dom_ok') is True]
-        sandbox = [row.get('browser_sandbox', {}) for row in observations if isinstance(row, dict) and 'browser_sandbox' in row]
+        sandbox = [row['browser_sandbox'] for row in observations if isinstance(row, dict) and isinstance(row.get('browser_sandbox'), dict)]
         passed = (process.get('exit_code') == 0 and process.get('cleanup_confirmed') is True and len(dom) == 1
                   and dom[0].get('no_browser_sandbox') is False
                   and (not args.software_webgl or dom[0].get('webgl_ok') is True)
@@ -4631,7 +4632,7 @@ def browser_check(args):
         report['error_type'] = type(exc).__name__
     finally:
         save(root / 'browser-admission.json', report)
-    print(json.dumps(report, indent=2))
+    print(json_text(report, indent=2))
     return 0 if report['status'] == 'PASS' else 2
 
 
@@ -4710,7 +4711,7 @@ def emit_failure(exc, *, phase=None, held_by='', outcome=None, exit_code=None):
         record = {'status': failure['status'], 'reason': failure['reason'], 'phase': failure['phase'],
                   'message': message, 'remedy': sanitize(failure['remedy']) if failure['remedy'] else None,
                   'exit_code': failure['exit_code']}
-        print(json.dumps(redactor.value(record), ensure_ascii=False), file=sys.stderr)
+        print(json_text(redactor.value(record), ensure_ascii=False), file=sys.stderr)
         return failure['exit_code']
     if failure['kind'] == 'admission':
         infrastructure = {**failure['diagnostic'], 'error_digest': outcomes.error_digest(exc)}
@@ -4725,13 +4726,13 @@ def emit_failure(exc, *, phase=None, held_by='', outcome=None, exit_code=None):
             label = f'{failure["status"]} [{failure["reason"]}]{location}{unmapped}'
         else:
             label = f'INTERNAL [{type(exc).__name__}]'
-        print(' '.join(sanitize(f'{label}: {failure["message"]}').splitlines()), file=sys.stderr)
+        print(printable(' '.join(sanitize(f'{label}: {failure["message"]}').splitlines())), file=sys.stderr)
         if failure['kind'] == 'blocked' and failure['remedy']:
-            print('Remedy: ' + ' '.join(sanitize(failure['remedy']).splitlines()), file=sys.stderr)
+            print('Remedy: ' + printable(' '.join(sanitize(failure['remedy']).splitlines())), file=sys.stderr)
     if held_by:
-        print(sanitize(held_by), file=sys.stderr)
+        print(printable_lines(sanitize(held_by)), file=sys.stderr)
     if os.environ.get('PI_LAB_DEBUG') == '1':
-        print(sanitize(''.join(traceback.format_exception(exc))), end='', file=sys.stderr)
+        print(printable_lines(sanitize(''.join(traceback.format_exception(exc)))), end='', file=sys.stderr)
     return failure['exit_code']
 
 

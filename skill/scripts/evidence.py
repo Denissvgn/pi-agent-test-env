@@ -8,10 +8,23 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"runtime"))
 from usage_contract import summarize
 from tool_repetition import RepetitionGuard
 import release_contracts
+import untrusted
 
 METADATA={'thinking_level_changed','session_info_changed','entry_appended'}
 UPDATES={'start','text_start','text_delta','text_end','thinking_start','thinking_delta','thinking_end',
          'toolcall_start','toolcall_delta','toolcall_end','done','error'}
+
+
+# What a record keeps of a trace, so that a record stays readable whatever the trace holds.
+LISTED=200
+TEXT=1000
+
+
+def _listed(texts):
+    """The first and the last texts, with the number of those between them that are left out."""
+    texts=[text[:TEXT] for text in texts]
+    if len(texts)<=LISTED:return texts
+    return texts[:LISTED//2]+[f'{len(texts)-LISTED} further entries are left out']+texts[-(LISTED//2):]
 
 
 def analyze(path: Path, model: str, required_tools: list[str], exit_code: int,
@@ -38,7 +51,7 @@ def analyze(path: Path, model: str, required_tools: list[str], exit_code: int,
     for index,raw in enumerate(records,1):
         if not raw.strip():continue
         try:
-            event=json.loads(raw)
+            event=untrusted.loads(raw,untrusted.EVENT_DEPTH)
             if not isinstance(event,dict) or not isinstance(event.get('type'),str):raise ValueError('object/type required')
         except (ValueError,UnicodeDecodeError):
             if index==len(records):truncated_tail=True
@@ -68,7 +81,7 @@ def analyze(path: Path, model: str, required_tools: list[str], exit_code: int,
             message=(role,msg.get('toolCallId'))
         elif kind=='message_update':
             update=event.get('assistantMessageEvent')
-            if not message or message[0]!='assistant' or not isinstance(update,dict) or update.get('type') not in UPDATES:error('Unpaired/invalid assistant update')
+            if not message or message[0]!='assistant' or not isinstance(update,dict) or not isinstance(update.get('type'),str) or update['type'] not in UPDATES:error('Unpaired/invalid assistant update')
             if isinstance(update,dict) and 'contentIndex' in update and (type(update['contentIndex']) is not int or update['contentIndex']<0):error('Invalid content index')
         elif kind=='message_end':
             msg=event.get('message')
@@ -186,17 +199,20 @@ def analyze(path: Path, model: str, required_tools: list[str], exit_code: int,
     completion=not protocol and not policy
     clean=completion and not retained
     measurement=summarize(assistants)
+    identity={key:header[key] for key in ('id','cwd') if isinstance(header.get(key),str)} if header else {}
     total=measurement['categories']['total']['reported']
-    return {'schema':2,'protocol_valid':not protocol,'protocol_errors':protocol,'policy_errors':policy,
+    conflict=any('identity' in e for e in policy);valid=not protocol
+    protocol=_listed(protocol);policy=_listed(policy)
+    return {'schema':2,'protocol_valid':valid,'protocol_errors':protocol,'policy_errors':policy,
             'completion_verified':completion,'agent_invocation_verified':clean,
             'invocation_status':'verified' if clean else ('recovered' if completion and retained else 'invalid'),
             'completion_contract':completion_contract,'errors':protocol+policy,
             'analysis_scope':'historical trace inspection' if historical else 'release-specific trace analysis; live qualification separate',
             'release_contract':release_contracts.identity(release) if selected else None,
-            'unsuccessful_messages':failures,'session_id':header.get('id') if header else None,
-            'session_cwd':header.get('cwd') if header else None,'events':counts,'assistant_responses':len(assistants),
-            'successful_tools':succeeded,'failed_tools':failed_tools,'tool_repetition':repetition.summary(),
+            'unsuccessful_messages':failures,'session_id':identity.get('id'),
+            'session_cwd':identity.get('cwd'),'events':{kind[:TEXT]:counts[kind] for kind in [*list(counts)[:LISTED],*({'turn_start'}&set(counts))]},'assistant_responses':len(assistants),
+            'successful_tools':{name[:TEXT]:count for name,count in succeeded.items()},'failed_tools':[name[:TEXT] for name in failed_tools],'tool_repetition':repetition.summary(),
             'provider_retries':{'allowed':provider_retries,'attempts':retry_starts,'retried_errors':retried_errors},
             'provider_reported_total_tokens':total,
-            'usage_reported':total is not None,'usage':measurement,'response_ids':[m['responseId'] for m in assistants if isinstance(m.get('responseId'),str)],
-            'final_text':text,'truncated_tail':truncated_tail,'identity_conflict':any('identity' in e for e in policy),'identity_verified':bool(assistants) and not any('identity' in e for e in policy)}
+            'usage_reported':total is not None,'usage':measurement,'response_ids':[m['responseId'][:TEXT] for m in assistants if isinstance(m.get('responseId'),str)],
+            'final_text':text,'truncated_tail':truncated_tail,'identity_conflict':conflict,'identity_verified':bool(assistants) and not conflict}
