@@ -378,7 +378,7 @@ SITES = {
     ('pi_lab.py', 'validate_plan', 'str(exc) <- application_credentials.validate'): (('<computed>',), ('',)),
     ('quickstart.py', '__call__', "'--project and --plan go together: give both, or neither for the bundl"): (('invalid-arguments',), ('configuration',)),
     ('quickstart.py', '__call__', 'str(exc) <- release_contracts.contract'): (('unsupported-pi-release',), ('configuration',)),
-    ('quickstart.py', 'choose', "f'The server at {host} does not list the model {self.args.model}; it l"): (('model-not-found',), ('configuration',)),
+    ('quickstart.py', 'choose', "f'The server at {host} does not list the model {printable(self.args.mo"): (('model-not-found',), ('configuration',)),
     ('quickstart.py', 'choose', "f'The server at {host} lists {len(ids)} models: {shown(ids)}'"): (('invalid-arguments',), ('configuration',)),
     ('quickstart.py', 'step_environment', "'The saved environment is not the one that --model or --host-base-url "): (('invalid-arguments',), ('configuration',)),
     ('quickstart.py', 'step_environment', "'There is no saved environment and no --base-url to set one up'"): (('environment-no-environment',), ('configuration',)),
