@@ -76,6 +76,8 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'runtime'
 # The name says which Pi release the image is for: the newest reviewed one (an earlier name was pi-agent-tests:core).
 DEFAULT_IMAGE = 'pi-agent-tests:core-%s' % release_contracts.RELEASES[-1]
+# The one release that is qualified with this version (references/SUPPORT.md says the same).
+QUALIFIED_PI_RELEASE = '1.5.2'
 DEFAULT_VERSION = ''  # Builds require an explicitly selected, verified Pi version.
 TOOLS = {'read', 'write', 'edit', 'bash', 'grep', 'find', 'ls'}
 EXCLUDES = {'.git', '.pi', '.agents', '.pi-runtime', '.pi-lab', 'node_modules',
@@ -907,6 +909,15 @@ def layer_image(args) -> dict:
     return receipt
 
 
+def say_unqualified(receipt: dict) -> None:
+    """One note, in the receipt and for the terminal, when the image carries a Pi release that is not qualified."""
+    release = receipt['release_contract']['release']
+    if release != QUALIFIED_PI_RELEASE:
+        receipt['qualification_note'] = (f'Pi {release} is reviewed, not qualified with this version; the qualified release '
+                                         f'is Pi {QUALIFIED_PI_RELEASE} (--pi-version {QUALIFIED_PI_RELEASE}).')
+        note(receipt['qualification_note'])
+
+
 def ensure_image(args) -> dict:
     if getattr(args, 'from_image', None) is not None:
         return layer_image(args)
@@ -915,11 +926,14 @@ def ensure_image(args) -> dict:
         except ValueError as exc: raise LabError(str(exc), 'unsupported-pi-release') from exc
     host = require_host(args)
     attempted = []
+    held = None  # the Pi release of the image that has the requested name now
     candidates = list(dict.fromkeys([args.image] + args.reuse))
     if args.policy != 'build':
         for candidate in candidates:
             try:
                 receipt = probe_image(args, candidate)
+                if candidate == args.image:
+                    held = receipt.get('capabilities', {}).get('pi')
                 receipt['release_contract'] = admit_image(receipt, args.pi_version or None)
                 require_image_contract(receipt)
                 # An image that already carries the requested name keeps it, whatever Pi release it holds: `run` takes it
@@ -930,6 +944,7 @@ def ensure_image(args) -> dict:
                     command(['docker', 'image', 'tag', receipt['id'], alias])
                 receipt.update(schema=1, document_type='image_receipt', action='reused', alias=alias, host=host,
                                package_list_sha256=receipt['capabilities'].get('package_list_sha256'))
+                say_unqualified(receipt)
                 if args.receipt:
                     save(checked_path(Path(args.receipt)), receipt)
                 return receipt
@@ -955,6 +970,8 @@ def ensure_image(args) -> dict:
         buildkit_image = buildkit_reference(args)
     except (OSError, ValueError) as exc:
         raise LabError(str(exc), 'invalid-build-input') from exc
+    if held and held != args.pi_version:
+        note(f'{args.image} holds Pi {held} now; this build gives the name to an image of Pi {args.pi_version}.')
     build_receipt = limited_build(args, dockerfile, context, command)
     receipt = probe_image(args, args.image)
     receipt['release_contract'] = admit_image(receipt, args.pi_version)
@@ -969,6 +986,7 @@ def ensure_image(args) -> dict:
                    buildkit=build_receipt.get('buildkit') or {'image': buildkit_image, 'digest': digest_of(buildkit_image)},
                    package_list_sha256=receipt['capabilities'].get('package_list_sha256'),
                    build=build_receipt)
+    say_unqualified(receipt)
     if args.receipt:
         save(checked_path(Path(args.receipt)), receipt)
     return receipt

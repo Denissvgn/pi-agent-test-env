@@ -192,7 +192,7 @@ TABLE = (
     Reason('image-missing', CONFIGURATION,
            'The selected image is not present locally or could not be reused.',
            ('Reuse or build the image: `python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --image '
-            '{image} --policy auto ...` (see SKILL.md section 3).')),
+            '{image} --policy auto --pi-version RELEASE`, with the Pi release that the image is for; references/SUPPORT.md lists the releases.')),
     Reason('image-incompatible', CONFIGURATION,
            ('The image reports validator packages that the selected Pi release does not review, or a layered '
             'image does not keep what its base has.'),

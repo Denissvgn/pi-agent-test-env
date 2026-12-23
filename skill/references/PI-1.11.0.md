@@ -130,7 +130,7 @@ or an application experiment.
 No native campaign has run on Pi 1.11.0, and no model has worked with it in this
 project. The review establishes adapter behavior only. A campaign on exact images has
 to pass before 1.11.0 can be called qualified. The built-in image name and
-`quickstart` follow the newest reviewed release, and `quickstart` saves its image as
-the default; [SUPPORT.md](SUPPORT.md#pi-releases) has the commands that go back to
-the qualified 1.5.2. Consult [QUALIFICATION.md](../QUALIFICATION.md) for actual
+`quickstart` without `--pi-version` follow the newest reviewed release, and `quickstart`
+saves its image as the default; [SUPPORT.md](SUPPORT.md#pi-releases) has the commands
+for the qualified 1.5.2. Consult [QUALIFICATION.md](../QUALIFICATION.md) for actual
 completed evidence and limits.

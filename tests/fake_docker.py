@@ -11,7 +11,8 @@ variables that carry a value, never the values) and prints what the worker would
     preflight, browser, check      nothing, exit 0
     agent                          a trace that verifies for the tools the task requires
 
-With the option `layers=1` it also answers the calls of a layered image build (tests/fake_docker_layers.py).
+With the option `layers=1` it also answers the calls of a layered image build (tests/fake_docker_layers.py). With
+`images=1` an image exists only once it was built or tagged and carries its own release (tests/fake_docker_images.py).
 
 `run_command_line(...)` starts the real `pi_lab.py` with that environment. It wraps `stream_run` only to
 note each launch's time limit in `timeouts.jsonl`; the launch itself is the real one. Nothing here starts a
@@ -139,6 +140,10 @@ if os.environ.get('FAKE_DOCKER_LAYERS'):
     sys.path.insert(0, {tests!r})
     import fake_docker_layers
     fake_docker_layers.handle(args, state, globals())
+if os.environ.get('FAKE_DOCKER_IMAGES'):
+    sys.path.insert(0, {tests!r})
+    import fake_docker_images
+    fake_docker_images.handle(args, state, globals())
 
 if args[:1] == ['info']:
     if '{{{{.ID}}}}' in args:

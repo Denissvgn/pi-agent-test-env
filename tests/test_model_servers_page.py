@@ -96,11 +96,46 @@ class ModelServersPage(unittest.TestCase):
                 self.assertTrue(used)
                 self.assertEqual([option for option in used if f'`{option}`' not in described], [])
 
+    def test_a_recipe_names_one_port_and_takes_its_facts_from_the_pages_of_its_server(self):
+        hosts = {'llama.cpp server': 'github.com/ggml-org/llama.cpp/', 'vLLM': 'docs.vllm.ai/',
+                 'Ollama': 'docs.ollama.com/', 'LM Studio': 'lmstudio.ai/'}
+        for recipe in re.split(r'^### ', section('## Recipes'), flags=re.MULTILINE)[1:]:
+            name = recipe.split('\n', 1)[0]
+            port = re.search(r'(?:--port |OLLAMA_HOST=[\d.]+:)(\d+)', re.search(r'```bash\n(.*?)```', recipe, re.DOTALL)[1])[1]
+            table = rows(recipe)
+            with self.subTest(recipe=name):
+                address = next(row[1] for row in table if row[0] == 'Base URL')
+                self.assertEqual(set(re.findall(r'(?<=[:`])\d{4,5}(?=[`/])', address)), {port})
+                for row in table:
+                    self.assertIn('](https://' + hosts[name], row[2])
+
+    def test_the_allocation_that_is_refused_is_the_one_of_the_code(self):
+        cpus, mib = re.search(r'It refuses only when half is below ([\d.]+) CPU or (\d+) MiB', PAGE).groups()
+        cpus, memory = float(cpus), int(mib) * 1024 ** 2
+
+        def refused(half_cpu, half_memory):
+            args = argparse.Namespace(resources=str(ROOT / 'assets' / 'resources' / 'low-impact.json'))
+            args._resource_request = resources.requested_policy(args)
+            args._resource_request['host_budget'] = {'cpu_fraction': half_cpu, 'memory_fraction': 0.5}
+            try:
+                resources.configure(args, {'NCPU': 1, 'MemTotal': 2 * half_memory})
+            except resources.DockerResourcesError:
+                return True
+            return False
+        self.assertFalse(refused(cpus, memory))
+        self.assertTrue(refused(cpus - 0.001, memory))
+        self.assertTrue(refused(cpus, memory - 1024 ** 2))
+
+    def test_the_example_job_starts_only_by_hand(self):
+        job = re.search(r'```yaml\n(.*?)```', PAGE, re.DOTALL)[1]
+        self.assertEqual(re.search(r'^on:\n((?:[ ]+.*\n)+)', job, re.MULTILINE)[1], '  workflow_dispatch:\n')
+
     def test_every_command_of_the_runner_on_the_page_is_accepted(self):
         text = PAGE.replace('\\\n', ' ')
         commands = re.findall(r'^.*?python3 "\$SKILL_DIR/scripts/pi_lab\.py" (.*)$', text, re.MULTILINE)
         self.assertGreater(len(commands), 8)
         for command in commands:
+            command = command.removesuffix(')')  # the end of `export PI_LAB_SESSION=$(... env new-session)`
             with self.subTest(command=command), contextlib.redirect_stderr(io.StringIO()):
                 lab.parser().parse_args(shlex.split(command))
 
