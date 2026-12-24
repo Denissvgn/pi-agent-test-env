@@ -175,7 +175,7 @@ def build_plan(lab, project: Path, args) -> tuple[dict, str]:
             reason = ('a generic project has no default check' if kind == 'generic'
                       else 'a Python project without a tests/ directory has no default check')
             raise LabError(f'--check is required: {reason}. Pass --check COMMAND, '
-                           'for example --check "pytest -q tests"', 'check-required')
+                           'for example --check "python3 -m unittest discover -s tests"', 'check-required')
         checks = [default]
     task, task_relative = read_task(args, project)
     protected = protected_paths(project, args.protect, task_relative, lab.safe_relative)

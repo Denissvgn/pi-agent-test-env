@@ -29,8 +29,8 @@ not explain. `pi_lab.py` stands for `python3 "$SKILL_DIR/scripts/pi_lab.py"`.
 | `catalog-invalid` | configuration | The inference catalog does not follow its documented schema or bounds. | Repair the bounded catalog using the documented schema. |
 | `change-record-invalid` | configuration | A record of the run that describes its change is missing, damaged or contradicts itself. | Do not use this run directory; run the plan again. |
 | `chat-failed` | endpoint | The chat completion check against the model server failed. | Check that the server answers a /chat/completions request for the exact model, then run `env check` again. |
-| `check-invalid` | configuration | A --check value is empty or is not a valid command. | Pass one program and its arguments, for example --check "pytest -q tests". |
-| `check-required` | configuration | No check was given and the project kind has no default check. | Pass --check COMMAND, for example --check "pytest -q tests". |
+| `check-invalid` | configuration | A --check value is empty or is not a valid command. | Pass one program and its arguments, for example --check "python3 -m unittest discover -s tests". |
+| `check-required` | configuration | No check was given and the project kind has no default check. | Pass --check COMMAND, for example --check "python3 -m unittest discover -s tests". |
 | `check-shell-syntax` | configuration | A --check value needs a shell, which checks never use. | Pass one program and its arguments, or repeat --check for several commands; put pipes and redirects in a script. |
 | `check_not_started` | infrastructure | A check stage never started, so its result is unknown. | Read the log directory of the check in the evidence, fix the launch problem (Docker, the image or its limits) and run again; the agent's work is not the cause. |
 | `cleanup-lease-mismatch` | configuration | The run was admitted under another host lease than the one cleanup was given, so cleanup cannot tell whether the supervisor of the run is still active. | Repeat cleanup with --lock-file set to the lease that the message names. |
@@ -174,9 +174,10 @@ not explain. `pi_lab.py` stands for `python3 "$SKILL_DIR/scripts/pi_lab.py"`.
 
 ## Environment gate exit codes
 
-Commands that need a model environment, `env status` among them, exit with one of
-these codes. `env status --session ID` prints the state and the reason; run it again
-after each fix.
+`env status` and `delegate` exit with one of these codes, and `quickstart` uses 10
+and 11 the same way. `run`, `smoke` and `preflight` report the same states in their
+reason, such as `environment-needs-confirmation`, and exit 2. `env status --session ID`
+prints the state and the reason; run it again after each fix.
 
 | Exit | State | What it means | What to do |
 |---|---|---|---|
@@ -186,8 +187,9 @@ after each fix.
 | 12 | broken | The saved environment fails its live check or its file is damaged (for example `endpoint-unreachable`, `endpoint-auth-failed`, `model-not-found`, `context-too-small`, `environment-corrupt`), or its key is in neither the environment nor the secret store (`missing-secret`). | Read the reason in `env status`. Fix the one thing it names: the key (`secrets set NAME`, the user types it in a hidden prompt, never in chat), the URL or the model (`env save` again with the corrected value). Do not switch silently to another server or model. |
 
 Exit 3 is not the state of `env status`. It comes from `run` and `preflight` when a
-missing key blocks them, from `doctor` when the missing key is its only blocker, and
-from `secrets status` when a key is missing.
+missing key blocks them (with the saved environment they report `environment-broken` and
+exit 2 instead), from `doctor` when the missing key is its only blocker, and from
+`secrets status` when a key is missing.
 
 `env clear` deletes the saved environment and nothing else. `env clear --session ID`
 deletes the saved environment too, and forgets the approval of that session. Use either

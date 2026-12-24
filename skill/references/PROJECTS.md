@@ -303,8 +303,8 @@ template:
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" init-plan --project /absolute/path/project \
-  --task "Describe the change" [--check 'pytest -q tests/unit'] [--protect docs/spec.md] \
-  [--no-reviewer] [--output plan.json]
+  --task "Describe the change" [--check 'python3 -m unittest discover -s tests'] \
+  [--protect docs/spec.md] [--no-reviewer] [--output plan.json]
 ```
 
 Use `--task-file FILE` instead of `--task` for a longer brief. The project kind is
@@ -318,7 +318,8 @@ is required; a default is never guessed, because a check that passes without
 testing anything gives false confidence. `--check` replaces the default, may be
 repeated and is split into arguments as a shell would quote them. It is never run
 through a shell, and a string with a pipe, redirect, list, substitution or subshell
-is refused.
+is refused. The check runs in the image, and the core image has no `pytest`: a check that
+calls it needs [a project image](#a-project-image-on-an-admitted-image) that installs it.
 
 Protected paths are every `--protect` path, the `tests/`, `test/` and `spec/`
 directories when present, and the task file when it lies inside the project. The
@@ -337,8 +338,8 @@ do with `init-plan`, `run`, `report` and `diff`:
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" delegate --project /absolute/path/project \
-  --task "Describe the change" [--check 'pytest -q tests/unit'] [--protect docs/spec.md] \
-  [--no-reviewer] [--apply] [--format json]
+  --task "Describe the change" [--check 'python3 -m unittest discover -s tests'] \
+  [--protect docs/spec.md] [--no-reviewer] [--apply] [--format json]
 ```
 
 It takes the plan options of `init-plan` and the defaults of `run` (image, platform, results directory and the rest, see

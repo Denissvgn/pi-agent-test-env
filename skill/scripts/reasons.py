@@ -628,10 +628,10 @@ TABLE = (
             'defect.')),
     Reason('check-invalid', CONFIGURATION,
            'A --check value is empty or is not a valid command.',
-           'Pass one program and its arguments, for example --check "pytest -q tests".'),
+           'Pass one program and its arguments, for example --check "python3 -m unittest discover -s tests".'),
     Reason('check-required', CONFIGURATION,
            'No check was given and the project kind has no default check.',
-           'Pass --check COMMAND, for example --check "pytest -q tests".'),
+           'Pass --check COMMAND, for example --check "python3 -m unittest discover -s tests".'),
     Reason('check-shell-syntax', CONFIGURATION,
            'A --check value needs a shell, which checks never use.',
            ('Pass one program and its arguments, or repeat --check for several commands; put pipes '

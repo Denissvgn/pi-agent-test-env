@@ -45,7 +45,8 @@ REMEDIES = {row.code: row.remedy.replace('{releases}', release_contracts.describ
 
 
 def remedy(reason: str, **fields) -> str:
-    text = REMEDIES.get(reason, REMEDIES['docker-error'])
+    """The table's remedy for a listed code; '' for anything else, such as the word a verdict gives as its reason."""
+    text = REMEDIES.get(reason, '')
     try:
         return text.format(**fields)
     except (KeyError, IndexError):

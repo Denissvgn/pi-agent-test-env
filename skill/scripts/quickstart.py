@@ -299,8 +299,9 @@ class Quickstart:
             verdict = result.get('verdict') or {}
             reason = verdict.get('reason') or (result.get('infrastructure') or {}).get('reason') or 'unclassified'
             inspect = f'Inspect the run with `{self.python} status --run {shell_quote(run_dir)}`.' if run_dir else ''
+            advice = failed_advice(name, verdict, reason, run_dir)
             raise Stop({'status': result.get('status') or 'FAIL', 'reason': reason, 'message': f'{name} {line}',
-                        'remedy': ' '.join(text for text in (remedy(reason), inspect) if text) or None, 'exit_code': code})
+                        'remedy': ' '.join(text for text in (advice, inspect) if text) or None, 'exit_code': code})
         self.extra['run_dir'] = run_dir
         self.record(name, 'done', line, run_dir=run_dir, outcome=result.get('status'))
 
@@ -537,6 +538,16 @@ def outcome_line(result):
     reason = verdict.get('reason') or (result.get('infrastructure') or {}).get('reason') or 'unknown reason'
     where = f'stage {verdict["stage"]}' if verdict.get('stage') else f'the {verdict.get("phase") or "unknown"} phase'
     return f'{status}: {where} ended the run ({reason}); {checks}'
+
+
+def failed_advice(step, verdict, reason, run_dir):
+    """What to do about a smoke or run that did not pass, besides looking at its status; '' when that is all."""
+    outcome = verdict.get('outcome')
+    if reason == 'repeated_tool_call' or (step == 'smoke' and outcome == 'agent_incomplete' and reason == 'completed'):
+        return 'See "The model makes no tool calls" in references/TROUBLESHOOTING.md: the model needs working tool calls.'
+    if outcome == 'check_failed' and run_dir and verdict.get('stage'):
+        return f'The check did not pass: read its logs in {os.path.join(run_dir, verdict["stage"])}{os.sep}.'
+    return remedy(reason)
 
 
 def shown(ids):

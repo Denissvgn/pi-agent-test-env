@@ -94,10 +94,11 @@ code.
 
 A run that is signalled during a stage exits 2, not 130: its `status` is `INTERRUPTED`, its `verdict` is `cancelled`
 with attribution `operator`, and the exit code of the stage process is `termination.process_exit_code` (130).
-Codes 10 to 12 come from `env status`, `quickstart` and `delegate`; a run reports the same states with its reason
-and exit 2. A run that is refused or blocked before its stages is `BLOCKED` with exit 2: an invalid plan, a refused
-network mode, a results directory that cannot be written, a missing Docker, or a busy lease. A missing key is exit 3 for
-`run` and `smoke` too, although `exit_code` in their document and `verdict` says 2: go by the exit code of the process.
+Codes 10 to 12 come from `env status`, `quickstart` and `delegate`; `run`, `smoke` and `preflight` report the same
+states with their reason and exit 2. A run that is refused or blocked before its stages is `BLOCKED` with exit 2: an
+invalid plan, a refused network mode, a results directory that cannot be written, a missing Docker, or a busy lease. A
+missing key is exit 3 for `run` and `smoke` too, although `exit_code` in their document and `verdict` says 2: go by the
+exit code of the process. With the saved environment they report a missing key as `environment-broken` and exit 2.
 
 ## Verdict
 
