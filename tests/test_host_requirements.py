@@ -237,6 +237,13 @@ class SeccompTests(Host):
                 for text in (done.stdout, done.stderr, ran.stdout, ran.stderr):
                     self.assertNotIn('fixture,profile', text)
 
+    def test_a_command_that_looks_at_the_host_twice_prints_the_note_once(self):
+        args = argparse.Namespace(native_platform='linux/arm64', network='bridge')
+        with mock.patch.dict(lab.OUTPUT, kernel_filters=False), mock.patch.object(lab, 'note') as note:
+            for _ in range(2):
+                lab.note_kernel_filters(args, {'SecurityOptions': self.ANSWERS['unconfined']})
+        note.assert_called_once()
+
     def test_only_endpoint_only_is_refused_and_only_without_seccomp(self):
         for state, options in self.ANSWERS.items():
             with self.subTest(state=state):

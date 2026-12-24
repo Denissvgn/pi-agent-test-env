@@ -446,7 +446,7 @@ report unresolved ones instead of automatically merging.
 Every container that the runner starts names Docker's built-in seccomp profile
 (`--security-opt=seccomp=builtin`); the browser policy below replaces it. Earlier
 versions, including 4.11.0, used the daemon's default, which is no filter on some
-installations, among them Docker Desktop before
+installations, among them several versions of Docker Desktop before
 [4.42.0](https://docs.docker.com/desktop/release-notes/#4420). There a container had
 fewer kernel restrictions than intended, and no network mode controlled AF_VSOCK
 sockets. A profile that the daemon has of its own, also a stricter one, is not used by

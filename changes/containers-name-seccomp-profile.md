@@ -1,6 +1,6 @@
 kind: security
 Containers are now started with Docker's built-in seccomp profile by name. Earlier versions, including 4.11.0, used the
-daemon's default, which is no filter on some installations, among them Docker Desktop before
+daemon's default, which is no filter on some installations, among them several versions of Docker Desktop before
 [4.42.0](https://docs.docker.com/desktop/release-notes/#4420); there a container had fewer kernel restrictions than
 intended, and no network mode controlled AF_VSOCK sockets. `doctor` has the new check `docker-seccomp`, which warns when
 the daemon reports another profile than the built-in one, no seccomp support or nothing that can be read; a run prints a
