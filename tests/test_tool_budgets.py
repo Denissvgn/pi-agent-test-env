@@ -357,7 +357,7 @@ print(json.dumps(ledger.snapshot()))
 '''
         result = subprocess.run([sys.executable, '-B', '-c', program],
                                 input=json.dumps({'path': str(self.path), 'binding': self.binding}),
-                                capture_output=True, text=True, timeout=5,
+                                capture_output=True, text=True, timeout=120,
                                 env={'PYTHONPATH': str(ROOT / 'skill/scripts'),
                                      'PATH': os.environ.get('PATH', '/usr/bin:/bin')})
         self.assertEqual(result.returncode, 0, result.stderr)

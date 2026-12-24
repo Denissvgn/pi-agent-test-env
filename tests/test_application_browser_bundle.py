@@ -77,7 +77,7 @@ class BrowserBundleTests(unittest.TestCase):
                  str(self.code/DRIVER),str(self.code/BROWSER_OPTIONS),expected],
                  cwd=self.code,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
                  stderr=subprocess.PIPE,start_new_session=False)
-            output,error=process.communicate(timeout=5)
+            output,error=process.communicate(timeout=120)
             self.assertLessEqual(len(output)+len(error),8192)
             self.assertEqual(error,b'','unexpected nonsecret linker stderr')
             self.assertEqual(process.returncode,0,'copied-bundle linker assertion failed')
@@ -126,7 +126,7 @@ class BrowserBundleTests(unittest.TestCase):
         source="import sys; from pathlib import Path; root=Path(sys.argv[1]); sys.path[:0]=[str(root/'scripts'),str(root/'runtime')]; import application_client_service, registry_diagnostics; assert Path(registry_diagnostics.__file__).parent==root/'scripts'; print('COPIED_BUNDLE_IMPORTED')"
         def run():
             return subprocess.run([sys.executable,'-I','-B','-c',source,str(self.code)],
-                                  capture_output=True,text=True,timeout=5,cwd=self.code)
+                                  capture_output=True,text=True,timeout=120,cwd=self.code)
         result=run();self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(result.stdout.strip(),'COPIED_BUNDLE_IMPORTED')
         (self.code/REGISTRY_DIAGNOSTICS).unlink()

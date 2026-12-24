@@ -42,8 +42,9 @@ SESSION_TTL_SECONDS = 7 * 24 * 3600
 EXIT_NO_ENV, EXIT_NEEDS_CONFIRM, EXIT_BROKEN = 10, 11, 12
 DUMMY_KEY = 'local-no-auth'
 REPLY_CAP = 4096  # the largest reply cap that `env save` chooses by itself
-LOOPBACK_ADVICE = ('Inside Docker this address is the container. Use http://host.docker.internal:<port>/v1 as --base-url '
-                   'and keep this address as --host-base-url.')
+# No address here: the printer of quickstart hides every URL, and would hide the one to use.
+LOOPBACK_ADVICE = ('Inside Docker this address is the container. In --base-url write host.docker.internal in place of its '
+                   'host name, and keep this address as --host-base-url.')
 
 
 class EndpointResponseError(ValueError):
@@ -748,6 +749,13 @@ def run(args, validate_endpoint, note, store=None) -> int:
         return EXIT_BROKEN
 
 
+def refuse_loopback(base_url: str) -> None:
+    """Refuse a base URL that a container would take for itself; `env save` and `quickstart` ask here."""
+    if container_route.loops_back(base_url):
+        raise EnvError('The base URL is a loopback address, which a container cannot use to reach this host', 'invalid-input',
+                       'base-url-loopback', LOOPBACK_ADVICE)
+
+
 def discovered_context(endpoint: dict, store) -> tuple[int | None, str]:
     """The context that the server reports for the model, with the field that says so; asked over the host route."""
     listed = discover(endpoint['host_base_url'], endpoint['api_key_env'], store=store)['models']
@@ -810,9 +818,7 @@ def save(args, validate_endpoint, store, out, note) -> int:
             candidate.unlink(missing_ok=True)
     templates = input_rules.templates(endpoint)
     endpoint = validated(endpoint)
-    if container_route.loops_back(endpoint['base_url']):
-        raise EnvError('The base URL is a loopback address, which a container cannot use to reach this host', 'invalid-input',
-                       'base-url-loopback', LOOPBACK_ADVICE)
+    refuse_loopback(endpoint['base_url'])
     key, _ = secret_store.resolve_secret(name, store)
     if not args.allow_short_key:
         try:

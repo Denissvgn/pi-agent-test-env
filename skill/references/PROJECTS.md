@@ -152,6 +152,8 @@ with that step's exit code, reason and remedy: 10 with no saved environment and 
 key is neither exported nor stored (store it with
 `secrets set`; `--no-auth` for a keyless server), 11 when the endpoint is not confirmed.
 
+A loopback `--base-url` is refused first, with the reason and remedy of `env save` (`base-url-loopback`).
+
 Confirming the endpoint is the user's decision. On a terminal quickstart shows the
 endpoint and the model and asks once. Without a terminal it exits 11 before Docker or the
 model server is asked and prints the confirm command: `env confirm --session ID` for the
@@ -166,7 +168,8 @@ saved is confirmed again, never saved again. The image is done when `ensure-imag
 it for that release on the native platform; an image of another release or
 platform is built. Preflight, smoke and the run always run. On success quickstart merges
 `image`, `resources` and `host_gateway` into the user `defaults.json`, replacing a value that the user set there for one of these three keys (every other key
-stays; a damaged file is refused with its path and left as it is) and prints the line that
+stays; a damaged file is refused with its path and left as it is). It saves `resources` as `bundled:low-impact`,
+not as a path into the clone, so the clone can be moved or deleted. It prints the line that
 exports `PI_LAB_SESSION`, the run directory and the next commands. It says which image a
 saved default named before, when it was another one, and when `PI_LAB_IMAGE` or a config
 file still sets another image for later commands.

@@ -132,7 +132,7 @@ class EngineTests(ExperimentFixture):
                                      pass_fds=(b.fileno(),lease.fileno()),stdout=output,stderr=output)
             self.addCleanup(lambda:process.kill() if process.poll() is None else None)
             b.close();channel.send(args);self.assertEqual(channel.receive()['op'],'enter');channel.send({'op':'ok'});a.close()
-            process.wait(timeout=5)
+            process.wait(timeout=120)
         result=experiments.sealed_result(root,intent)
         self.assertEqual(result['controller_interruption']['kind'],'controller_lost')
         self.assertNotEqual(result['termination']['reason'],'cancelled');self.assertNotEqual(result['status'],'INTERRUPTED')

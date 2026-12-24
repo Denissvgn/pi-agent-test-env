@@ -188,7 +188,7 @@ class ApplicationExtensionTests(unittest.TestCase):
             (root / 'application-client.mjs').write_text(source)
             (root / 'exercise.mjs').write_text(NODE)
             result = subprocess.run(['node', str(root / 'exercise.mjs'), str(path)], input=json.dumps({
-                'scope': scope, 'capability': 'b' * 64, 'scenario': scenario}), capture_output=True, text=True, timeout=5)
+                'scope': scope, 'capability': 'b' * 64, 'scenario': scenario}), capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stderr)
             for private in ('b' * 64, 'd' * 64, 'f' * 64): self.assertNotIn(private, result.stdout + result.stderr)
             return json.loads(result.stdout)

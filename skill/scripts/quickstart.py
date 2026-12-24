@@ -24,7 +24,8 @@ release or platform is built. Preflight, smoke and the run always run.
 
 Confirming the endpoint belongs to a person: on a terminal quickstart asks once, --yes confirms without asking,
 and without a terminal and without --yes it exits 11 before Docker or the model server is asked, printing the
-command that confirms. On success it merges image, resources and host_gateway into the user defaults file, says
+command that confirms. A loopback --base-url is refused before that, as `env save` refuses it. On success it merges
+image, resources and host_gateway into the user defaults file (resources by name, not as a path into this copy), says
 when that replaces another image, and says when a variable or a config file still sets another one.
 """
 import contextlib
@@ -47,7 +48,7 @@ from untrusted import json_text, printable, printable_line
 
 STEPS = ('host', 'environment', 'key', 'image', 'preflight', 'smoke', 'run')
 SKILL = Path(__file__).resolve().parents[1]
-LOW_IMPACT = SKILL / 'assets' / 'resources' / 'low-impact.json'
+LOW_IMPACT = cli_defaults.BUNDLED_RESOURCES[cli_defaults.BUNDLED_LOW_IMPACT]
 DEMO_PROJECT = SKILL / 'examples' / 'python-project'
 DEMO_PLAN = SKILL / 'assets' / 'python-feature.plan.json'
 KEY_NAME = 'PI_API_KEY'
@@ -56,7 +57,11 @@ SHOWN_MODELS = 20
 
 
 def register(subparsers):
-    parser = subparsers.add_parser('quickstart', help='Go from a clone to a first passing run in one command')
+    parser = subparsers.add_parser(
+        'quickstart', help='Go from a clone to a first passing run in one command',
+        description='Uses the session in PI_LAB_SESSION, or a new one that it prints. Results go to the results_dir that '
+                    '`defaults show` prints. After a passing run it saves image, resources and host_gateway to the user '
+                    'defaults file, which later commands read.')
     parser.add_argument('--base-url',
                         help='Set up the model server at this base URL, as a container reaches it (default: unset, '
                              'reuse the saved environment)')
@@ -166,6 +171,8 @@ class Quickstart:
         wanted = {'base_url': lab_env.normalize_base_url(args.base_url) if args.base_url else None,
                   'host_base_url': lab_env.normalize_base_url(args.host_base_url) if args.host_base_url else None,
                   'model': args.model}
+        if wanted['base_url']:
+            lab_env.refuse_loopback(wanted['base_url'])  # before anyone is asked to confirm it
         try:
             saved = lab_env.load_saved()
         except lab_env.EnvError:
@@ -325,7 +332,8 @@ class Quickstart:
         """Write the user defaults file: (its path, the lines to say, the options that later commands then need)."""
         saved = cli_defaults.read_file(cli_defaults.USER, lab_env.config_dir() / cli_defaults.USER_FILE)
         previous = saved.values.get('image') if saved else None
-        path = merge_user_defaults({'image': self.image, 'resources': str(LOW_IMPACT), 'host_gateway': self.host_gateway})
+        path = merge_user_defaults({'image': self.image, 'resources': cli_defaults.BUNDLED_LOW_IMPACT,
+                                    'host_gateway': self.host_gateway})
         notes, pinned = [], ['--image', self.image]
         if previous and self.lab.tagged_name(previous) != self.lab.tagged_name(self.image):
             notes.append(f'The saved default image was {previous} and is now {self.image}.')
@@ -347,10 +355,10 @@ class Quickstart:
     # Helpers ---------------------------------------------------------------------------------------------
 
     def image_tokens(self, *extra):
-        return ['ensure-image', '--image', self.image, '--profile', 'core', '--resources', str(LOW_IMPACT), *extra]
+        return ['ensure-image', '--image', self.image, '--profile', 'core', '--resources', LOW_IMPACT, *extra]
 
     def runtime_tokens(self):
-        return ['--image', self.image, '--profile', 'core', '--platform', self.platform, '--resources', str(LOW_IMPACT),
+        return ['--image', self.image, '--profile', 'core', '--platform', self.platform, '--resources', LOW_IMPACT,
                 '--session', self.session]
 
     def command(self, tokens):

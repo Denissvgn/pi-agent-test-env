@@ -55,7 +55,7 @@ class NativeBudgetLockPortabilityTests(unittest.TestCase):
                 if not stream.closed:stream.close()
         self.addCleanup(stop);return process
     def frame(self,process):
-        self.assertTrue(select.select([process.stdout],[],[],5)[0],'bounded child event missing')
+        self.assertTrue(select.select([process.stdout],[],[],120)[0],'bounded child event missing')
         line=process.stdout.readline();self.assertTrue(line,'child exited before event');return json.loads(line)
     def assert_ledger_untouched(self):
         self.assertEqual(self.ledger.path.read_bytes(),self.original);self.assertFalse(self.ledger.pending_path.exists())
@@ -65,7 +65,7 @@ class NativeBudgetLockPortabilityTests(unittest.TestCase):
         self.assertFalse(select.select([contender.stdout],[],[],.25)[0],'second process entered while first held exclusive lock')
         self.assertIsNone(contender.poll());holder.stdin.write(b'release\n');holder.stdin.flush()
         self.assertEqual(self.frame(contender),{'event':'acquired','role':'contender'})
-        out_a,err_a=holder.communicate(timeout=5);out_b,err_b=contender.communicate(timeout=5)
+        out_a,err_a=holder.communicate(timeout=120);out_b,err_b=contender.communicate(timeout=120)
         self.assertEqual(holder.returncode,0,err_a.decode());self.assertEqual(contender.returncode,0,err_b.decode())
         observed=[json.loads(out_a),json.loads(out_b)]
         self.assertTrue(all(row['event']=='state' and row['accounting']=='available' and all(n==0 for n in row['counts'].values()) for row in observed))

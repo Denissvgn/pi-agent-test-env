@@ -302,6 +302,7 @@ SITES = {
     ('pi_lab.py', 'normalize_endpoint', "f'{route} requires a Chat Completions URL ending in /v1'"): (('invalid-endpoint',), ('configuration',)),
     ('pi_lab.py', 'normalize_endpoint', 'str(exc) <- pi_contract.sampling_settings'): (('invalid-endpoint',), ('configuration',)),
     ('pi_lab.py', 'preflight_error', "f'The model endpoint was not used: {redirected}'"): (('endpoint-redirected',), ('endpoint',)),
+    ('pi_lab.py', 'preflight_error', "'Model endpoint preflight failed: the relay of endpoint-only mode coul"): (('endpoint-unreachable',), ('endpoint',)),
     ('pi_lab.py', 'preflight_error', 'message'): (('<computed>',), ('',)),
     ('pi_lab.py', 'preflight_only', 'str(exc) <- pi_contract.model_configuration'): (('unsupported-pi-settings',), ('configuration',)),
     ('pi_lab.py', 'probe_image', "'Image probe did not produce valid JSON'"): (('image-probe-failed',), ('configuration',)),

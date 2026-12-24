@@ -72,6 +72,11 @@ LINK_DATAGRAMS = ('interface', 'packet')
 REMEDIES = {code: reasons.remedy(code) for code in (
     'network-mode-refused', 'feature-conflict', 'egress-route-unsupported', 'egress-not-contained',
     'egress-relay-exited', 'egress-proof-unavailable', 'egress-cleanup-unconfirmed')}
+# For a preflight that failed while the relay counted a failed connection to the endpoint.
+UPSTREAM_REMEDY = ('The connection from the relay of endpoint-only mode to the model server failed. Read the server log and '
+                   'check that the server takes connections from a container on Docker\'s default bridge, where the relay '
+                   'connects from (`env check` connects from the host, not through the relay), then re-run. egress/relay.log '
+                   'in the run directory counts the failed connections.')
 
 
 def _blocker(lab, message, reason):
@@ -294,6 +299,7 @@ class Session:
         self.ready = False
         self.proof = None
         self.closed = None
+        self.failures_before = None
 
     def _run_label(self):
         """The run these resources belong to, so that a per-run cleanup finds them."""
@@ -566,6 +572,12 @@ class Session:
                          oom_killed=parts[2] == 'true')
         return state
 
+    def upstream_failures(self):
+        """How many connections to the endpoint the relay has counted as failed or broken; it prints each new count."""
+        logs = self._run(['docker', 'logs', '--tail', '50', self.relay], 15)
+        value = (_last_json(logs.stdout, 'upstream_failures') or {}).get('upstream_failures')
+        return value if type(value) is int else 0
+
     def _save(self, name, value):
         if self.evidence is None:
             return
@@ -709,6 +721,9 @@ def stage_network(lab, args, operation, network=None):
     if state['status'] != 'running':
         session.relay_exit = state
         raise _blocker(lab, 'The egress relay is not running; the stage was not started', 'egress-relay-exited')
+    if operation == 'preflight':
+        args._egress_upstream_failed = False
+        session.failures_before = session.upstream_failures()
     return session.network
 
 
@@ -730,6 +745,9 @@ def stamp(lab, args, folder, result, network):
             if state['status'] != 'running':
                 session.relay_exit = state
                 result['egress_relay'] = state
+            elif session.failures_before is not None:  # a preflight stage: what failed while it ran
+                args._egress_upstream_failed = session.upstream_failures() > session.failures_before
+            session.failures_before = None
         path = Path(folder) / 'process.json'
         if path.exists():
             lab.save(path, result)

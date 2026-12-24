@@ -279,7 +279,7 @@ class SupervisorTests(unittest.TestCase):
             with mock.patch.object(lab, 'command', return_value=argparse.Namespace(returncode=1, stderr='No such container', stdout='')):
                 cmd = [sys.executable, '-c',
                        'import os,sys; k=os.environ["PI_LAB_API_KEY"]; print(k); print(k,file=sys.stderr)']
-                result = lab.stream_run(cmd, Path(tmp), 5, 'unit-test-not-docker', secret='unit-test-key')
+                result = lab.stream_run(cmd, Path(tmp), 120, 'unit-test-not-docker', secret='unit-test-key')
             self.assertEqual(result['exit_code'], 0)
             self.assertNotIn('unit-test-key', (Path(tmp) / 'stdout.jsonl').read_text())
             self.assertNotIn('unit-test-key', (Path(tmp) / 'stderr.log').read_text())

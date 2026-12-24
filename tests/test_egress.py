@@ -5,12 +5,15 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -975,6 +978,178 @@ class RelayTests(unittest.TestCase):
                                               'over_capacity': 0, 'upstream_failures': 0})
         self.assertNotIn(marker.decode(), output + errors)
 
+    def stub(self, behaviour):
+        """An endpoint on loopback that treats every connection in one way; returns its port."""
+        server = socket.socket()
+        server.bind(('127.0.0.1', 0))
+        server.listen(8)
+        server.settimeout(0.1)
+        stop = threading.Event()
+        def serve():
+            while not stop.is_set():
+                try:
+                    client, unused = server.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    return
+                with client:
+                    client.settimeout(5)
+                    client.setblocking(True)
+                    behaviour(client)
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        def finish():
+            stop.set()
+            thread.join(5)
+            server.close()
+            self.assertFalse(thread.is_alive())
+        self.addCleanup(finish)
+        return server.getsockname()[1]
+
+    def relayed(self, upstream, client_does):
+        """One connection through a relay of its own: (the lines that it printed while running, its last counts)."""
+        port = self.free_port()
+        process = self.start('relay', '--listen-port', str(port), '--upstream-host', '127.0.0.1',
+                             '--upstream-port', str(upstream), '--allow', '127.0.0.0/8')
+        process.stdout.readline()
+        with socket.create_connection(('127.0.0.1', port), timeout=10) as client:
+            client_does(client)
+        process.send_signal(signal.SIGTERM)
+        output, errors = process.communicate(timeout=10)
+        self.assertEqual((process.returncode, errors), (0, ''))
+        *running, last = [json.loads(line) for line in output.splitlines()]
+        return running, last['upstream_failures']
+
+    @staticmethod
+    def ask(client, expect=b''):
+        """Send a request and read to the end of the stream; a reset ends it too."""
+        received = b''
+        try:
+            client.sendall(b'request')
+            while True:
+                data = client.recv(65536)
+                if not data:
+                    break
+                received += data
+        except OSError:
+            pass
+        return received
+
+    def test_an_endpoint_that_fails_or_ends_a_connection_without_a_reply_is_counted_once(self):
+        def reset(client):
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+        def read_and_close(client):
+            client.recv(65536)
+        def read_and_reset(client):
+            client.recv(65536)
+            reset(client)
+        for name, behaviour in (('closes at once', lambda client: None), ('closes after the request', read_and_close),
+                                ('resets after the request', read_and_reset)):
+            with self.subTest(endpoint=name):
+                self.assertEqual(self.relayed(self.stub(behaviour), self.ask), ([{'upstream_failures': 1}], 1))
+        with self.subTest(endpoint='is not there'):
+            self.assertEqual(self.relayed(self.free_port(), self.ask), ([{'upstream_failures': 1}], 1))
+
+    def test_a_connection_that_fails_again_after_it_was_counted_is_one_failure(self):
+        def keeps_sending(client):
+            self.assertEqual(client.recv(65536), b'')  # the endpoint closed without a reply: counted
+            deadline = time.monotonic() + 10
+            with self.assertRaises(OSError):
+                while time.monotonic() < deadline:
+                    client.sendall(b'more')
+                    time.sleep(0.01)
+        self.assertEqual(self.relayed(self.stub(lambda client: None), keeps_sending), ([{'upstream_failures': 1}], 1))
+
+    def test_a_failed_send_is_told_of_the_side_that_was_sent_to(self):
+        source, destination, heard = mock.Mock(), mock.Mock(), []
+        source.recv.return_value = b'request'
+        destination.sendall.side_effect = BrokenPipeError()
+        egress_relay.copy(source, destination, lambda side, what: heard.append((side, what)))
+        self.assertEqual(heard, [(source, 'data'), (destination, 'failed')])
+
+    def test_the_lines_for_failures_stop_and_the_count_goes_on(self):
+        port, upstream = self.free_port(), self.free_port()
+        process = self.start('relay', '--listen-port', str(port), '--upstream-host', '127.0.0.1',
+                             '--upstream-port', str(upstream), '--allow', '127.0.0.0/8')
+        process.stdout.readline()
+        for unused in range(205):
+            with socket.create_connection(('127.0.0.1', port), timeout=10) as client:
+                self.ask(client)
+        process.send_signal(signal.SIGTERM)
+        output, unused = process.communicate(timeout=10)
+        lines = [json.loads(line) for line in output.splitlines()]
+        self.assertEqual([line['upstream_failures'] for line in lines[:-1]], list(range(1, 201)))
+        self.assertEqual(lines[-1]['upstream_failures'], 205)
+
+    def test_a_failure_is_reported_before_the_client_hears_of_it(self):
+        """The relay's output is a full pipe: while it cannot write its line, the connection stays open."""
+        for name, upstream in (('is not there', self.free_port), ('closes at once', lambda: self.stub(lambda client: None))):
+            with self.subTest(endpoint=name):
+                port = self.free_port()
+                read, write = os.pipe()
+                self.addCleanup(os.close, read)
+                process = subprocess.Popen(
+                    [sys.executable, str(ROOT / 'runtime/egress_relay.py'), 'relay', '--listen-port', str(port),
+                     '--upstream-host', '127.0.0.1', '--upstream-port', str(upstream()), '--allow', '127.0.0.0/8'],
+                    stdout=write, stderr=subprocess.DEVNULL, env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+                self.addCleanup(process.wait, 60)
+                self.addCleanup(process.kill)
+                self.assertTrue(select.select([read], [], [], 60)[0])
+                self.assertIn(b'ready', os.read(read, 4096))
+                os.set_blocking(write, False)  # the relay is idle, and the two share this setting
+                for size in (4096, 1):
+                    with contextlib.suppress(BlockingIOError):
+                        while True:
+                            os.write(write, b'\n' * size)
+                os.set_blocking(write, True)
+                os.close(write)
+                with socket.create_connection(('127.0.0.1', port), timeout=60) as client:
+                    client.sendall(b'request')
+                    self.assertFalse(select.select([client], [], [], 0.5)[0], 'closed before the failure was reported')
+                    output, deadline = b'', time.monotonic() + 60
+                    while b'upstream_failures' not in output and time.monotonic() < deadline:
+                        if select.select([read], [], [], 0.1)[0]:
+                            output += os.read(read, 65536)
+                    self.assertIn(b'{"upstream_failures": 1}', output)
+                    with contextlib.suppress(ConnectionResetError):
+                        self.assertEqual(client.recv(65536), b'')
+                process.kill()
+                process.wait(60)
+
+    def test_a_reply_that_breaks_off_with_a_reset_is_counted(self):
+        read = threading.Event()
+        def half(client):
+            client.recv(65536)
+            client.sendall(b'HTTP/1.1 200 OK\r\n')
+            read.wait(5)  # the client has it: a reset would else be allowed to drop what was sent
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+        def reads(client):
+            client.sendall(b'request')
+            self.assertTrue(client.recv(65536))
+            read.set()
+            self.ask(client)
+        self.assertEqual(self.relayed(self.stub(half), reads), ([{'upstream_failures': 1}], 1))
+
+    def test_a_reply_and_a_client_that_leaves_are_not_failures_of_the_endpoint(self):
+        def reply(client):
+            client.recv(65536)
+            client.sendall(b'reply')
+        def silent_until_the_client_left(client):
+            while client.recv(65536):
+                pass
+        def leaves(client, request=b'request'):
+            """End the client's stream first, and wait until the relay is through with the connection."""
+            client.sendall(request)
+            client.shutdown(socket.SHUT_WR)
+            self.assertEqual(client.recv(65536), b'')
+        for name, behaviour, client_does in (('a whole reply', reply, self.ask),
+                                             ('a client that gives up', silent_until_the_client_left, leaves),
+                                             ('a probe that only connects', silent_until_the_client_left,
+                                              lambda client: leaves(client, b''))):
+            with self.subTest(case=name):
+                self.assertEqual(self.relayed(self.stub(behaviour), client_does), ([], 0))
+
     def test_relay_rejects_peers_outside_the_allowed_network(self):
         allowed = egress_relay.ipaddress.ip_network('172.30.0.0/16')
         self.assertTrue(egress_relay.inside('172.30.0.7', allowed))
@@ -1020,6 +1195,154 @@ class RelayTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {'PI_LAB_NETWORK_MODE': mode}):
                 facts = worker.capability_facts({'tools': []}, '/workspace')['network']
             self.assertEqual(facts, {'mode': mode, 'external_routing': routing, 'destination_allowlist': allowlist})
+
+
+class RelayedDocker(FakeDocker):
+    """The engine of a run whose preflight goes through a real relay; `docker logs` shows what that relay printed."""
+
+    def __init__(self, **options):
+        super().__init__(**options)
+        self.printed = []
+
+    def logs(self, name):
+        text = super().logs(name)
+        item = self.containers.get(name)
+        relayed = ''.join(self.printed) if item and item['operation'][0] == 'relay' else ''
+        return relayed + text if item and item['stopped'] else text + relayed
+
+
+class UpstreamReasonTests(unittest.TestCase):
+    """`run`, `smoke` and `preflight` when the relay counted a failed connection: a real relay, the real worker of the
+    preflight stage and an endpoint on loopback; the containers are the fake engine's."""
+
+    free_port, start, stub = RelayTests.free_port, RelayTests.start, RelayTests.stub
+
+    @staticmethod
+    def closes(client):
+        client.recv(65536)
+
+    @staticmethod
+    def answers(status, body):
+        def behaviour(client):
+            client.recv(65536)
+            client.sendall(f'HTTP/1.1 {status} X\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}'.encode())
+        return behaviour
+
+    def preflight_stage(self, docker, behaviour, logdir):
+        """What the stage container does, on this machine: the worker asks the endpoint through the relay."""
+        port = self.free_port()
+        relay = self.start('relay', '--listen-port', str(port), '--upstream-host', '127.0.0.1',
+                           '--upstream-port', str(self.stub(behaviour)), '--allow', '127.0.0.0/8')
+        relay.stdout.readline()
+        config = logdir.parent / 'relayed-endpoint.json'
+        config.write_text(json.dumps(endpoint(f'http://127.0.0.1:{port}/v1')))
+        done = subprocess.run([sys.executable, str(ROOT / 'runtime/worker.py'), 'preflight', '--config', str(config)],
+                              capture_output=True, text=True, timeout=60,
+                              env={'PATH': os.environ.get('PATH', ''), 'PYTHONDONTWRITEBYTECODE': '1', 'PI_LAB_API_KEY': SECRET})
+        relay.send_signal(signal.SIGTERM)
+        output, unused = relay.communicate(timeout=10)
+        docker.printed += [line + '\n' for line in output.splitlines() if '"egress_relay"' not in line]
+        (logdir / 'stdout.jsonl').write_text(done.stdout)
+        (logdir / 'stderr.log').write_text(done.stderr)
+        return done.returncode
+
+    def command(self, name, behaviour, docker=None, network=egress.MODE):
+        """(the reason, the remedy) that `run`, `smoke` or `preflight` records when its preflight stage fails."""
+        docker = docker or RelayedDocker()
+        with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+            top = Path(td)
+            a = suite(stack, top, docker, [], network=network)
+            def stage(argv, logdir, timeout, name, secret='', stage=None, **kw):
+                logdir.mkdir(parents=True, exist_ok=True)
+                (logdir / 'stdout.jsonl').write_text('')
+                (logdir / 'stderr.log').write_text('')
+                code = self.preflight_stage(docker, behaviour, logdir) if 'preflight' in argv else 0
+                result = {'exit_code': code, 'cleanup_confirmed': True}
+                lab.save(logdir / 'process.json', result)
+                return result
+            stack.enter_context(mock.patch.object(lab, 'stream_run', side_effect=stage))
+            if name == 'preflight':
+                a = lab.parser().parse_args(['preflight', '--endpoint', str(top / 'endpoint.json'), '--results-dir',
+                                             str(top / 'results'), '--platform', 'linux/arm64', '--network', network])
+                stack.enter_context(mock.patch.object(lab, 'admit_image', return_value={'release': '0.87.1'}))
+                stack.enter_context(mock.patch.object(lab.pi_contract, 'model_configuration'))
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(lab.preflight_only(a), 2)
+                report = json.loads(output.getvalue())
+                return report['reason'], report['remedy']
+            error = io.StringIO()
+            with contextlib.redirect_stderr(error):
+                lab.run_suite(a, smoke=name == 'smoke')
+            record = result_of(top)['infrastructure']
+            if record['reason'] == 'endpoint-unreachable' and network == egress.MODE:
+                self.assertIn('the relay of endpoint-only mode could not reach the model server', error.getvalue())
+            return record['reason'], record['remedy']
+
+    def test_a_connection_that_the_relay_lost_is_named_by_run_smoke_and_preflight(self):
+        for name in ('run', 'smoke', 'preflight'):
+            with self.subTest(command=name):
+                reason, remedy = self.command(name, self.closes)
+                self.assertEqual(reason, 'endpoint-unreachable')
+                self.assertTrue(remedy.startswith(egress.UPSTREAM_REMEDY), remedy)
+                self.assertIn('the relay of endpoint-only mode', remedy)
+
+    def test_a_server_that_answered_keeps_the_reason_of_its_answer(self):
+        for status, body, expected in (('401', '{}', 'endpoint-auth-failed'), ('500', '{}', 'endpoint-error'),
+                                       ('200', '{"data": []}', 'model-not-found'), ('200', 'not json', 'preflight-failed')):
+            with self.subTest(status=status, body=body):
+                docker = RelayedDocker()
+                self.assertEqual(self.command('run', self.answers(status, body), docker)[0], expected)
+
+    def test_a_failure_that_the_relay_counted_before_the_preflight_does_not_count_for_it(self):
+        docker = RelayedDocker()
+        docker.printed = ['{"upstream_failures": 1}\n']  # as after a proof while the server was away
+        self.assertEqual(self.command('run', self.answers('200', 'not json'), docker)[0], 'preflight-failed')
+
+    def test_the_last_count_is_read_also_when_other_lines_follow_it(self):
+        lines = ['{"egress_relay": "ready"}', '{"upstream_failures": 1}', '{"upstream_failures": 2}', 'another line',
+                 '{"note": "and one more"}', 'and a last one']
+        def docker(argv, timeout=30):
+            return reply(stdout='\n'.join(lines[-int(argv[argv.index('--tail') + 1]):]) + '\n')
+        session = mock.Mock(relay='relay', _run=docker)
+        self.assertEqual(egress.Session.upstream_failures(session), 2)
+
+    def test_the_remedy_of_the_relay_keeps_the_hint_of_a_switched_off_host_mapping(self):
+        args = lab.parser().parse_args(['run', '--network', egress.MODE])
+        args._egress_upstream_failed, args._host_gateway_decided, args.host_gateway = True, True, False
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(lab.lab_env, 'load_saved', return_value=({}, {})), \
+                mock.patch.object(lab.lab_env, 'saved_host_gateway', return_value=True):
+            failure = lab.preflight_error(args, Path(td), 'preflight', endpoint('http://host.docker.internal:8000/v1'), 'x')
+            hint = lab.cli_defaults.mapping_hint(args, endpoint('http://host.docker.internal:8000/v1'))
+        self.assertIn('PI_LAB_HOST_GATEWAY=1', hint)
+        self.assertEqual(failure.remedy, egress.UPSTREAM_REMEDY + hint)
+
+    def test_the_count_replaces_only_the_reasons_that_no_answer_gave(self):
+        saved = mock.patch.object(lab.lab_env, 'load_saved', return_value=None)
+        saved.start()
+        self.addCleanup(saved.stop)
+        args = lab.parser().parse_args(['run', '--network', egress.MODE])
+        args._egress_upstream_failed = True
+        with tempfile.TemporaryDirectory() as td:
+            top = Path(td)
+            (top / 'preflight').mkdir()
+            for line, expected in (('Cannot reach API from the Pi container: refused', 'endpoint-unreachable'),
+                                   ('HTTP 401 from /v1/models', 'endpoint-auth-failed'),
+                                   ('HTTP 500 from /v1/chat/completions', 'endpoint-error'),
+                                   ('Exact model ID not present in /models', 'model-not-found')):
+                (top / 'preflight' / 'stderr.log').write_text(f'PI_LAB_ERROR: {line}\n')
+                with self.subTest(line=line):
+                    failure = lab.preflight_error(args, top, 'preflight', endpoint(), 'as before')
+                    if line.startswith('Cannot reach'):
+                        self.assertEqual(failure.reason, expected)
+                        self.assertIn('the relay of endpoint-only mode', failure.remedy)
+                    else:
+                        self.assertEqual((failure.reason, str(failure)), (expected, 'as before'))
+
+    def test_without_the_relay_the_reason_is_as_before(self):
+        docker = RelayedDocker()
+        self.assertEqual(self.command('run', self.closes, docker, network='bridge')[0], 'preflight-failed')
 
 
 if __name__ == '__main__':
