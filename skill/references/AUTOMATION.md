@@ -328,7 +328,8 @@ Some steps need a person. A program never answers for them:
 - `quickstart` without `--yes` and without a terminal asks no Docker and no model server. With `--base-url` it exits 11
   (`environment-needs-confirmation`) and prints the command that a person runs to confirm; with no saved environment
   and no `--base-url` it exits 10. Its `--yes` confirms a model server and a model that a person named.
-- `run --prompt-secret` asks for a missing key on the terminal. Without it, a missing key fails with exit 3.
+- With `--endpoint`, `run --prompt-secret` asks for a missing key on the terminal; without the option the run fails with
+  exit 3. With the saved environment the option does not ask, and a missing key is exit 2.
 - `apply` asks on a terminal; without one it needs `--yes`.
 - Left to a person: confirming a saved model environment (`env confirm`, after the person has seen the server and
   model with `env status --no-check`), and storing a key (`secrets set NAME`, typed into the person's own terminal).

@@ -125,7 +125,7 @@ python3 skill/scripts/pi_lab.py doctor
 | `endpoint-unreachable`, `base-url-loopback` | Use `host.docker.internal`, not `localhost`. On Linux the server must also listen on [an address that containers reach](skill/references/MODEL-SERVERS.md#from-a-container-to-the-server). `doctor` asks from your machine only; `preflight` asks from a container. |
 | `model-not-found`, `context-unknown`, or several models are listed | Name one of the listed models with `--model`. If the server does not tell its context size, [save it yourself](skill/references/TROUBLESHOOTING.md#context-window-too-small), then run `quickstart` without options. |
 | `missing-session`, `environment-needs-session` (exit code 2), `environment-needs-confirmation` (11 from `delegate` and `quickstart`, else 2) | This terminal does not know that you confirmed the server. Run the `export` line again. If you have none, because the quickstart did not pass, run `quickstart` without options: it asks you again, and prints the line when it passes. |
-| `FAIL` in `smoke`, the demo or your task | In `smoke`, the model made no proper tool calls: turn them on in the server or take [another model](skill/references/TROUBLESHOOTING.md#the-model-makes-no-tool-calls). Otherwise read the logs in `check-1-acceptance/` of the run directory. |
+| `FAIL` in `smoke`, the demo or your task | If the model made no proper tool calls in `smoke`, turn them on in the server or take [another model](skill/references/TROUBLESHOOTING.md#the-model-makes-no-tool-calls). If the check of the demo or your task failed, read the logs in `check-1-acceptance/` of the run directory. |
 
 All codes: [Troubleshooting guide](skill/references/TROUBLESHOOTING.md).
 

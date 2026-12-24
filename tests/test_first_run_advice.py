@@ -25,10 +25,40 @@ import outcomes  # noqa: E402
 import pi_lab as lab  # noqa: E402
 import quickstart  # noqa: E402
 import reasons  # noqa: E402
+import secret_store  # noqa: E402
+import segments  # noqa: E402
+import test_lab  # noqa: E402
 import test_quickstart  # noqa: E402
 
 DOCKER_TEXT = reasons.remedy('docker-error')
 TOOL_CALLS = 'The model makes no tool calls'
+SMOKE_TOOLS = ['read', 'write', 'bash']
+
+
+def stage_errors(required=SMOKE_TOOLS, used=SMOKE_TOOLS, stop='stop', text=True):
+    """The errors that the runner writes for an agent stage: its own analysis of a trace and its sum over the segments.
+
+    The trace calls each tool of `used` once and ends with an answer that stops for `stop`, without text when `text` is
+    false, as a model that only reasoned leaves it."""
+    example = test_lab.events()
+    first, second = [index for index, event in enumerate(example) if event['type'] == 'turn_start'][:2]
+    events = example[:first]
+    for tool in used:
+        turn = json.dumps(example[first:second]).replace('"read"', json.dumps(tool))
+        call = test_lab.tool_end(example)['toolCallId']
+        events += json.loads(turn.replace(call, f'{call}-{tool}'))
+    events += example[second:]
+    final = test_lab.final_event(events)['message']
+    final['stopReason'] = stop
+    if not text:
+        final['content'] = [{'type': 'thinking', 'thinking': 'The proof file is correct.'}]
+    with tempfile.TemporaryDirectory() as directory:
+        trace = Path(directory) / 'stdout.jsonl'
+        trace.write_text(''.join(json.dumps(event) + '\n' for event in events))
+        evidence = lab.analyze(trace, 'test-model', [], 0, release='0.87.1')
+    record = {'segment_id': 'one', 'ordinal': 1, 'session_id': evidence['session_id'], 'evidence': evidence,
+              'process': {'cleanup_confirmed': True}}
+    return segments.aggregate([record], 'test-model', required, set())['errors']
 # Every reason that a smoke or run that did not pass can end with, by outcome, as outcomes.py derives them.
 VERDICTS = [
     ('cancelled', 'cancelled'), ('cancelled', 'interrupted'),
@@ -50,8 +80,10 @@ VERDICTS = [
 
 
 class VerdictAdviceTests(unittest.TestCase):
-    def advice(self, step, outcome, reason):
-        return quickstart.failed_advice(step, {'outcome': outcome, 'stage': 'stage-1'}, reason, '/runs/one')
+    def advice(self, step, outcome, reason, stage='stage-1', agents=None):
+        result = {'verdict': {'outcome': outcome, 'stage': stage}, 'run_dir': '/runs/one',
+                  'agents': [{'errors': stage_errors(used=[])}] if agents is None else agents}
+        return quickstart.failed_advice(step, result, reason)
 
     def test_every_verdict_reason_gets_advice_that_fits_it(self):
         # `pass` never ends a step here; every other outcome is in the table.
@@ -62,12 +94,15 @@ class VerdictAdviceTests(unittest.TestCase):
                     text = self.advice(step, outcome, reason)
                     if reason == 'repeated_tool_call' or (step, outcome, reason) == ('smoke', 'agent_incomplete', 'completed'):
                         self.assertIn(TOOL_CALLS, text)
+                    elif reason == 'check-target-missing':
+                        self.assertEqual(text, 'The directory that the check needs is not in the workspace any more.')
                     elif outcome == 'check_failed':
                         self.assertIn(os.path.join('/runs/one', 'stage-1') + os.sep, text)
                     elif reason in reasons.CODES:
-                        self.assertEqual(text, diagnostics.remedy(reason))
+                        self.assertEqual(text, diagnostics.default_remedy(reason))
                     else:
                         self.assertEqual(text, '')  # the status of the run is all there is to say
+                    self.assertNotRegex(text, r'\{\w+\}')  # a place that nothing filled is shown as <name>
                     if reason != 'docker-error':
                         self.assertNotIn(DOCKER_TEXT, text)
 
@@ -76,6 +111,30 @@ class VerdictAdviceTests(unittest.TestCase):
         self.assertEqual(diagnostics.remedy(''), '')
         self.assertEqual(diagnostics.remedy('docker-error'), DOCKER_TEXT)
         self.assertEqual(self.advice('smoke', 'blocked', 'docker-error'), DOCKER_TEXT)
+
+    def test_only_a_missing_tool_names_the_section_about_tool_calls(self):
+        cut = stage_errors(stop='length')
+        reasoned = stage_errors(text=False)
+        for name, errors in (('cut last answer', cut), ('reasoning only', reasoned), ('clean', stage_errors())):
+            with self.subTest(name):
+                self.assertEqual(errors, [] if name == 'clean' else ['Final segment did not complete cleanly'])
+                self.assertEqual(self.advice('smoke', 'agent_incomplete', 'completed', agents=[{'errors': errors}]), '')
+        for name, errors in (('one of three', stage_errors(used=['read'])), ('none', stage_errors(used=[], stop='length'))):
+            with self.subTest(name):
+                self.assertIn('Required successful tool missing: bash', errors)
+                self.assertIn(TOOL_CALLS, self.advice('smoke', 'agent_incomplete', 'completed', agents=[{'errors': errors}]))
+
+    def test_a_record_of_another_shape_names_no_section(self):
+        missing = 'Required successful tool missing: bash'
+        for agents in ([], 'text', 7, {}, [None], [7], [{}], [{'errors': None}], [{'errors': missing}], [{'errors': [None, 7]}]):
+            with self.subTest(agents=agents):
+                self.assertEqual(self.advice('smoke', 'agent_incomplete', 'completed', agents=agents), '')
+        self.assertEqual(quickstart.failed_advice('smoke', {'verdict': {'outcome': 'agent_incomplete'}}, 'completed'), '')
+
+    def test_a_failed_check_without_a_stage_or_a_run_names_no_logs(self):
+        self.assertEqual(self.advice('run', 'check_failed', 'task_fail', stage=None), '')
+        self.assertEqual(quickstart.failed_advice('run', {'verdict': {'outcome': 'check_failed', 'stage': 'stage-1'}},
+                                                  'task_fail'), '')
 
     def test_the_section_that_is_named_is_in_the_page(self):
         self.assertIn(f'\n## {TOOL_CALLS}\n', (ROOT / 'references/TROUBLESHOOTING.md').read_text())
@@ -93,9 +152,10 @@ class QuickstartAdviceTests(test_quickstart.QuickstartCase):
         super().setUp()
         keep_output_settings(self)
 
-    def stopped(self, step, outcome, reason, stage, *argv):
-        result = test_quickstart.run_result('FAIL', 1, stage, reason, checks='fail', run_dir='/runs/unit')
+    def stopped(self, step, outcome, reason, stage, *argv, errors=(), checks='fail'):
+        result = test_quickstart.run_result('FAIL', 1, stage, reason, checks=checks, run_dir='/runs/unit')
         result['verdict']['outcome'] = outcome
+        result['agents'] = [{'name': 'smoke-agent', 'errors': list(errors)}]
         self.host.results[step] = (1, result)
         code, out, err = self.quickstart('--base-url', test_quickstart.BASE, '--yes', *argv)
         self.assertEqual(code, 1, err)
@@ -108,10 +168,17 @@ class QuickstartAdviceTests(test_quickstart.QuickstartCase):
         return line
 
     def test_a_smoke_without_tool_calls_names_the_section_about_them(self):
-        _, err = self.stopped('smoke', 'agent_incomplete', 'completed', 'agent-1-smoke-agent')
+        _, err = self.stopped('smoke', 'agent_incomplete', 'completed', 'agent-1-smoke-agent',
+                              errors=stage_errors(used=['read']))
         line = self.remedy_line(err)
         self.assertIn(TOOL_CALLS, line)
         self.assertIn('TROUBLESHOOTING.md', line)
+
+    def test_a_smoke_whose_tools_all_worked_names_only_the_status(self):
+        _, err = self.stopped('smoke', 'agent_incomplete', 'completed', 'agent-1-smoke-agent', checks='pass',
+                                errors=stage_errors(stop='length'))
+        self.assertIn('ended the run (completed); the checks passed', err)
+        self.assertTrue(self.remedy_line(err).startswith('Remedy: Inspect the run with `'))
 
     def test_a_failed_check_names_the_directory_of_its_logs(self):
         _, err = self.stopped('run', 'check_failed', 'task_fail', 'check-1-acceptance')
@@ -124,7 +191,8 @@ class QuickstartAdviceTests(test_quickstart.QuickstartCase):
         self.assertTrue(self.remedy_line(err).startswith('Remedy: Inspect the run with `'))
 
     def test_the_document_and_the_failure_object_carry_the_same_advice(self):
-        out, err = self.stopped('smoke', 'agent_incomplete', 'completed', 'agent-1-smoke-agent', '--format', 'json')
+        out, err = self.stopped('smoke', 'agent_incomplete', 'completed', 'agent-1-smoke-agent', '--format', 'json',
+                                errors=stage_errors(used=[]))
         remedy = json.loads(out)['remedy']
         self.assertIn(TOOL_CALLS, remedy)
         self.assertEqual(json.loads(err)['remedy'], remedy)
@@ -201,7 +269,8 @@ class SessionAdviceTests(SavedServerCase):
         self.assertEqual(code, 2)
         self.assertIn('BLOCKED [missing-session]', err)
         line, = [line for line in err.splitlines() if line.startswith('Remedy: ')]
-        for step in ('`quickstart`', '`export PI_LAB_SESSION=', '`env new-session`', '`env confirm --session ID`'):
+        for step in ('`quickstart`', '`export PI_LAB_SESSION=', '`env new-session`', '`env status --session ID --no-check`',
+                     '`env confirm --session ID`'):
             self.assertIn(step, line)
         code, _, err = self.command(*words, '--format', 'json')
         self.assertEqual((code, 'Remedy: ' + json.loads(err)['remedy']), (2, line))
@@ -211,6 +280,12 @@ class SessionAdviceTests(SavedServerCase):
         code, _, err = self.command(*self.commands()['delegate'])
         self.assertEqual(code, 11)
         self.assertIn('Remedy: ' + reasons.remedy('environment-needs-confirmation'), err)
+        self.assertNotIn('quickstart', err)
+
+    def test_another_error_of_the_session_keeps_its_own_remedy(self):
+        os.environ['PI_LAB_SESSION'] = 'not a session'
+        code, _, err = self.command(*self.commands()['delegate'])
+        self.assertEqual((code, 'BLOCKED [invalid-session]' in err), (2, True), err)
         self.assertNotIn('quickstart', err)
 
     def test_the_steps_by_hand_pass_the_environment_gate(self):
@@ -261,19 +336,42 @@ class ExitCodeTests(SavedServerCase):
                 code, _, err = self.command(*self.commands()[name])
                 self.assertEqual((code, 'BLOCKED [environment-broken]' in err), (2, True), err)
         endpoint = str(lab_env.endpoint_path())
-        with self.subTest(command='preflight', endpoint='file'):
-            code, _, err = self.command('preflight', '--endpoint', endpoint)
+        for name in ('run', 'preflight', 'smoke'):
+            with self.subTest(command=name, endpoint='file'):
+                code, _, err = self.command(*self.commands()[name], '--endpoint', endpoint)
+                self.assertEqual((code, 'BLOCKED [missing-secret]' in err), (3, True), err)
+        with self.subTest(command='quickstart'), mock.patch.object(lab, 'require_host', side_effect=self.host.require_host):
+            code, _, err = self.command('quickstart')
             self.assertEqual((code, 'BLOCKED [missing-secret]' in err), (3, True), err)
+
+    def test_the_key_prompt_asks_only_for_the_key_of_an_endpoint_file(self):
+        os.environ['PI_LAB_SESSION'] = 'pl-unit'
+        self.assertEqual(self.command('env', 'confirm')[0], 0)
+        del os.environ['PI_API_KEY']
+        with mock.patch.object(secret_store, 'prompt_secret', side_effect=secret_store.SecretError('unit: not typed')) as asked:
+            for name in ('run', 'preflight', 'smoke'):
+                words = (*self.commands()[name], '--prompt-secret')
+                with self.subTest(command=name, endpoint='saved'):
+                    self.assertEqual((self.command(*words)[0], asked.call_count), (2, 0))
+                with self.subTest(command=name, endpoint='file'):
+                    self.command(*words, '--endpoint', str(lab_env.endpoint_path()))
+                    self.assertEqual(asked.call_count, 1)
+                    asked.reset_mock()
 
     def test_the_pages_name_these_codes(self):
         def flat(path):
             return ' '.join((REPO / path).read_text().split())
-        self.assertIn('`env status` and `delegate` exit with one of these codes, and `quickstart` uses 10 and 11 the same '
-                      'way. `run`, `smoke` and `preflight` report the same states in their reason, such as '
-                      '`environment-needs-confirmation`, and exit 2.', flat('skill/references/TROUBLESHOOTING.md'))
+        page = flat('skill/references/TROUBLESHOOTING.md')
+        self.assertIn('`env status` and `delegate` exit with one of these codes (2 without a session ID), and `quickstart` '
+                      'uses 10 and 11 the same way. `run`, `smoke` and `preflight` report the same states in their reason, such '
+                      'as `environment-needs-confirmation`, and exit 2.', page)
+        self.assertIn('It comes from `quickstart`, `run`, `smoke` and `preflight` when a missing key blocks them (with the saved '
+                      'environment the last three report `environment-broken` and exit 2 instead)', page)
         self.assertIn('`run`, `smoke` and `preflight` report the same states with their reason and exit 2.',
                       flat('skill/references/AUTOMATION.md'))
         self.assertIn('With the saved environment they report a missing key as `environment-broken` and exit 2.',
+                      flat('skill/references/AUTOMATION.md'))
+        self.assertIn('With the saved environment the option does not ask, and a missing key is exit 2.',
                       flat('skill/references/AUTOMATION.md'))
         self.assertIn('`missing-session`, `environment-needs-session` (exit code 2), `environment-needs-confirmation` '
                       '(11 from `delegate` and `quickstart`, else 2)', flat('README.md'))

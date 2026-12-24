@@ -174,10 +174,10 @@ not explain. `pi_lab.py` stands for `python3 "$SKILL_DIR/scripts/pi_lab.py"`.
 
 ## Environment gate exit codes
 
-`env status` and `delegate` exit with one of these codes, and `quickstart` uses 10
-and 11 the same way. `run`, `smoke` and `preflight` report the same states in their
-reason, such as `environment-needs-confirmation`, and exit 2. `env status --session ID`
-prints the state and the reason; run it again after each fix.
+`env status` and `delegate` exit with one of these codes (2 without a session ID), and
+`quickstart` uses 10 and 11 the same way. `run`, `smoke` and `preflight` report the same
+states in their reason, such as `environment-needs-confirmation`, and exit 2.
+`env status --session ID` prints the state and the reason; run it again after each fix.
 
 | Exit | State | What it means | What to do |
 |---|---|---|---|
@@ -186,10 +186,10 @@ prints the state and the reason; run it again after each fix.
 | 11 | needs-confirmation | An environment is saved, but this session has not approved it: a new session, or an environment saved again with a changed endpoint (reason `environment-needs-confirmation`). | Show the saved environment to the user. On a yes, run `env confirm --session ID`. On a no, discover and save a new one. |
 | 12 | broken | The saved environment fails its live check or its file is damaged (for example `endpoint-unreachable`, `endpoint-auth-failed`, `model-not-found`, `context-too-small`, `environment-corrupt`), or its key is in neither the environment nor the secret store (`missing-secret`). | Read the reason in `env status`. Fix the one thing it names: the key (`secrets set NAME`, the user types it in a hidden prompt, never in chat), the URL or the model (`env save` again with the corrected value). Do not switch silently to another server or model. |
 
-Exit 3 is not the state of `env status`. It comes from `run` and `preflight` when a
-missing key blocks them (with the saved environment they report `environment-broken` and
-exit 2 instead), from `doctor` when the missing key is its only blocker, and from
-`secrets status` when a key is missing.
+Exit 3 is not the state of `env status`. It comes from `quickstart`, `run`, `smoke` and
+`preflight` when a missing key blocks them (with the saved environment the last three report
+`environment-broken` and exit 2 instead), from `doctor` when the missing key is its only
+blocker, and from `secrets status` when a key is missing.
 
 `env clear` deletes the saved environment and nothing else. `env clear --session ID`
 deletes the saved environment too, and forgets the approval of that session. Use either
