@@ -10,10 +10,10 @@ skill. Replace the words in capitals with real values.
 
 ## Rules for a program
 
-- Ask for JSON: `--format json` on the five commands below and on `diff`, `--json` on `cleanup` and `leftovers`. A
-  command then prints its document on stdout; where there is none, stop and report. A command that fails can also
-  print one object on stderr with `status`, `reason`, `phase`, `message`, `remedy` and `exit_code`. Read the document
-  first: many failures have no such object, for example a failed `doctor` check or a `FAIL` run.
+- Ask for JSON: `--format json` on the five commands below and on `diff` and `apply`, `--json` on `cleanup` and
+  `leftovers`. A command then prints its document on stdout; where there is none, stop and report. A command that fails
+  can also print one object on stderr with `status`, `reason`, `phase`, `message`, `remedy` and `exit_code`. Read the
+  document first: many failures have no such object, for example a failed `doctor` check or a `FAIL` run.
 - Without `--format json`, a command line that the parser refuses prints no document: stdout is empty.
 - Read the exit code first, then the document. For `run` and `smoke`, `verdict` says the outcome.
 - Pass the same `--environment FILE` to `doctor`, `preflight`, `smoke` and `run`. Without it `run` probes only the
@@ -66,7 +66,7 @@ A failed command names its reason in one field, which depends on the document. R
 | `image_receipt` (`ensure-image`) | `reason` | `remedy` | Top level, on a failure. |
 | `preflight_report` | `reason` | `remedy` | Top level, on a failure. `stderr_tail` holds the end of the container's log. |
 | `run_result` (`run`, `smoke`) | `infrastructure.reason` | `infrastructure.remedy` | Set when the run is blocked. A `run_result` without `verdict` has no `infrastructure.remedy`: read the stderr object. |
-| `doctor_report` | none at top level for a failed check | `next_steps`: one line `[check] remedy` for each blocking check | Each check row with `status` `fail` has `reason` when the code names one, and `remedy`. |
+| `doctor_report` | none at top level for a failed check | `next_steps`: one line `[check] remedy` for each blocking check | Each check row with `status` `fail` has `reason` when the code names one, and `remedy`. A `doctor` that stops before its report, such as a busy lease with `--probe-image`, has `reason` and `remedy` at top level and no `checks`. |
 | `run_cleanup`, `run_leftovers` (refusals) | `reason` | `remedy` | Top level. |
 
 With `--format json` a refused command line still prints the command's own document, with `status` `BLOCKED` and the
@@ -96,7 +96,8 @@ A run that is signalled during a stage exits 2, not 130: its `status` is `INTERR
 with attribution `operator`, and the exit code of the stage process is `termination.process_exit_code` (130).
 Codes 10 to 12 come from `env status`, `quickstart` and `delegate`; a run reports the same states with its reason
 and exit 2. A run that is refused or blocked before its stages is `BLOCKED` with exit 2: an invalid plan, a refused
-network mode, a results directory that cannot be written, a missing Docker, or a busy lease. A missing key is exit 3 for `run` too.
+network mode, a results directory that cannot be written, a missing Docker, or a busy lease. A missing key is exit 3 for
+`run` and `smoke` too, although `exit_code` in their document and `verdict` says 2: go by the exit code of the process.
 
 ## Verdict
 
@@ -201,9 +202,10 @@ that limit, so do these steps at once. The program
 needs the results directory it passed to that call:
 
 1. `readlink RESULTS_DIR/latest` gives the run directory. If there is no `latest`, no run was admitted in that
-   directory: do step 2, then stop and report.
-2. `leftovers --results-dir RESULTS_DIR --json` lists the containers and networks that remain, as one `run_leftovers`
-   document. It changes nothing.
+   directory: do step 2, then stop and report. A `preflight` never sets `latest`, so a killed one ends here too.
+2. `leftovers --results-dir RESULTS_DIR --lock-file LOCK_FILE --json` lists the containers and networks that remain, as
+   one `run_leftovers` document. It changes nothing. Pass the lock file the run was admitted under: before a run's first
+   stage, it is what tells a run that still works from a lost one.
 3. Before any `cleanup` with `--yes`, look for `RUN_DIR/result.json`. If it is there and its `infrastructure.reason` is
    not `controller_lost`, the run had finished: judge it as any other run, with its `exit_code` field as the exit code.
    In every other case the run is lost.
@@ -259,8 +261,8 @@ and `incomplete` (the step that could not run). A run whose proof did not pass i
 
 ## The change record
 
-`changes` in a `run_result` is the record of what the run wrote into its workspace; a run that stopped early can
-lack it. It has:
+`changes` in a `run_result` is the record of what the run wrote into its workspace. For a run that stopped early it is
+`null` or not there at all. When it is there, it has:
 
 - counts: `added`, `modified`, `deleted`, `mode_only`, `type_changed`, `links`;
 - `omitted`: up to 500 entries `{path, rule, kind}` that the hashes leave out, sorted by path, and `omitted_total`
@@ -347,7 +349,7 @@ that only the chat request meets, such as `chat-failed`, comes from `preflight` 
 | `context-too-small` | Stop and report. A person loads the model with a larger context window or lowers `context_window` in the endpoint file. |
 | `endpoint-redirected` | Stop and report. A redirect is never followed. |
 | `endpoint-error`, `chat-failed`, `preflight-failed` | Retry later with the same model, within the bounded tries; then stop and report. `stderr_tail` holds the end of the container's log. |
-| any other reason | Its attribution: `configuration` means stop and report; `infrastructure` means the first or second list below. |
+| any other reason | Its attribution: `configuration` means stop and report; `infrastructure` means the first or second list below. Every `endpoint` reason has a row above. |
 
 A `preflight` that passes has no `reason` and exits 0.
 
@@ -363,7 +365,7 @@ Every infrastructure reason belongs to exactly one of these two lists. The attri
 | Group of reasons a person must fix | Reason codes | Who acts |
 |---|---|---|
 | Docker on this host | `docker-cli-missing`, `docker-context-invalid`, `docker-daemon-unavailable`, `docker-error`, `docker-permission-denied`, `docker-remote`, `docker-too-old`, `unsupported-engine`, `docker-unavailable`, `docker-resources-unusable` | Install, start or configure Docker, then the person repeats the call. |
-| Host lease and runner state | `admission-error`, `admission-lock-insecure`, `admission-lock-unavailable`, `host-registry-capacity`, `host-registry-unsafe`, `control_lock_busy`, `accounting-unavailable`, `session-unusable`, `runtime-modified`, `experiment-state-unsafe` | The owner of the state fixes it; do not bypass the lease. |
+| Host lease and runner state | `admission-error`, `admission-lock-insecure`, `admission-lock-unavailable`, `host-registry-capacity`, `host-registry-unsafe`, `control_lock_busy`, `accounting-unavailable`, `session-unusable`, `runtime-modified`, `experiment-state-unsafe` | The owner of the state fixes it; do not bypass the lease. `host-registry-unsafe` can also mean that Docker cannot be reached while an earlier run is still on record: check Docker first. |
 | Image and stage | `image-build-failed`, `tmp-not-writable`, `browser-admission-failed`, `check_not_started`, `command-failed`, `gateway-python-unsupported` | Fix the image or the cause the message names. |
 | Egress of `endpoint-only` | `egress-cleanup-unconfirmed`, `egress-not-contained`, `egress-proof-unavailable`, `egress-relay-exited` | Read the proof and the relay log; do not use `endpoint-only` on that Docker. |
 | Inference queue | `inference-quarantined`, `inference-queue-expired` | Reconcile the upstream state; an adjustment needs an approval. |
@@ -371,8 +373,9 @@ Every infrastructure reason belongs to exactly one of these two lists. The attri
 
 ## When a field is missing
 
-- A `run_result` has no `verdict` when its run did not seal its record: a refused command line, an invalid plan, a
-  refused network mode, or an evidence directory that cannot be written. Use the exit code and
+- A `run_result` has no `verdict` when its run did not seal its record, for example: a refused command line or option
+  value; a plan, project, endpoint, environment, resources or agent profile file that is missing or not valid; a root
+  user; a refused network mode; or an evidence directory that cannot be written. Use the exit code and
   `infrastructure.reason` (or the stderr object); a reason in the first list means retry later, any other stops.
 - The stderr object is missing for a `FAIL` run. Read the document.
 - When a command gives an exit code that no row of this page covers, stop and report it.

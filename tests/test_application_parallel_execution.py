@@ -26,6 +26,7 @@ from parallel_allocator import LIVE
 from parallel_dispatch import Peer
 import parallel_contract
 import pi_lab as lab
+import release_contracts
 import resources
 import secret_store
 import stage_control as controls
@@ -242,6 +243,15 @@ class ParallelApplicationTests(unittest.TestCase):
              mock.patch.object(controller.application_experiments,'admit_work',side_effect=AssertionError('No credential work')) as admit:
             with self.assertRaises(ValueError):controller.execute(self.exp,lab,'fixture')
         admit.assert_not_called();self.assertEqual(self.events,[])
+
+    def test_an_experiment_prepared_with_other_releases_stops_before_credentials_or_host(self):
+        # It stays readable, as after an adoption; to run it, the whole set has to be the current one.
+        with mock.patch.object(release_contracts,'RELEASES',release_contracts.RELEASES[:-1]):self.prepare()
+        with self.boundaries() as (host,probe,collect),\
+             mock.patch.object(controller.application_experiments,'admit_work',side_effect=AssertionError('No credential work')) as admit:
+            with self.assertRaises(controller.ParallelError):controller.execute(self.exp,lab,'fixture')
+        admit.assert_not_called();host.assert_not_called();probe.assert_not_called();collect.assert_not_called()
+        self.assertEqual(self.events,[])
 
     def primary(self):
         cell=self.matrix['cells'][0];intent,path=experiments.reserve_attempt(self.exp,self.metadata,cell)

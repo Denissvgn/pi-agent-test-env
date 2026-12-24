@@ -388,7 +388,25 @@ class LiveControlAndArchitectureTests(unittest.TestCase):
             with self.assertRaises(lab.LabError): lab.cmd_patch_session(a)
 
 
+def node(script, env=None):
+    """Run a module script in a directory of its own: node does not start where the caller's directory is gone."""
+    return subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, env=env,
+                          cwd=ROOT / 'runtime')
+
+
 class WorkspaceBoundaryConfinementTests(unittest.TestCase):
+    def test_every_other_test_here_also_passes_from_a_removed_working_directory(self):
+        try:
+            self.addCleanup(os.chdir, os.getcwd())
+        except FileNotFoundError:
+            pass  # the process already stands in a removed directory, which is the case under test
+        with tempfile.TemporaryDirectory() as gone:
+            os.chdir(gone)
+        for name in unittest.defaultTestLoader.getTestCaseNames(type(self)):
+            if name != self._testMethodName:
+                with self.subTest(name):
+                    getattr(self, name)()
+
     def test_workspace_boundary_extension_exists(self):
         ext_path = ROOT / 'runtime' / 'workspace-boundary.mjs'
         self.assertTrue(ext_path.exists())
@@ -412,7 +430,7 @@ assert.strictEqual(isWithinWorkspace('/etc/passwd', '/workspace', '/workspace'),
 assert.strictEqual(isWithinWorkspace('/workspace/../../etc/passwd', '/workspace', '/workspace'), false);
 console.log('NODE_PATH_ASSERTIONS_OK');
 """
-        proc = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True)
+        proc = node(script)
         self.assertEqual(proc.returncode, 0, f"Node assertions failed: {proc.stderr}")
         self.assertIn('NODE_PATH_ASSERTIONS_OK', proc.stdout)
 
@@ -453,7 +471,7 @@ assert.strictEqual(blockedBash?.block, true);
 
 console.log('NODE_TOOL_CALL_ASSERTIONS_OK');
 """
-        proc = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True)
+        proc = node(script)
         self.assertEqual(proc.returncode, 0, f"Tool call assertions failed: {proc.stderr}")
         self.assertIn('NODE_TOOL_CALL_ASSERTIONS_OK', proc.stdout)
 
@@ -528,7 +546,7 @@ for (const command of blocked) assert.strictEqual(isBlockedCommand(command), tru
 assert.strictEqual(isBlockedCommand(undefined), false);
 console.log('NODE_COMMAND_TABLE_OK');
 """
-        proc = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True)
+        proc = node(script)
         self.assertEqual(proc.returncode, 0, f"Command table failed: {proc.stderr}")
         self.assertIn('NODE_COMMAND_TABLE_OK', proc.stdout)
 
@@ -673,7 +691,7 @@ for (const c of allowed) if (isBlockedCommand(c, '/workspace', env) !== false) w
 if (wrong.length) {{ console.error(wrong.join('\\n')); process.exit(1); }}
 console.log('NODE_STRUCTURE_TABLE_OK');
 """
-        proc = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True)
+        proc = node(script)
         self.assertEqual(proc.returncode, 0, f"Shell structure table failed:\n{proc.stderr}")
         self.assertIn('NODE_STRUCTURE_TABLE_OK', proc.stdout)
 
@@ -690,7 +708,7 @@ assert.strictEqual(handler({{ toolName: 'bash', input: {{ command: 'rm x' }} }},
 assert.strictEqual(handler({{ toolName: 'bash', input: {{ command: 'rm -rf ../opt' }} }}, {{ cwd: '/workspace' }})?.block, true);
 console.log('NODE_BASH_CWD_OK');
 """
-        proc = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True)
+        proc = node(script)
         self.assertEqual(proc.returncode, 0, f"Bash cwd assertions failed: {proc.stderr}")
         self.assertIn('NODE_BASH_CWD_OK', proc.stdout)
 
@@ -703,7 +721,7 @@ assert.strictEqual(isWritablePath('/etc/hostname', '/workspace', '/workspace', '
 assert.strictEqual(isWritablePath('/opt/pi-control/outbox/r', '/workspace', '/workspace', '/opt/pi-control'), false);
 console.log('NODE_TMPDIR_GUARD_OK');
 """
-        proc = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True)
+        proc = node(script)
         self.assertEqual(proc.returncode, 0, f"TMPDIR guard assertions failed: {proc.stderr}")
         self.assertIn('NODE_TMPDIR_GUARD_OK', proc.stdout)
 
@@ -730,8 +748,7 @@ for (const toolName of ['write', 'edit']) {{
 console.log('NODE_TMPDIR_OK');
 """
             env = dict(os.environ, TMPDIR=tmpdir)
-            proc = subprocess.run(['node', '--input-type=module', '-e', script],
-                                  capture_output=True, text=True, env=env)
+            proc = node(script, env=env)
         self.assertEqual(proc.returncode, 0, f"TMPDIR assertions failed: {proc.stderr}")
         self.assertIn('NODE_TMPDIR_OK', proc.stdout)
 
