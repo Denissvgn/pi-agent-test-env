@@ -4,12 +4,15 @@ EXPERIMENTAL.md is compared with the rows that QUALIFICATION.md marks experiment
 the values the code enforces (the Python floor, the Docker minimum, the reviewed Pi releases, the platform gate, the
 features that need ARM64, the refusals) and with the continuous-integration workflows. Every value is read from its
 source; a page that disagrees with the code fails. Nothing here starts Docker or reads the state of the machine.
+README.md, PROJECTS.md and QUALIFICATION.md are compared with the reviewed releases, so that an adoption that leaves
+them behind fails.
 """
 import argparse
 import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -20,6 +23,7 @@ for _path in (ROOT / 'scripts', ROOT / 'runtime'):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+import cli_defaults  # noqa: E402
 from diagnostics import LabError  # noqa: E402
 import host_support  # noqa: E402
 import pi_lab as lab  # noqa: E402
@@ -44,6 +48,39 @@ def table_rows(text):
         if line.startswith('|') and line.endswith('|') and not re.fullmatch(r'[|\s:-]+', line):
             rows.append([cell.strip() for cell in line[1:-1].split('|')])
     return rows
+
+
+def qualified_release():
+    return re.search(r'Qualified support covers Pi (\d+\.\d+\.\d+) only', squash(read(ROOT / 'QUALIFICATION.md'))).group(1)
+
+
+def statements(text):
+    """Each sentence of the prose and each table row of a markdown page, without code blocks and link targets."""
+    text = re.sub(r'(?ms)^```.*?^```', '', text)
+    text = re.sub(r'<[^<>\n]*>', '', text)  # a placeholder such as <newest reviewed Pi release> claims nothing
+    text = re.sub(r'\]\([^)]*\)|[\[\]`*]', '', text)
+    for block in re.split(r'\n\s*\n|\n(?=\s*(?:[-|#]|\d+\.) )|\n(?=\|)', text):
+        yield from re.split(r'(?<=\.)\s+(?=[A-Z])', ' '.join(block.split()))
+
+
+def left_behind(text, releases):
+    """The statements of a page that the adoption of the last of `releases` has to change.
+
+    Such a statement calls a release the newest reviewed one and does not name the last of `releases`, or it lists
+    every reviewed release but that one without saying that they are the earlier ones. A statement about an older
+    release is neither: it does not say newest, and it names fewer releases or calls them earlier."""
+    version = r'\d+\.\d+\.\d+'
+    found = []
+    for statement in statements(text):
+        named = set(re.findall(version, statement))
+        lists = re.findall(rf'{version}(?:(?:,? and |, |/)(?:Pi )?{version})+', statement)
+        if (re.search(r'(?i)\b(?:newest|latest) reviewed\b', statement) and named & set(releases)
+                and releases[-1] not in named):
+            found.append(statement)
+        elif (not re.search(r'(?i)\b(?:earlier|older)\b', statement)
+              and any(set(re.findall(version, listed)) == set(releases[:-1]) for listed in lists)):
+            found.append(statement)
+    return found
 
 
 def experimental_names():
@@ -157,7 +194,7 @@ class SupportPage(unittest.TestCase):
         text = self.text()
         self.assertEqual(re.search(r'newest reviewed Pi release is (\d+\.\d+\.\d+)', text).group(1), newest)
         # A release is reviewed before a campaign qualifies it, so the two can differ; then the page has to say so.
-        qualified = re.search(r'Qualified support covers Pi (\d+\.\d+\.\d+) only', squash(read(ROOT / 'QUALIFICATION.md'))).group(1)
+        qualified = qualified_release()
         self.assertIn(qualified, release_contracts.RELEASES)
         self.assertEqual(re.search(r'one release that is qualified is (\d+\.\d+\.\d+)', text).group(1), qualified)
         self.assertEqual('reviewed, not yet qualified' in text, newest != qualified)
@@ -166,6 +203,76 @@ class SupportPage(unittest.TestCase):
         self.assertIsNotNone(earlier)
         self.assertEqual(set(re.findall(r'\d+\.\d+\.\d+', earlier.group(1))), set(release_contracts.RELEASES[:-1]))
         self.assertIn('no removal is scheduled', text)
+
+    def test_the_platform_rows_are_those_of_the_campaign(self):
+        campaign = next(row for row in table_rows(read(ROOT / 'QUALIFICATION.md')) if row[0].startswith('Stable scope'))
+        architecture = re.search(r'native (\w+)', campaign[0]).group(1).lower()
+        other = ({'arm64', 'amd64'} - {architecture}).pop()
+        rows = {row[0]: row for row in table_rows(read(self.PAGE))}
+        for tier, platform in (('Qualified with a real model', architecture), ('Verified in CI with a scripted model', other)):
+            with self.subTest(tier=tier):
+                self.assertEqual(set(re.findall(r'linux/(\w+)', rows[tier][1])), {platform})
+        self.assertEqual(re.findall(r'Pi (\d+\.\d+\.\d+)', rows['Qualified with a real model'][2]), [qualified_release()])
+
+    def test_only_the_newest_reviewed_release_is_said_to_be_not_yet_qualified(self):
+        sentences = re.split(r'(?<=\.)\s+', self.text())
+        for index, sentence in enumerate(sentences):
+            if re.search(r'(?i)\bnot (?:yet )?qualified\b(?! again)', sentence):
+                # A sentence that names no release speaks of the one before it.
+                named = re.findall(r'\d+\.\d+\.\d+', sentence) or re.findall(r'\d+\.\d+\.\d+', sentences[index - 1])
+                with self.subTest(sentence=sentence):
+                    self.assertEqual(set(named), {release_contracts.RELEASES[-1]})
+
+    def test_the_advice_on_the_default_image_is_there_and_says_what_the_commands_do(self):
+        older = qualified_release()
+        part = read(self.PAGE).split('\n## Pi releases\n')[1].split('\n## ')[0]
+        commands = ''.join(re.findall(r'(?ms)^```bash\n(.*?)^```', part))
+        self.assertRegex(commands, rf'pi_lab\.py" quickstart [^\n]*--pi-version {re.escape(older)}\b')
+        self.assertRegex(commands, rf'(?m)^export PI_LAB_IMAGE=pi-agent-tests:core-{re.escape(older)}$')
+        advice = re.split(r'(?<=\.)\s+', squash(re.sub(r'(?ms)^```.*?^```', '', part)))
+
+        def said(*words):
+            found = [sentence for sentence in advice if all(word in sentence for word in words)]
+            self.assertTrue(found, words)
+            return found
+
+        for sentence in said('saves the image', 'delegate'):
+            self.assertNotRegex(sentence, r'(?i)\b(?:not|never)\b')
+        for sentence in said('Without --pi-version'):
+            self.assertIn('newest', sentence)
+            self.assertNotRegex(sentence, r'(?i)\b(?:saved|qualified|earlier|not|never)\b')
+        # A variable is above a saved default in the code, so the page has to say that and not the reverse.
+        with tempfile.TemporaryDirectory() as folder:
+            saved = Path(folder) / 'defaults.json'
+            saved.write_text('{"schema": 1, "image": "from-the-file:1"}')
+            saved.chmod(0o600)
+            variables = {'HOME': folder, 'PI_LAB_CONFIG_DIR': folder, 'PI_LAB_IMAGE': 'from-the-variable:1'}
+            with mock.patch.dict(os.environ, variables, clear=True):
+                outcome = cli_defaults.resolve(lab, ['image'], {'image': lab.DEFAULT_IMAGE}, {})
+        self.assertEqual(outcome.values['image'], 'from-the-variable:1')
+        for sentence in said('variable', 'saved default'):
+            self.assertRegex(sentence, r'(?i)\b(?:above|over|before)\b')
+            self.assertNotRegex(sentence, r'(?i)\b(?:below|under|not|never)\b')
+
+    def test_the_names_and_commands_of_the_page_are_those_of_the_qualified_release(self):
+        named = re.findall(r'(?:--pi-version |pi-agent-tests:core-)(\d+\.\d+\.\d+)', read(self.PAGE))
+        self.assertTrue(named)
+        self.assertEqual(set(named), {qualified_release()})
+
+    def test_the_built_in_name_is_said_to_follow_the_release_that_the_code_puts_in_it(self):
+        self.assertEqual(lab.DEFAULT_IMAGE, 'pi-agent-tests:core-' + release_contracts.RELEASES[-1])
+        sentence = next(part for part in re.split(r'(?<=\.)\s+', self.text()) if 'built-in image name' in part)
+        self.assertIn('newest', sentence)
+        self.assertNotIn('qualified', sentence)
+
+    def test_no_campaign_is_claimed_for_a_release_that_is_not_qualified(self):
+        newest = release_contracts.RELEASES[-1]
+        if newest == qualified_release():
+            self.skipTest('the newest reviewed release is qualified')
+        paragraph = next(part for part in read(self.PAGE).split('\n\n') if f'newest reviewed Pi release is {newest}' in part)
+        for part in re.split(r'(?<=[.:;])\s+', squash(paragraph)):
+            if 'campaign' in part:
+                self.assertRegex(part, r'(?i)\b(?:no|not|none)\b')
 
     def test_the_platforms_of_the_gate_are_the_two_the_page_names(self):
         lab.require_supported_platform('linux/arm64')
@@ -248,6 +355,37 @@ class SupportPage(unittest.TestCase):
         qualification = squash(read(ROOT / 'QUALIFICATION.md'))
         self.assertIn('Native AMD64 | Unqualified', qualification)
         self.assertIn('verified in CI with a scripted model', qualification)
+
+
+class AdoptedRelease(unittest.TestCase):
+    PAGES = (REPOSITORY / 'README.md', REFERENCES / 'PROJECTS.md', ROOT / 'QUALIFICATION.md')
+
+    def test_no_page_is_left_behind_by_the_newest_reviewed_release(self):
+        for page in self.PAGES:
+            with self.subTest(page=page.name):
+                self.assertIn(release_contracts.RELEASES[-1], read(page))
+                self.assertEqual(left_behind(read(page), release_contracts.RELEASES), [])
+
+    def test_the_rule_finds_what_an_adoption_leaves_and_passes_what_is_said_of_older_releases(self):
+        releases = ('1.0.0', '2.0.0', '3.0.0', '4.0.0')
+        for stale in ('The newest reviewed release, 3.0.0, is not qualified yet.',
+                      'The reviewed Pi releases are **1.0.0, 2.0.0 and 3.0.0**.',
+                      '| Retries | for Pi 1.0.0, 2.0.0 and 3.0.0 |'):
+            with self.subTest(stale=stale):
+                self.assertEqual(len(left_behind(stale, releases)), 1)
+        for deliberate in ('Qualified support covers Pi 3.0.0 only: Pi 1.0.0 and 2.0.0 were deferred.',
+                           'Earlier reviewed releases (1.0.0, 2.0.0 and 3.0.0) stay selectable.',
+                           'The newest reviewed release is 4.0.0, and 3.0.0 is qualified.',
+                           'The walkthrough builds 3.0.0, not the image of the newest release.'):
+            with self.subTest(deliberate=deliberate):
+                self.assertEqual(left_behind(deliberate, releases), [])
+
+    def test_the_qualification_lists_for_retries_the_releases_that_the_code_reviewed_for_them(self):
+        row = next(row for row in table_rows(read(ROOT / 'QUALIFICATION.md'))
+                   if row[0].startswith('Direct-endpoint'))
+        retrying = {release for release in release_contracts.RELEASES
+                    if release_contracts.entry(release)['transient_retries']}
+        self.assertEqual(set(re.findall(r'\d+\.\d+\.\d+', row[1])), retrying)
 
 
 if __name__ == '__main__':

@@ -22,7 +22,7 @@ verdict they were sealed with.
   | The server does not list the model | `blocked`, attribution `configuration` | `model-not-found` |
   | The context of the endpoint file is larger than the server's | `blocked`, attribution `configuration` | `context-too-small` |
   | Another HTTP error, such as 500 | `endpoint_error` | `endpoint-error` |
-  | Anything else | `endpoint_error` | `preflight-failed` |
+  | Anything else whose process ended with an error exit | `endpoint_error` | `preflight-failed` |
 
 - A model server that answers with a redirect is refused: `endpoint_error` with `endpoint-redirected`
   in both reason fields, and the same reason from `preflight`. v4.11.0 followed the redirect, so `run`,

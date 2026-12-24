@@ -171,7 +171,8 @@ What a caller does with it:
 | Attribution | Action |
 |---|---|
 | `model` | give the task to another model, or change the task |
-| `endpoint` or `infrastructure` | try again later with the same model |
+| `endpoint` | try again later with the same model, a bounded number of times; after `endpoint_error`, first ask `preflight` what is wrong; for `endpoint_auth_failed`, stop and report |
+| `infrastructure` | try again later with the same model, a bounded number of times, only when `infrastructure.reason` is a [reason that passes by itself](AUTOMATION.md#infrastructure-reasons); for any other reason, stop and report |
 | `configuration` or `operator` | stop and report |
 
 Precedence, first match wins:

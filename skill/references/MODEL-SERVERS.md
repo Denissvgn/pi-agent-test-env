@@ -174,6 +174,7 @@ depends on the model and the server, and no typical value has been measured.
 | Image build, time | 40 minutes for the build step | `build.timeout_seconds` in [low-impact.json](../assets/resources/low-impact.json); without a policy file it is 30 minutes ([RESOURCES.md](RESOURCES.md)) |
 | Image size, core | 1.17 GB (1,166,192,417 bytes) | local measurement, see below |
 | Image size, browser | 2.16 GB (2,160,945,460 bytes) | local measurement, see below |
+| Run directory, size on disk | 0.7 MiB (a blocked run) to 11.6 MiB (the demo run) | measured locally on one Mac |
 
 - **Tokens** are the totals that the server reports for each reply, so the conversation so far counts again on every
   turn. The stage stops after the reply that passes the ceiling. A server that reports no usage leaves this ceiling

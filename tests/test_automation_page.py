@@ -6,6 +6,11 @@ option of that command, and every reason code the page names must exist with the
 reasons have no list in the code, so they are collected from the places that assign them: a stop reason that is
 assigned in another form than these, and not listed on the page, is not caught. Offline: the command line is only
 parsed, and nothing starts Docker, a model or the network.
+
+The rules of the page are read by their words for an action (go on, stop, retry, change), for a negation and for an
+order, not by their sentences. So a rule that says the opposite in other words ("abandon" for "stop", or a condition
+turned around by "unless") is not caught, and a rewording without any of these words has to be added here.
+What the runner does after a killed supervisor is in test_automation_fields.py, which reads step 3 from the page.
 """
 import argparse
 import contextlib
@@ -31,6 +36,7 @@ import lab_env  # noqa: E402
 import outcomes  # noqa: E402
 import pi_lab as lab  # noqa: E402
 import reasons  # noqa: E402
+import resources  # noqa: E402
 
 # Where the code assigns a stop reason (termination.reason) of a run, in the forms the runner uses.
 REASON_FORMS = (
@@ -93,6 +99,24 @@ def table(text, first_header):
     matches = [rows for header, rows in tables(text) if clean(header[0]) == first_header]
     assert len(matches) == 1, (first_header, len(matches))
     return matches[0]
+
+
+def actions(cell):
+    """What a cell tells a program to do: go on, stop, retry or change. What it says not to do does not count."""
+    told = re.sub(r"\b(?:do not|don't|never)\b[^.;]*", ' ', cell.lower())
+    words = {'go': r'\b(?:go on|continue)\b', 'stop': r'\bstop\b', 'retry': r'\b(?:retry|repeat|try again)\b',
+             'change': r'\bchange\b'}
+    return {name for name, pattern in words.items() if re.search(pattern, told)}
+
+
+def clauses(text, ends='.;:'):
+    """The text of a page without its line breaks, cut after each of `ends`."""
+    return [part for part in re.split(f'(?<=[{ends}])\\s+', ' '.join(text.split())) if part]
+
+
+def section(text, heading):
+    """The text of one second-level section of the page."""
+    return text.split(f'\n## {heading}\n', 1)[1].split('\n## ', 1)[0]
 
 
 def command_options():
@@ -220,6 +244,31 @@ class AutomationPage(unittest.TestCase):
     def test_the_preflight_reasons_are_the_codes_a_preflight_can_read_from_its_container(self):
         listed = [name for row in table(self.text, 'reason') for name in ticks(row[0])]
         self.assertEqual(sorted(listed), sorted(lab.PREFLIGHT_REASONS))
+        # The row for any other reason tells what to do by attribution, and has nothing for `endpoint`.
+        self.assertLessEqual({reason.code for reason in reasons.TABLE if reason.attribution == reasons.ENDPOINT}, set(listed))
+
+    def test_a_stopped_agent_is_said_to_have_the_outcome_the_code_gives(self):
+        record = outcomes.initial()  # stopped by an interrupt, and no session to continue it from
+        record['infrastructure'].update(status='ready', phase='agents')
+        record['invocation'].update(status='invalid', attempted_stages=1)
+        record['termination'].update(reason='interrupted', process_exit_code=1)
+        record['agents'] = [{'name': 'dev', 'logs': 'agent-1-dev', 'process': {
+            'exit_code': 1, 'started': True, 'cleanup_confirmed': True, 'termination_reason': 'interrupted',
+            'interrupts_applied': ['command'], 'recovery_error': 'ControlError', 'evidence': {'completion_verified': False}}}]
+        record['status'], record['exit_code'] = outcomes.status(record)
+        outcome = outcomes.verdict(record)['outcome']
+        named = [part for part in clauses(self.text, '.') if 'stopped the agent' in part and 'continuation' in part]
+        self.assertTrue(named)
+        for part in named:
+            self.assertIn(f'`{outcome}`', part)
+            self.assertNotIn('infrastructure_fault', part)
+
+    def test_the_rule_for_json_names_the_commands_of_a_run_that_take_the_format_option(self):
+        rule = next(part for part in self.text.split('\n- ') if '`--format json`' in part)
+        options = command_options()
+        for command in ('diff', 'apply', 'report'):
+            with self.subTest(command=command):
+                self.assertEqual(f'`{command}`' in rule, '--format' in options[(command,)])
 
     def test_the_verdict_fields_list_the_attributions_phases_and_schema_of_the_code(self):
         fields = {clean(row[0]): row[1] for row in table(self.text, 'Field')}
@@ -298,6 +347,87 @@ class AutomationPage(unittest.TestCase):
                 self.assertIn('`' + name + '`', self.text)
                 self.assertIsNotNone(reasons.lookup(name))
                 self.assertEqual(reasons.attribution(name), attribution)
+
+    def test_a_program_goes_on_only_after_a_success_and_stops_where_the_code_gives_no_way_on(self):
+        for row in table(self.text, 'Code'):
+            code = int(clean(row[0]))
+            if code not in (1, 2):  # there the document decides
+                with self.subTest(exit_code=code):
+                    self.assertEqual(actions(row[2]), {'go'} if code == 0 else {'stop'}, row[2])
+        ends = {'DRY_RUN': {'retry'}, 'CLEANED': {'go'}, 'BLOCKED': {'retry', 'stop'}}
+        rows = table(self.text, 'Exit code and document')
+        statuses = [name for row in rows for name in re.findall(r'`([A-Z_]+)`', row[0])]
+        self.assertEqual(sorted(statuses), sorted([*ends, 'INCOMPLETE', 'INTERRUPTED']))
+        for row in rows:
+            status = next(iter(re.findall(r'`([A-Z_]+)`', row[0])), None)
+            with self.subTest(cleanup=status or clean(row[0])):
+                self.assertEqual(actions(row[1]), ends.get(status, {'stop'}), row[1])
+
+    def test_the_page_and_the_evaluation_contract_say_the_same_about_what_to_retry(self):
+        contract = section(read(ROOT / 'references' / 'EVALUATION-CONTRACT.md'), 'Verdict for callers')
+        said = next(rows for header, rows in tables(contract) if header == ['Attribution', 'Action'])
+        said = {name: row[1] for row in said for name in ticks(row[0])}
+        self.assertEqual(set(said), set(outcomes.VERDICT_ATTRIBUTIONS) - {'none'})
+        for row in table(self.text, 'Verdict outcome'):
+            for outcome in ticks(row[0]):
+                attributions = ([outcomes.OUTCOME_ATTRIBUTION[outcome]] if outcome != 'blocked'
+                                else ['configuration', 'infrastructure'])
+                expected = set()
+                for attribution in attributions:
+                    if attribution == 'none':
+                        expected.add('go')
+                        continue
+                    parts = clauses(said[attribution], ';')
+                    general = [part for part in parts if not set(ticks(part)) & set(outcomes.VERDICT_OUTCOMES)]
+                    own = [part for part in parts if outcome in ticks(part)]
+                    expected |= actions(';'.join(own)) or actions(';'.join(general))
+                with self.subTest(outcome=outcome):
+                    self.assertEqual(actions(row[1]), expected, row[1])
+
+    def test_every_range_of_an_option_is_the_one_the_code_enforces(self):
+        def budget(name):
+            return lambda value: lab.budget_overrides(argparse.Namespace(**{name: value}))
+
+        def lease(value):
+            with tempfile.TemporaryDirectory() as folder, resources.admission_lock(Path(folder) / 'lease', value):
+                pass
+
+        accepts = {'--max-turns': budget('max_turns'), '--max-total-tokens': budget('max_total_tokens'),
+                   '--agent-timeout-seconds': budget('agent_timeout_seconds'), '--lock-wait-seconds': lease}
+        ranges = re.findall(r'`(--[a-z-]+)[^`]*`[^`()|]*\((\d+) to (\d+)', ' '.join(self.text.split()))
+        self.assertEqual({option for option, _, _ in ranges}, set(accepts))
+        for option, low, high in ranges:
+            for value, allowed in ((int(low), True), (int(high), True), (int(low) - 1, False), (int(high) + 1, False)):
+                with self.subTest(option=option, value=value):
+                    try:
+                        accepts[option](value)
+                        taken = True
+                    except (lab.LabError, resources.AdmissionError):
+                        taken = False
+                    self.assertEqual(taken, allowed)
+
+    def test_the_result_of_a_lost_run_is_read_before_any_cleanup_removes(self):
+        steps = re.findall(r'(?ms)^\d\. (.*?)(?=^\d\. |^$)', section(self.text, 'After a killed supervisor'))
+        reading = [step for step in steps if 'result.json' in step]
+        self.assertTrue(reading)
+        order = [part for part in clauses(reading[0]) if '`--yes`' in part]
+        self.assertTrue(order, reading[0])
+        for part in order:
+            self.assertRegex(part.lower(), r'\b(?:before|first|until)\b')
+            self.assertNotRegex(part.lower(), r'\bafter\b')
+
+    def test_the_admission_of_cleanup_is_said_to_remove_what_dead_runs_left(self):
+        named = [part for part in clauses(section(self.text, 'After a killed supervisor'))
+                 if re.search(r'\b(?:dead|killed|lost|earlier|other) runs\b', part) and 'lease' in part
+                 and re.search(r'\b(?:remov|clean)', part)]
+        self.assertTrue(named)
+
+    def test_the_verdict_that_cleanup_writes_is_not_to_be_acted_on(self):
+        named = [part for part in clauses(section(self.text, 'After a killed supervisor'))
+                 if '`verdict`' in part and '`cleanup`' in part]
+        self.assertTrue(named)
+        for part in named:
+            self.assertRegex(part.lower(), r"\b(?:do not|don't|never|not|ignore|disregard)\b")
 
     def test_the_page_is_linked_from_the_reference_lists_of_the_skill_and_the_readme(self):
         for path in (ROOT / 'SKILL.md', REPOSITORY / 'README.md'):
