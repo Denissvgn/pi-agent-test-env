@@ -190,7 +190,8 @@ Subprocess operations are not individual native calls. Missing/corrupt accountin
 unmatched grants or unreconciled calls closes admission.
 
 Phases advance monotonically from `business` to `reporting` to `exhausted`.
-Reaching the call or time reserve prevents new application/business actions.
+Reaching the call or time reserve prevents new application/business actions, so
+every publication must finish before that.
 Reporting admits only bounded declared output artifact operations, the matching
 report contract and `budget_status`; legacy profiles admit only `budget_status`.
 Denied business calls cannot drain the reporting reserve. Status itself costs a

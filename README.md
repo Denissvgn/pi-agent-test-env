@@ -14,7 +14,7 @@ container, a test command of yours checks the result, and you decide whether to 
 ```mermaid
 flowchart TB
   you["You, or your coding agent<br/>on your machine"]
-  pi["Pi container<br/>changes a copy of the project"]
+  pi["Pi containers<br/>an agent changes the copy,<br/>another reviews it"]
   model["Model endpoint<br/>your model server"]
   check["Check container<br/>runs your test command, has no key"]
   runs["Run directory<br/>report, change, logs"]
@@ -25,9 +25,10 @@ flowchart TB
   runs -->|"diff, then apply"| you
 ```
 
-Before the check, a second agent reviews the change; it can only read. Your project stays as it is until you apply the
-change. Every container has CPU, memory and time limits; your model server is not limited by them. The agent's container has
-normal network access: read [what it can reach](skill/references/SECURITY.md#credentials-and-network) before you use private code.
+The reviewer can only read. Your project stays as it is until you apply the change. The copy leaves out `.git`, dependency folders
+and typical key files such as `.env` and `*.pem`, but it is [no secret scan](skill/references/PROJECTS.md#snapshots-git-and-secrets). Every container has CPU, memory and time limits; your model server is not limited by them.
+
+Read the [security rules](skill/references/SECURITY.md) before the first run, above all [what the agent's container can reach](skill/references/SECURITY.md#credentials-and-network): by default it has normal network access and can read the model key.
 
 ## Requirements
 
@@ -60,7 +61,8 @@ python3 skill/scripts/pi_lab.py quickstart --base-url http://host.docker.interna
 
 `host.docker.internal` is your machine, seen from a container. The command asks you to confirm the server and the model.
 Then it gets the image, tests whether the model can use tools, and lets it write a small Python function. The steps with the
-model can be silent for minutes; the limits of the demo add up to 35 minutes. A pass ends like this (`...` marks what is left out):
+model can be silent for minutes: the tool test may take up to 10, the demo up to 35, and the first image build comes on top. A pass
+ends like this (`...` marks what is left out):
 
 ```text
 6/7 smoke: PASS, the checks passed
@@ -68,11 +70,12 @@ model can be silent for minutes; the limits of the demo add up to 35 minutes. A 
 ...
 export PI_LAB_SESSION=pl-...
 Run directory: /home/you/.local/state/pi-agent-test-env/runs/...
+...
 ```
 
 The command also says that Pi 1.11.0 is reviewed, not qualified: [what that means](#stability-and-support). If a step stops, for
 example because the server needs a key, it prints a `Remedy:`. Do that and run the command again: it goes on with what is
-already set up. [Troubleshooting](#troubleshooting) has the usual cases.
+already set up. If `smoke` or the demo ends with `FAIL`, go to [Troubleshooting](#troubleshooting) instead; it also has the other usual cases.
 
 **3. Hand over a task of your own.** First run the `export` line that you just got. It tells the next commands that you
 confirmed the server. Then name your project, the task and the command that tests the result:
@@ -101,11 +104,11 @@ python3 skill/scripts/pi_lab.py apply --project /path/to/your/project
 | Outcome | Exit code | Meaning |
 |---|---|---|
 | `PASS` | 0 | The agents finished on their own and your test command passed |
-| `FAIL`, `ASSISTED`, `RECOVERED` | 1 | The test or an agent failed, or the run needed help or a recovery |
+| `FAIL`, `ASSISTED`, `RECOVERED` | 1 | The test or an agent failed; or someone stepped into the run (`ASSISTED`), or an interrupted agent was continued (`RECOVERED`) |
 | `BLOCKED`, `INTERRUPTED` | 2 | The run could not start, or it was stopped |
 
-`PASS` is not an approval. Read the diff, and the reviewer's findings in `agent-2-reviewer/final.txt` of the run directory. The
-exit codes 3, 10, 11 and 12 say that the key or the server is not set up or not confirmed.
+`PASS` is not an approval. Read the diff, and the reviewer's findings in `agent-2-reviewer/final.txt` of the run directory. `apply` refuses, among [other cases](skill/references/EVALUATION-CONTRACT.md#showing-and-applying-a-change), when the run did not pass or the project changed since the run.
+The exit codes 3, 10, 11 and 12 say that the key or the server is not set up or not confirmed.
 
 ## Troubleshooting
 
@@ -117,12 +120,12 @@ python3 skill/scripts/pi_lab.py doctor
 
 | What you see | What to do |
 |---|---|
-| `docker-too-old`, `docker-unavailable` | Update or start Docker. Docker Desktop brings its engine with it. |
+| `docker-cli-missing`, `docker-daemon-unavailable`, `docker-too-old` | Install, start or update Docker; Docker Desktop brings its engine with it. `docker-unavailable` means that Docker is not set to Linux containers. |
 | `missing-secret`, exit code 3 | Store the key with the command in the `Remedy:` line (it ends with `secrets set PI_API_KEY`); the input is hidden. For a server without a key, add `--no-auth` to `quickstart`. |
 | `endpoint-unreachable`, `base-url-loopback` | Use `host.docker.internal`, not `localhost`. On Linux the server must also listen on [an address that containers reach](skill/references/MODEL-SERVERS.md#from-a-container-to-the-server). `doctor` asks from your machine only; `preflight` asks from a container. |
 | `model-not-found`, `context-unknown`, or several models are listed | Name one of the listed models with `--model`. If the server does not tell its context size, [save it yourself](skill/references/TROUBLESHOOTING.md#context-window-too-small), then run `quickstart` without options. |
-| `missing-session`, exit code 11 | A new terminal does not know that you confirmed the server. Run the `export` line again, or `quickstart` without options. |
-| `FAIL` in `smoke`, the demo or your task | In `smoke`, the model made no proper tool calls: turn them on in the server or take [another model](skill/references/TROUBLESHOOTING.md#the-model-makes-no-tool-calls). Otherwise read `check-1-acceptance/stderr.log` in the run directory. |
+| `missing-session`, `environment-needs-session` (exit code 2), `environment-needs-confirmation` (11) | This terminal does not know that you confirmed the server. Run the `export` line again. If you have none, because the quickstart did not pass, run `quickstart` without options: it asks you again, and prints the line when it passes. |
+| `FAIL` in `smoke`, the demo or your task | In `smoke`, the model made no proper tool calls: turn them on in the server or take [another model](skill/references/TROUBLESHOOTING.md#the-model-makes-no-tool-calls). Otherwise read the logs in `check-1-acceptance/` of the run directory. |
 
 All codes: [Troubleshooting guide](skill/references/TROUBLESHOOTING.md).
 
@@ -169,7 +172,7 @@ Version 4.11.0 is a stable release. This page describes the `main` branch, which
 
 | What | Status |
 |---|---|
-| Serial, parallel and indexed runs, saved and explicit endpoints, frozen experiments, fixture lookup, application credentials, sandboxed browser tasks | Stable |
+| Serial and parallel runs, indexed runs (with named environments), saved and explicit endpoints, frozen experiments (fixed inputs, repeated trials), fixture lookup (the example of an extra tool), application credentials, sandboxed browser tasks | Stable |
 | Pi 1.5.2, on ARM64 | Qualified: the release qualified for 4.11.0; choose it with `quickstart --pi-version 1.5.2` |
 | Pi 1.11.0 | The default. Reviewed, not qualified: its interface was checked, but no campaign has run it with a real model yet |
 | Earlier Pi 1.2.0 and 0.87.1, and AMD64 | Not qualified for 4.11.0; you can still use them |
