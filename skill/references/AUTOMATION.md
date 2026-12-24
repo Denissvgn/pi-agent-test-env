@@ -220,7 +220,7 @@ How `cleanup` ends:
 |---|---|
 | 0, `status` `DRY_RUN` | Repeat with `--yes`. |
 | 0, `status` `CLEANED` | Go on: the run's managed containers and networks are gone. |
-| 2, `status` `INCOMPLETE`, no `reason` | Stop and report. Not everything was confirmed: see `failed`, `remaining`, `docker_error` and `finalization`. |
+| 2, `status` `INCOMPLETE`, no `reason` | Stop and report. Not everything was confirmed: see `failed`, `remaining`, `docker_error` and `finalization`; with `--yes`, `receipt` is `null` when the receipt could not be written, and stderr names the path. |
 | 130, `status` `INTERRUPTED` | Stop and report. |
 | 2, `status` `BLOCKED`, with `reason` | A refusal. A reason of the first list below: repeat, within the bounded tries. Any other: stop and report. |
 | no document | Stop and report. |

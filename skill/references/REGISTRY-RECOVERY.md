@@ -253,6 +253,7 @@ added there: the run is not sealed (`finalization` is `deferred` with the reason
 | `DRY_RUN` / 0 | Without `--yes`: the selection is reported and nothing changed |
 | `CLEANED` / 0 | Nothing with both labels remains for this run |
 | `INCOMPLETE` / 2 | A removal failed, absence was not confirmed, or Docker could not be asked; the run is not sealed by this attempt |
+| `INCOMPLETE` / 2, `receipt` is `null` | The receipt could not be written; stderr names its path. The report says what was removed |
 | `INTERRUPTED` / 130 | Explicit interruption; the receipt records what was removed so far |
 
 Cleanup deletes and edits no registry record. It refuses a run whose stages

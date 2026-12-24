@@ -72,14 +72,13 @@ def _read_bounded(fd, maximum):
 @diagnostics.observed('record_read')
 def read_private(path,decode=True):
     # A concurrent atomic replace can unlink the inode after open but before
-    # fstat. Retry only that verified replacement, never an insecure named file.
+    # fstat, on Linux even before the path names the new file. A file without
+    # a link is never read or accepted; the path is opened again.
     for unused in range(3):
         fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
         try:
             st=os.fstat(fd)
-            if st.st_nlink==0:
-                current=os.stat(path,follow_symlinks=False)
-                if (st.st_dev,st.st_ino)!=(current.st_dev,current.st_ino):continue
+            if st.st_nlink==0:continue
             if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_nlink!=1 or stat.S_IMODE(st.st_mode)&0o077 or st.st_size>1024*1024:
                 raise RegistryError('Registry record is insecure or unbounded', condition='unsafe_record')
             if not decode:return None
