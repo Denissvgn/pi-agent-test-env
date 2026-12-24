@@ -83,6 +83,15 @@ class StepTests(unittest.TestCase):
         image = re.search(r'-t (\S+) tools/ci', self.job).group(1)
         self.assertEqual(self.body(), f'run: python3 tools/ci/egress_proof.py --image {image}')
 
+    def test_the_job_of_the_step_blocks_a_merge_except_on_amd64(self):
+        # A key of the job itself, not of a step: it would make every step of both lanes optional.
+        self.assertEqual(re.findall(r'(?m)^ {4}(if|continue-on-error): *(.*)$', self.job),
+                         [('continue-on-error', "${{ matrix.runner == 'ubuntu-24.04' }}")])
+        required = reader.jobs(reader.uncommented(reader.CI))['ci-ok']
+        self.assertIn('linux', reader.needs(required))
+        self.assertIn('LINUX: ${{ needs.linux.result }}', required)
+        self.assertRegex(required, r'(?m)^ +run: test .*"\$LINUX" = success')
+
     def body(self):
         """The whole step below its name: nothing in it makes the proof optional or hides its result."""
         return re.search(rf'(?ms)^      - name: {re.escape(STEP)}\n(.*?)(?=^      - )', self.job).group(1).strip()

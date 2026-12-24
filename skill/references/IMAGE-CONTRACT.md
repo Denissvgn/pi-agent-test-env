@@ -34,7 +34,7 @@ setup steps, agents and checks. Arguments that differ between stages are named w
 | `--mount` | See [Mounts](#mounts). |
 | `--env` | See [Environment variables](#environment-variables). |
 | `--add-host` | With `--host-gateway`: maps `host.docker.internal` to the host gateway. With `--network endpoint-only` an agent or preflight container gets the endpoint's host name mapped to the relay instead. |
-| `--dns` | Only with `--network endpoint-only`, when the engine's resolver would answer for outside names: names the relay, which has no resolver, so they stay unresolved. |
+| `--dns` | Only with `--network endpoint-only`, when the engine's resolver would answer for outside names, or the proof's control probe cannot resolve one: names the relay, which has no resolver, so they stay unresolved. |
 
 ### Mounts
 

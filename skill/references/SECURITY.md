@@ -307,8 +307,8 @@ With `endpoint-only` the runner creates, for each run, one Docker network with
 container from the run's image. The members of such a network reach each other; the engine
 host is not on it, and it leads nowhere else. For this Docker needs its `macvlan` driver,
 and on Linux the kernel modules `macvlan` and `dummy`. Where the network cannot be
-created, or Docker made it with another driver, with a parent interface (which a default
-of the Docker daemon can add) or not internal, the run is blocked with
+created, or Docker does not report it as internal, with that driver, without a parent
+interface and in `macvlan` mode `bridge`, the run is blocked with
 `egress-not-contained`; no other kind of network is used in its place. The relay is
 attached to that network and to the default bridge and runs `runtime/egress_relay.py`: it listens on one port of its
 address inside the internal network, accepts connections only from that network and
@@ -346,7 +346,9 @@ that cannot be completed, blocks the run with reason `egress-not-contained`; the
 results are recorded under `network.proof`. If the engine's resolver answers for an
 outside name on the internal network, or the control probe itself cannot resolve
 one, stage containers are started with a resolver setting that sends such queries
-to the relay, which has no resolver; the proof is repeated with that setting.
+to the relay, which has no resolver; the proof is repeated with that setting. If only a
+TCP attempt was silent while both UDP attempts show that nobody owns the address, the
+inside probe is repeated once; silence again blocks the run.
 `doctor --egress-proof` runs the proof alone, with no endpoint and no key, as the
 check `egress-containment`.
 

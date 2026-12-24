@@ -885,6 +885,7 @@ class DoctorTests(unittest.TestCase):
         code, check, report = self.run_doctor(docker)
         self.assertEqual(check['status'], 'ok')
         self.assertTrue(check['proof']['passed'])
+        self.assertIn('nobody on the network owns the address of the canary or of a gateway', check['detail'])
         self.assertEqual(check['proof']['relay']['upstream'], 'canary')
         self.assertEqual(check['proof']['inside']['tcp']['relay']['banner'], docker.token)
         self.assertTrue(check['cleanup']['confirmed'])
