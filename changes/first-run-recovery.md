@@ -2,7 +2,7 @@ kind: fixed
 
 `quickstart` saved the bundled low-impact limits as a path into the clone that ran it, so `doctor` and `run` were refused once the clone was moved or deleted. It now saves the name `bundled:low-impact` as `resources` in the user `defaults.json`, which each copy of the skill reads as its own file; an older copy does not know the name and refuses it. A refusal for a `resources` file now gives its path, and `quickstart --help` says what it saves.
 
-`status` of a run whose supervisor is gone says so and prints the `cleanup` command (JSON: `supervisor_gone`, and `cleanup_command` or null). `leftovers` prints that command for each run that it can clean (JSON: `cleanup_commands`, a list of `run_id`, `run_dir` and `command`).
+`status` of a run whose supervisor is gone says so and prints the `cleanup` command (JSON: `supervisor_gone`, and `cleanup_command` or null). `leftovers` prints that command for a sealed run, and for an unsealed one only when its recorded lease and the run are free; for a run that recorded no lease it says that it cannot tell whether the run is still going, and a run that recorded two leases gets none (JSON: `cleanup_commands`, a list of `run_id`, `run_dir` and `command` or null).
 
 With `--network endpoint-only`, a preflight that fails because the relay could not reach the model server, or the connection broke there, is `endpoint-unreachable` and names the relay instead of `preflight-failed`.
 

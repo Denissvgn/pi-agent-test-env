@@ -674,7 +674,7 @@ class SupervisorHintTests(FakeDockerCase):
         code, text = self.call('leftovers', json_output=False)
         self.assertEqual(code, 0)
         printed = [line.split(': ', 1)[1] for line in text.splitlines() if line.startswith('Clean up run ')]
-        self.assertEqual(printed, [row['command'] for row in report['cleanup_commands']])
+        self.assertEqual(printed, [row['command'] for row in report['cleanup_commands'] if row['command']])
         return report['cleanup_commands']
 
     def test_leftovers_prints_one_command_for_each_run_that_can_be_cleaned_and_it_works(self):
@@ -711,6 +711,44 @@ class SupervisorHintTests(FakeDockerCase):
         self.lease.unlink()
         self.lease.symlink_to(self.top / 'elsewhere')
         self.assertEqual(self.leftovers(), [])
+
+    def test_a_run_that_recorded_no_lease_gets_no_command_whether_it_is_alive_or_dead(self):
+        attempt = self.attempt()  # admitted under a lease of its own, before its first stage
+        run_id = attempt.record['run_id']
+        self.docker(containers=[resource('a', run_id)])
+        own = self.top / 'own lease'
+        held = self.hold(own)
+        for alive in (True, False):
+            with self.subTest(alive=alive):
+                if not alive:
+                    fcntl.flock(held, fcntl.LOCK_UN)
+                code, report = self.call('leftovers')  # asks about another lease, which is free
+                self.assertEqual((code, [row['run_state'] for row in report['leftovers']], report['cleanup_commands']),
+                                 (0, ['supervisor_gone'], [{'run_id': run_id, 'run_dir': str(attempt.root), 'command': None}]))
+                code, text = self.call('leftovers', json_output=False)
+                folder = shlex.quote(str(attempt.root))
+                self.assertIn(f'No command for run {run_id}: it recorded no lease, so leftovers cannot tell whether it is '
+                              f'still going. `status --run {folder}` shows it; `cleanup --run {folder}` without --yes only '
+                              'reports.\n', text)
+                self.assertNotIn(' --yes\n', text)
+                self.assertNotIn('Clean up run', text)
+        self.assertEqual(self.names(), ['a'])
+
+    def test_no_command_while_the_run_is_being_written(self):
+        attempt = self.running()
+        self.docker(containers=[resource('a', attempt.record['run_id'])])
+        with controls.lock(attempt.root):
+            self.assertEqual(self.leftovers()[0]['command'], None)
+            code, text = self.call('leftovers', json_output=False)
+            self.assertNotIn('No command for run', text)
+        self.assertIsNotNone(self.leftovers()[0]['command'])
+
+    def test_a_sealed_run_gets_its_command_also_while_another_run_holds_the_lease(self):
+        attempt = self.attempt(seal=True)
+        self.docker(containers=[resource('a', attempt.record['run_id'])])
+        self.hold(self.lease)
+        [row] = self.leftovers()
+        self.assertIn('--lock-file ' + shlex.quote(str(self.lease)), row['command'])
 
     def test_no_command_when_no_one_lease_fits_the_run(self):
         attempt = self.running()

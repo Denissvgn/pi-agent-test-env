@@ -3135,7 +3135,7 @@ def status_view(args) -> tuple[dict, list[str]]:
 
     run_cleanup = __import__('run_cleanup')
     labelled = run_cleanup.labelled_resources(runroot)
-    gone = run_cleanup.supervisor_gone(runroot, summary, default_lock_file())
+    gone = run_cleanup.supervisor_gone(runroot, summary)
     cleanup = run_cleanup.cleanup_command(runroot.resolve(), default_lock_file()) if gone else None
     verdict = summary.get('verdict') if isinstance(summary.get('verdict'), dict) and isinstance(summary['verdict'].get('outcome'), str) else None
     host_info = summary.get('host', {})

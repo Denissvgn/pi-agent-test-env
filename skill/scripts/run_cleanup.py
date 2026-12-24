@@ -226,25 +226,32 @@ def _lease_path(value):
     return Path(value).expanduser().absolute()
 
 
-def supervisor_gone(root, record, lock_file):
-    """Whether `status` may say that no supervisor is left for the run that `record` still calls running.
+def abandoned(root):
+    """Whether it is known that nothing works on the unsealed run in `root`.
 
-    Only when a stage recorded the lease of the run: without it a free lease says nothing about this run. A supervisor
-    that seals a result has given the lease back and holds the run's control lock.
+    Only when a stage recorded the lease of the run: without it a free lease says nothing about this run, whose
+    supervisor may hold another one. A supervisor that seals a result has given the lease back and holds the run's
+    control lock.
     """
-    return (record.get('status') == 'RUNNING' and run_identity(root) is not None and bool(recorded_leases(root))
-            and run_state(root, lock_file) == 'supervisor_gone'
+    leases = recorded_leases(root)
+    return (bool(leases) and all(lease_held(path) is False for path in sorted(leases))
             and lease_held(Path(root) / 'control.lock') is False and not sealed(root))
 
 
-def cleanup_command(root, lock_file):
-    """The shell command that removes what the run in `root` left behind, or None when no one lease fits it.
+def supervisor_gone(root, record):
+    """Whether `status` may say that no supervisor is left for the run that `record` still calls running."""
+    return record.get('status') == 'RUNNING' and run_identity(root) is not None and abandoned(root)
 
-    The lease is the one that the run's stages recorded, else `lock_file`. It is always named, so that the command
-    does not take another one in a shell with other settings.
+
+def cleanup_command(root, lock_file):
+    """The shell command that removes what the run in `root` left behind, or None when it is not known that the run
+    is over or no one lease fits it.
+
+    The lease is the one that the run's stages recorded, else, for a sealed run, `lock_file`. It is always named, so
+    that the command does not take another one in a shell with other settings.
     """
     leases = recorded_leases(root) or {str(_lease_path(lock_file))}
-    if len(leases) != 1:
+    if len(leases) != 1 or not (sealed(root) or abandoned(root)):
         return None
     return shlex.join(['python3', str(Path(__file__).resolve().parent / 'pi_lab.py'), 'cleanup', '--run', str(root),
                        '--lock-file', leases.pop(), '--yes'])
@@ -304,7 +311,14 @@ def cmd_leftovers(args):
         out.append(_describe(row) + f" ({row['run_state']}{suffix})")
     if not report['leftovers']:
         out.append('No leftovers' + (f' for run {run_id}.' if run_id else '.'))
-    out += [f"Clean up run {row['run_id']}: {row['command']}" for row in report['cleanup_commands'] if row['command']]
+    for row in report['cleanup_commands']:
+        if row['command']:
+            out.append(f"Clean up run {row['run_id']}: {row['command']}")
+        elif not sealed(row['run_dir']) and not recorded_leases(row['run_dir']):
+            folder = shlex.quote(row['run_dir'])
+            out.append(f"No command for run {row['run_id']}: it recorded no lease, so leftovers cannot tell whether it "
+                       f"is still going. `status --run {folder}` shows it; `cleanup --run {folder}` without --yes only "
+                       'reports.')
     for row in report['unclassified']:
         out.append('Not classified: ' + _describe(row) + f" ({row['reason']})")
     if report['active_resources']:
