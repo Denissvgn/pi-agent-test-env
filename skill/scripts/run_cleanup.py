@@ -20,6 +20,7 @@ import diagnostics
 import outcomes
 import ownership_registry
 import resources
+import run_store
 import stage_control as controls
 from untrusted import printable, printable_command, printable_line, shell_quote
 
@@ -331,13 +332,20 @@ def cmd_leftovers(args):
     return 0
 
 
-def _finalize(root, removed):
+def receipt_path(root, covered):
+    """The receipt of a cleanup: in the run directory, or beside it when an owner proof covers the run."""
+    return root.with_name(root.name + '.cleanup.json') if covered else root / 'cleanup.json'
+
+
+def _finalize(root, removed, covered):
     """Seal an unsealed attempt whose supervisor is gone; it never ends as a pass.
 
     Caller holds the host lease and has confirmed that no labelled resource remains.
     """
     if sealed(root):
         return {'action': 'already_sealed'}
+    if covered:
+        return {'action': 'deferred', 'reason': 'run-owner-proof'}  # a seal would add files that the proof does not know
     try:
         record = controls.read(root / 'summary.json')
     except FileNotFoundError:
@@ -403,13 +411,13 @@ def _print(report, as_json):
         out.append('Nothing was removed. Repeat with --yes to remove.')
     else:
         for row in report['reconciled']:
-            out.append(f"Removed by registry reconciliation: {row['kind']} {row['name']}")
+            out.append(f"Removed by registry reconciliation: {row['kind']} {printable(row['name'])}")
         out.append(f"Removed {len(report['removed'])} by label, failed {len(report['failed'])}; "
                    f"absence {'confirmed' if report['cleanup_confirmed'] else 'NOT confirmed'}.")
         out.append('Run record: ' + report['finalization']['action']
                    + (f" ({report['finalization'].get('status') or report['finalization'].get('reason')})"
                       if len(report['finalization']) > 1 else ''))
-        out.append('Receipt: ' + printable(str(Path(report['run_dir']) / 'cleanup.json')))
+        out.append('Receipt: ' + printable(report['receipt'] or 'not written'))
     print('\n'.join(map(printable_line, out)))
 
 
@@ -423,12 +431,12 @@ def cmd_cleanup(args):
     if other:
         raise CleanupError('This run was admitted under another host lease; cleanup under this one could not '
                            'tell whether its supervisor is still active.', 'cleanup-lease-mismatch',
-                           'Repeat with --lock-file ' + other[0])
+                           'Repeat with --lock-file ' + shell_quote(other[0]))
     report = {'schema': 1, 'document_type': 'run_cleanup', 'run_id': run_id, 'run_dir': str(root),
               'started_at': controls.now(), 'dry_run': not args.yes, 'status': 'RUNNING', 'exit_code': 2,
               'selection': {MANAGED: '1', RUN: run_id}, 'would_remove': [], 'unmanaged': [],
               'reconciled': [], 'removed': [], 'failed': [], 'remaining': None, 'cleanup_confirmed': False,
-              'registry_reconciled': False, 'finalization': {'action': 'not_attempted'}}
+              'registry_reconciled': False, 'finalization': {'action': 'not_attempted'}, 'receipt': None}
 
     def select():
         rows = _resources(run_id)
@@ -457,6 +465,10 @@ def cmd_cleanup(args):
     # anything else; a busy lease or an unsafe registry stops here with nothing removed.
     with resources.admission_lock(lease, 0):
         report['registry_reconciled'] = True
+        # Later runs check every file of a run that an owner proof covers, so nothing is written there; not known counts
+        # as covered.
+        covered = run_store.proof_binds(root, lease) is not False
+        report['receipt'] = str(receipt_path(root, covered))
         try:
             try:
                 present = {row['id'] for row in select()}
@@ -468,14 +480,24 @@ def cmd_cleanup(args):
             if report['cleanup_confirmed']:
                 report['finalization'] = _finalize(root, [
                     *({**row, 'removed_by': 'registry_reconciliation'} for row in report['reconciled']),
-                    *({**row, 'removed_by': 'run_label'} for row in report['removed'])])
+                    *({**row, 'removed_by': 'run_label'} for row in report['removed'])], covered)
             complete = report['cleanup_confirmed'] and not report['failed'] and report['finalization']['action'] != 'failed'
             report.update(status='CLEANED' if complete else 'INCOMPLETE', exit_code=0 if complete else 2)
         except KeyboardInterrupt:
             report.update(status='INTERRUPTED', exit_code=130)
         report['finished_at'] = controls.now()
-        controls.atomic(root / 'cleanup.json', report)
+        unwritten = None
+        try:
+            controls.atomic(report['receipt'], report)
+        except (OSError, controls.ControlError) as exc:
+            unwritten = CleanupError(f"The receipt cannot be written: {printable(report['receipt'])} ({type(exc).__name__})",
+                                     'output-invalid', 'Make that path writable, then repeat the command.')
+            report['receipt'] = None
+            if report['status'] == 'CLEANED':
+                report.update(status='INCOMPLETE', exit_code=2)
     _print(report, args.json)
+    if unwritten:
+        _lab().emit_failure(unwritten, outcome=report['status'], exit_code=report['exit_code'])
     return report['exit_code']
 
 

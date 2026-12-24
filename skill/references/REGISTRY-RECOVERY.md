@@ -239,15 +239,22 @@ lease is taken and the registry is not reconciled. With `--yes` it:
    filtered by both labels;
 5. seals an unsealed run as a lost controller, with the cleanup recorded in
    `controller_interruption`; such a run never ends as `PASS`;
-6. writes `cleanup.json` into the run directory. `reconciled` lists what the
-   registry's reconciliation removed and `removed` what the label pass removed.
+6. writes the receipt, `cleanup.json`, into the run directory and prints its
+   path. `reconciled` lists what the registry's reconciliation removed and
+   `removed` what the label pass removed.
+
+When an owner proof covers the run directory, or whether one does cannot be told,
+steps 5 and 6 add nothing to it, because later runs refuse to start once a file is
+added there: the run is not sealed (`finalization` is `deferred` with the reason
+`run-owner-proof`), and the receipt is `RUN_ID.cleanup.json` beside the directory.
 
 | Outcome | Meaning |
 | --- | --- |
 | `DRY_RUN` / 0 | Without `--yes`: the selection is reported and nothing changed |
 | `CLEANED` / 0 | Nothing with both labels remains for this run |
 | `INCOMPLETE` / 2 | A removal failed, absence was not confirmed, or Docker could not be asked; the run is not sealed by this attempt |
-| `INTERRUPTED` / 130 | Explicit interruption; `cleanup.json` records what was removed so far |
+| `INCOMPLETE` / 2, `receipt` is `null` | The receipt could not be written; stderr names its path. The report says what was removed |
+| `INTERRUPTED` / 130 | Explicit interruption; the receipt records what was removed so far |
 
 Cleanup deletes and edits no registry record. It refuses a run whose stages
 recorded another lease (`cleanup-lease-mismatch`) and names the `--lock-file` to

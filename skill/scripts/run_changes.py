@@ -27,6 +27,7 @@ import change_diff
 from diagnostics import LabError
 import provenance
 import resources
+import run_cleanup
 import run_store
 import workspace_patch
 
@@ -593,7 +594,8 @@ def omitted_line(lab, omitted: dict, ending: str) -> str:
 
 # diff --------------------------------------------------------------------------------------------
 
-def show(lab, args, report):
+def show(lab, args, report, own_patch=False):
+    """`own_patch`: --patch is a file that the runner itself adds to its run, as `delegate` does."""
     run = load_run(lab, args)
     check_summary(run)
     project = project_path(lab, args, run)
@@ -624,7 +626,7 @@ def show(lab, args, report):
         notices.append(omitted_line(lab, run.omitted, '; they are not in the diff.'))
     body = None if files is None else b''.join(file.pop('text') for file in files)
     if args.patch:
-        target = write_patch(lab, args.patch, body)
+        target = write_patch(lab, Path(args.patch) if own_patch else output_path(lab, run.root, args.patch, 'patch'), body)
         if target.is_relative_to(project):
             notices.append(f'{lab.printable(str(target))} is inside the project: `apply` sees a changed project until '
                            'you move it.')
@@ -717,9 +719,20 @@ def write_out(body: bytes):
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
 
 
-def write_patch(lab, name: str, body: bytes) -> Path:
+def output_path(lab, root: Path, name: str, what: str) -> Path:
+    """The path of a new output file. It is never in a run directory, this one or another: later runs may check every
+    file there, and `runs prune` removes them, also from a run that it has hidden."""
     path = Path(name).expanduser()
     path = path.parent.resolve() / path.name
+    for folder in path.parents:
+        if (run_store.HUSK.fullmatch(folder.name) or os.path.exists(folder) and os.path.samefile(folder, root)
+                or run_cleanup.run_identity(folder) is not None):
+            raise LabError(f'The {what} file would be inside a run directory: {lab.printable(str(path))}', 'output-invalid',
+                           'Choose a file outside every run directory.')
+    return path
+
+
+def write_patch(lab, path: Path, body: bytes) -> Path:
     try:
         file = open(path, 'xb')
     except FileExistsError:

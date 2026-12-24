@@ -225,6 +225,16 @@ class Heartbeat(Limited):
         self.assertIn('\nImage: image\\xa0a\n', text)
         self.assertIn('\nLast Tool: tool\\xa0a\n', text)
 
+    def test_every_name_of_a_heartbeat_is_written_strictly(self):
+        fields = {'status': 'one\xa0a', 'recent_tools': ['read', 'two\xa0a'], 'container_arch': 'three\xa0a',
+                  'usage': {'categories': {'four\xa0a': {'reported': 3}}}}
+        with self.placed(lambda path: path.write_text(json.dumps(heartbeat(self.desc, **fields)))):
+            text, _ = self.shown()
+        for line in ('Heartbeat Status: one\\xa0a', 'Recent Tools: read, two\\xa0a', 'Container Architecture: three\\xa0a',
+                     'Reported usage: four\\xa0a=3'):
+            with self.subTest(line=line):
+                self.assertIn(f'\n{line}\n', text)
+
     def test_half_of_a_character_is_shown_as_an_escape(self):
         with self.placed(lambda path: path.write_bytes(with_raw(self.desc, 'last_tool', b'"\\ud800"'))):
             text, telemetry = self.shown()

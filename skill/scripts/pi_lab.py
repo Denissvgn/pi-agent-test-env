@@ -3270,6 +3270,13 @@ def cmd_status(args):
 
 def audited_command(args,kind,function):
     runroot=find_run_dir(args)
+    import run_cleanup
+    lease=default_lock_file()
+    ended=run_cleanup.sealed(runroot) or run_cleanup.abandoned(runroot)
+    if run_store.proof_published(runroot,lease) or ended and run_store.proof_binds(runroot,lease) is not False:
+        # The record of the request goes into the run directory, which later runs check when an owner proof covers it.
+        # A live run with a helper has no proof yet and takes the command.
+        raise LabError('The run has ended, so none of its stages takes a command', 'invalid-stage-control')
     try:
         desc,state=controls.resolve(runroot,getattr(args,'stage',None));desc={**desc,'segment_id':state.get('segment_id',desc['segment_id'])}
     except (OSError,ValueError,controls.ControlError):

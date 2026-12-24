@@ -392,36 +392,55 @@ def _read_registry(lease):
         return 'unknown', type(exc).__name__
 
 
-def proof_binds(root):
+def _helper_records(root, lease):
+    """([(registry, record)] of the application helpers of the run directory `root`, whether every registry was read).
+
+    The registries are those of the leases that the stages of the run name, and of `lease` when it is given."""
+    try:
+        fd = os.open(os.path.realpath(root), os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return [], False
+    try:
+        stages, known = read_stages(fd)
+    finally:
+        os.close(fd)
+    import ownership_registry
+    here = os.path.realpath(root)
+    rows = []
+    leases = [value['admission_lock_file'] for value in stages] + ([lease] if lease is not None else [])
+    for path in sorted({os.path.realpath(path) for path in leases}):
+        if not _present(path + '.registry'):
+            continue
+        try:
+            registry = ownership_registry.Registry(Path(path + '.registry'), create=False)
+            records = registry.load(observe=True)
+        except Exception:  # whatever fails while the registry is read: its records are not known
+            known = False
+            continue
+        rows += [(registry, record) for record in records if record.get('application_helper') is True
+                 and isinstance(record.get('runroot'), str) and os.path.realpath(record['runroot']) == here]
+    return rows, known
+
+
+def proof_published(root, lease=None):
+    """Whether an owner proof about the run directory `root` is known to be published.
+
+    That happens when the lease of the run closes, so such a run is over. A live run with a helper has a record in the
+    registry, for which `proof_binds` says True, and no proof yet."""
+    import application_owner_cleanup
+    return any(os.path.lexists(application_owner_cleanup._index(registry, record))
+               for registry, record in _helper_records(root, lease)[0])
+
+
+def proof_binds(root, lease=None):
     """Whether an owner proof covers the run directory `root`: True, False, or None when that cannot be told.
 
     Such a proof records every file of the directory, and every later run under its lease refuses to start
     once one of them was added, changed or removed. It belongs to an application-helper record of the
-    registry of a lease that a stage of the run names. Nothing is created or changed."""
-    try:
-        fd = os.open(os.path.realpath(root), os.O_RDONLY | os.O_DIRECTORY)
-    except OSError:
-        return None
-    try:
-        found, known = read_stages(fd)
-    finally:
-        os.close(fd)
-    if not known:
-        return None
-    import ownership_registry
-    here = os.path.realpath(root)
-    for lease in sorted({os.path.realpath(value['admission_lock_file']) for value in found}):
-        registry = Path(lease + '.registry')
-        if not _present(registry):
-            continue
-        try:
-            records = ownership_registry.Registry(registry, create=False).load(observe=True)
-        except Exception:  # whatever fails while the registry is read: its records are not known
-            return None
-        if any(record.get('application_helper') is True and isinstance(record.get('runroot'), str)
-               and os.path.realpath(record['runroot']) == here for record in records):
-            return True
-    return False
+    registry of a lease that a stage of the run names, or of `lease`, for a caller that knows one: a run
+    without a stage names none. Nothing is created or changed."""
+    rows, known = _helper_records(root, lease)
+    return True if rows else False if known else None
 
 
 def _holds(record):

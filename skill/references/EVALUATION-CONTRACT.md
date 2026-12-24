@@ -459,7 +459,7 @@ changed paths from `changes.json`, the limits, and the Pi release, image, model 
 `changes.json` and `plan.json` (only for each stage's access, when its digest matches the sealed result). The sealed
 record marks no reviewer stage, so the report names none. It refuses a run that is not sealed or whose record is damaged
 (also an agent or check whose name or log is no text), and writes nothing then. An older run without a change summary shows
-its files with unknown counts. `--output` writes a new file and never replaces one. Every value is a Markdown code span,
+its files with unknown counts. `--output` writes a new file, never replaces one, and refuses a place inside any run directory. Every value is a Markdown code span,
 so names cannot make links, images, tables or mentions.
 
 **What the agents wrote is left out.** The default report has one line instead: the text is left out, `--agent-text` adds
@@ -542,7 +542,7 @@ document (`run_diff` or `run_apply`).
 A binary file, or one above 16 MiB, is listed without its content, and `git apply`
 refuses a diff that holds one rather than leaving it out. On a terminal, control
 characters are written out; `--patch` and a pipe get the exact bytes. `--patch FILE`
-creates a new file and refuses an existing one. The run keeps no copy of the original
+creates a new file and refuses an existing one, and a place inside any run directory. The run keeps no copy of the original
 files. When the project is not in the state that the run copied, `diff` therefore prints
 only the changed paths and says so on stderr, and `--patch` is refused.
 
