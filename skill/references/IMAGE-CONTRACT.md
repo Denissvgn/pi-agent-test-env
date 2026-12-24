@@ -24,7 +24,7 @@ setup steps, agents and checks. Arguments that differ between stages are named w
 | `--read-only` | The root file system is read-only. |
 | `--user` | The caller's uid and gid (`--uid`, `--gid`), never the image's `USER`. The container has no `passwd` entry for it unless the image happens to define that uid. |
 | `--cap-drop` | `ALL`: no capability. |
-| `--security-opt` | `no-new-privileges=true`. The browser profile with `--browser-sandbox-policy chromium-userns` adds a seccomp profile. |
+| `--security-opt` | `no-new-privileges=true` and `seccomp=builtin`, Docker's built-in seccomp profile, whatever the default of the daemon is. The browser profile with `--browser-sandbox-policy chromium-userns` has its own seccomp profile instead. |
 | `--ipc` | `none`: no shared memory with other containers or the host. |
 | `--pids-limit`, `--memory`, `--memory-swap`, `--cpus` | The resource limits; see [RESOURCES.md](RESOURCES.md). Memory and swap are equal. |
 | `--network` | See [Network](#network). |
@@ -34,7 +34,7 @@ setup steps, agents and checks. Arguments that differ between stages are named w
 | `--mount` | See [Mounts](#mounts). |
 | `--env` | See [Environment variables](#environment-variables). |
 | `--add-host` | With `--host-gateway`: maps `host.docker.internal` to the host gateway. With `--network endpoint-only` an agent or preflight container gets the endpoint's host name mapped to the relay instead. |
-| `--dns` | Only with `--network endpoint-only`, when the engine's resolver would answer for outside names: names the relay, which has no resolver, so they stay unresolved. |
+| `--dns` | Only with `--network endpoint-only`, when the engine's resolver would answer for outside names, or the proof's control probe cannot resolve one: names the relay, which has no resolver, so they stay unresolved. |
 
 ### Mounts
 

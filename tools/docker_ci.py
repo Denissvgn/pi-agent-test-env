@@ -56,6 +56,7 @@ def container(image, platform, source, limits, argv, timeout):
     command = ['docker', 'run', '--rm', '--init', '--name', name, '--platform', platform,
                '--network', 'none', '--read-only',
                '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+               '--security-opt=seccomp=builtin',
                '--user', f'{os.getuid()}:{os.getgid()}', '--cpus', str(limits['cpus']),
                '--memory', limits['memory'], '--memory-swap', limits['memory'],
                '--pids-limit', str(limits['pids']),

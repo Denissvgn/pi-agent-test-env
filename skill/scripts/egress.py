@@ -33,6 +33,8 @@ import time
 from urllib.parse import urlsplit, urlunsplit
 import uuid
 
+import browser_security
+import host_support
 import ownership_registry
 import reasons
 import stage_control as controls
@@ -152,6 +154,15 @@ def route(lab, endpoint):
     return {'kind': 'ip-literal', 'scheme': url.scheme, 'host': host, 'port': port}
 
 
+def require_seccomp(lab, args, info):
+    """Refuse the mode, before anything is created, on a daemon whose kernel has no seccomp."""
+    if getattr(args, 'network', None) == MODE and host_support.seccomp_profile(info) == host_support.SECCOMP_NONE:
+        raise lab.LabError('The Docker daemon reports no seccomp support, so its containers run without Docker\'s seccomp '
+                           'profile; endpoint-only mode needs it', 'egress-not-contained',
+                           'Use a Docker engine whose kernel supports seccomp, or choose another network mode knowing '
+                           'that it does not restrict destinations.')
+
+
 def _stage_policy(args):
     mode = getattr(args, 'network', 'bridge')
     inherited = 'bridge' if mode == MODE else mode
@@ -264,6 +275,18 @@ def evaluate(control, inside, nonce, internal_gateway, relay_banner):
     return checks
 
 
+def silent_streams(inside, checks):
+    """The failed neighbour checks in which only the stream was silent and both datagrams found no owner.
+
+    The kernel can answer the stream too late on a busy host. Silence is no pass, but it is worth one more probe.
+    """
+    link = (inside or {}).get('link') or {}
+    return {'inside_no_neighbour_' + name for name, entry in link.items()
+            if checks.get('inside_no_neighbour_' + name) is False and isinstance(entry, dict)
+            and isinstance(entry.get(LINK_STREAM), dict) and entry[LINK_STREAM].get('outcome') == 'timeout'
+            and no_neighbour({**entry, LINK_STREAM: {'outcome': 'not-permitted'}})}
+
+
 class Incomplete(Exception):
     """A proof step that could not be carried out; the mode stays blocked."""
     def __init__(self, step, detail=''):
@@ -319,7 +342,7 @@ class Session:
         args = self.args
         argv = ['docker', *verb, '--name', name, '--init', '--platform', args.platform, *self._labels(role, record),
                 '--read-only', '--user', f'{args.uid}:{args.gid}', '--cap-drop=ALL',
-                '--security-opt=no-new-privileges=true', '--ipc=none', '--pids-limit', HELPER_PIDS,
+                '--security-opt=no-new-privileges=true', browser_security.BUILTIN, '--ipc=none', '--pids-limit', HELPER_PIDS,
                 '--memory', HELPER_MEMORY, '--memory-swap', HELPER_MEMORY, '--cpus', HELPER_CPUS,
                 '--network', network, '--workdir=/', '--entrypoint=python3',
                 '--mount', f'type=bind,src={self.helpers},dst=/opt/pi-lab,readonly,bind-recursive=disabled',
@@ -388,7 +411,7 @@ class Session:
         # Without a parent interface the engine makes a dummy one that leads nowhere. With a parent,
         # --internal takes only the route away and members still send to the parent's network, which
         # the proof does not notice: it asks for the canary and the gateways only. So the driver, the
-        # internal flag and the parent of the network that was made are checked here, each on its own.
+        # internal flag and the options of the network that was made are checked here, each on its own.
         options = [part for value in DRIVER_OPTIONS for part in ('--opt', value)]
         reply = self._run(['docker', 'network', 'create', '--driver', DRIVER, '--internal', '--ipv6=false',
                            *options, *labels, self.network])
@@ -400,16 +423,20 @@ class Session:
                      if ipaddress.ip_network(item['Subnet']).version == 4]
             subnet = pools[0]['Subnet']
             gateway = pools[0].get('Gateway') or None
-            parent = (data.get('Options') or {}).get('parent')
+            made = data['Options']
+            wanted = dict(value.split('=', 1) for value in DRIVER_OPTIONS)
+            different = {name: made.get(name) for name in wanted if made.get(name) != wanted[name]}
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise Incomplete('network_inspect') from None
         if data.get('Internal') is not True:
             raise Incomplete('network_not_internal')
         if data.get('Driver') != DRIVER:
             raise Incomplete('network_driver')
-        if parent:
-            raise Incomplete('network_parent')
-        return subnet, gateway
+        if different.get('parent'):
+            raise Incomplete('network_parent', str(different['parent'])[:300])
+        if different:  # also an option that Docker does not report: what is not known does not pass
+            raise Incomplete('network_options', json.dumps(different, sort_keys=True)[:300])
+        return subnet, gateway, made
 
     def _bridge_gateway(self):
         try:
@@ -502,10 +529,10 @@ class Session:
         try:
             version = self._run(['docker', 'version', '--format', '{{.Server.Version}}'])
             proof['engine'] = {'server_version': version.stdout.strip() if not version.returncode else None}
-            subnet, internal_gateway = self._create_network()
+            subnet, internal_gateway, driver_options = self._create_network()
             bridge_gateway = self._bridge_gateway()
-            proof['network'] = {'name': self.network, 'driver': DRIVER, 'internal': True, 'subnet': subnet,
-                                'gateway': internal_gateway, 'bridge_gateway': bridge_gateway}
+            proof['network'] = {'name': self.network, 'driver': DRIVER, 'driver_options': driver_options,
+                                'internal': True, 'subnet': subnet, 'gateway': internal_gateway, 'bridge_gateway': bridge_gateway}
             nonce = secrets.token_hex(16)
             canary_address = self._start_canary(nonce)
             proof['canary'] = {'address': canary_address, 'port': CANARY_PORT}
@@ -528,16 +555,23 @@ class Session:
             # Without a control that resolves the name, an unresolved name inside
             # proves nothing: the resolver setting is then applied as a precaution.
             self.dns_override = control_name != 'resolved'
-            inside = self._probe('inside', self.network, options=self.stage_options(), **targets)
-            checks = evaluate(control, inside, nonce, internal_gateway, forwards_to_canary)
-            failing = [name for name, passed in checks.items() if not passed]
-            if failing == ['inside_public_name_unresolved'] and not self.dns_override:
-                # Only the engine's resolver answered for an outside name: retry with
-                # the resolver setting that stage containers would then get.
-                proof['inside_without_resolver_setting'] = inside
-                self.dns_override = True
-                inside = self._probe('inside-2', self.network, options=self.stage_options(), **targets)
+            repeated = False
+            for role in ('inside', 'inside-2', 'inside-3'):  # each of the two reasons repeats the probe once at most
+                inside = self._probe(role, self.network, options=self.stage_options(), **targets)
                 checks = evaluate(control, inside, nonce, internal_gateway, forwards_to_canary)
+                silent = silent_streams(inside, checks)
+                failing = {name for name, passed in checks.items() if not passed} - silent
+                resolver = failing == {'inside_public_name_unresolved'} and not self.dns_override
+                if failing and not resolver or silent and repeated or not failing and not silent:
+                    break
+                if resolver:
+                    # The engine's resolver answered for an outside name: retry with
+                    # the resolver setting that stage containers would then get.
+                    proof['inside_without_resolver_setting'] = inside
+                    self.dns_override = True
+                if silent:
+                    proof['inside_with_silent_stream'] = inside
+                    repeated = True
             proof['inside'] = inside
             proof['checks'] = checks
             proof['failed'] = sorted(name for name, passed in checks.items() if not passed)
@@ -662,8 +696,8 @@ def _failure(lab, proof):
         if proof['incomplete'] == 'network_create':
             text += f'; Docker did not create an internal {DRIVER} network'
         if proof['incomplete'] == 'network_parent':
-            text += (f'; Docker gave the {DRIVER} network a parent interface, which leads out of it: remove the '
-                     'parent from default-network-opts of the Docker daemon')
+            text += (f'; Docker gave the {DRIVER} network a parent interface, which leads out of it, although the '
+                     'call asked for none')
     else:
         text = 'The egress containment proof failed: ' + ', '.join(proof.get('failed') or ['no result'])
     return _blocker(lab, text + '; no key was passed to a container', 'egress-not-contained')
@@ -772,6 +806,8 @@ def doctor(lab, args):
     """The proof alone, with no endpoint and no key: the doctor check egress-containment."""
     from resources import admission_lock, requested_policy
     item = {'check': 'egress-containment', 'status': 'fail', 'detail': ''}
+    own_remedy = None
+    args = argparse.Namespace(**{**vars(args), 'network': MODE})  # the host is judged as for a run with this mode
     try:
         requested_policy(args)
         with admission_lock(args.lock_file, args.lock_wait_seconds) as registry:
@@ -792,12 +828,13 @@ def doctor(lab, args):
             reason = 'egress-cleanup-unconfirmed'
             item['detail'] = 'The proof passed, but removal of its containers or network is unconfirmed'
         else:
-            item.update(status='ok', detail='Inside probe: canary, bridge gateway and public name blocked, no '
-                                            'neighbour but the relay, which forwards to its one destination. Proof '
-                                            'resources removed.')
+            item.update(status='ok', detail='Inside probe: canary, bridge gateway and public name blocked, nobody on '
+                                            'the network owns the address of the canary or of a gateway, relay reached. '
+                                            'Proof resources removed.')
             return item
     except lab.LabError as exc:
         reason = exc.reason or 'egress-proof-unavailable'
+        own_remedy = exc.remedy if reason == 'egress-not-contained' else None  # refused before the proof, see require_seccomp
         item['detail'] = lab.lab_env.redacted(str(exc))[:1000]
-    item.update(reason=reason, remedy=REMEDIES.get(reason, REMEDIES['egress-not-contained']))
+    item.update(reason=reason, remedy=own_remedy or REMEDIES.get(reason, REMEDIES['egress-not-contained']))
     return item

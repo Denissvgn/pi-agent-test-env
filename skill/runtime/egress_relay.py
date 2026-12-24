@@ -377,12 +377,24 @@ def resolve(name):
     return {'outcome': 'resolved' if result['addresses'] else 'unresolved'}
 
 
+def without_ipv6():
+    """Whether the kernel itself says that it has no IPv6: it then has no list of IPv6 interfaces either."""
+    try:
+        socket.socket(socket.AF_INET6, socket.SOCK_DGRAM).close()
+    except OSError as exc:
+        return exc.errno == errno.EAFNOSUPPORT
+    return False
+
+
 def interfaces():
-    """Non-loopback IPv6 interfaces and whether any default route exists."""
-    ipv6 = []
+    """Non-loopback IPv6 interfaces, None when they are not known, and whether any default route exists."""
+    ipv6 = None
     try:
         with open('/proc/net/if_inet6', encoding='ascii') as stream:
             ipv6 = sorted({line.split()[-1] for line in stream if line.split() and line.split()[-1] != 'lo'})
+    except FileNotFoundError:
+        if without_ipv6():
+            ipv6 = []
     except OSError:
         pass
     default = None

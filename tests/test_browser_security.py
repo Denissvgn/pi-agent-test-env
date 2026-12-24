@@ -45,7 +45,7 @@ class PolicyTests(unittest.TestCase):
     def test_explicit_selection_and_no_unsafe_fallback(self):
         with tempfile.TemporaryDirectory() as td:
             args=lab.parser().parse_args(['browser-check','--image','synthetic','--platform','linux/arm64'])
-            self.assertEqual(policy.docker_options(args,Path(td)),[])
+            self.assertEqual(policy.docker_options(args,Path(td)),['--security-opt=seccomp=builtin'])
             for profile,platform,optout in (('core','linux/arm64',False),('browser','linux/amd64',False),('browser','linux/arm64',True)):
                 with self.assertRaises(ValueError):policy.selection(profile,'chromium-userns',platform,optout)
             args.browser_sandbox_policy='chromium-userns'
@@ -58,6 +58,7 @@ class PolicyTests(unittest.TestCase):
             for flag in ('--cap-drop=ALL','--security-opt=no-new-privileges=true','--read-only','--ipc=none','--platform'):
                 self.assertIn(flag,argv)
             self.assertIn('seccomp='+args.frozen_browser_security['path'],argv)
+            self.assertNotIn(policy.BUILTIN,argv)
             self.assertFalse(any('unconfined' in item or 'SYS_ADMIN' in item or item=='--privileged' for item in argv))
             Path(args.frozen_browser_security['path']).write_text('{}')
             with self.assertRaises(ValueError):policy.docker_options(args,Path(td)/'workspace')

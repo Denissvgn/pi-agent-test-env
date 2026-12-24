@@ -382,8 +382,10 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(relay[:2], ['docker', 'create'])
         self.assertEqual(option(relay, '--network'), [session.network])
         self.assertIn(['docker', 'network', 'connect', 'bridge', session.relay], docker.calls)
-        for flag in ('--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges=true', '--ipc=none', '--init'):
-            self.assertIn(flag, relay)
+        for flag in ('--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges=true', '--ipc=none', '--init',
+                     '--security-opt=seccomp=builtin'):
+            for started in (relay, *(docker.launched(role)[0] for role in ('canary', 'control', 'inside'))):
+                self.assertEqual(started.count(flag), 1)
         self.assertEqual(option(relay, '--memory'), ['64m'])
         self.assertEqual(option(relay, '--memory-swap'), ['64m'])
         self.assertEqual(option(relay, '--user'), [f'{os.getuid()}:{os.getgid()}'])
@@ -885,6 +887,7 @@ class DoctorTests(unittest.TestCase):
         code, check, report = self.run_doctor(docker)
         self.assertEqual(check['status'], 'ok')
         self.assertTrue(check['proof']['passed'])
+        self.assertIn('nobody on the network owns the address of the canary or of a gateway', check['detail'])
         self.assertEqual(check['proof']['relay']['upstream'], 'canary')
         self.assertEqual(check['proof']['inside']['tcp']['relay']['banner'], docker.token)
         self.assertTrue(check['cleanup']['confirmed'])

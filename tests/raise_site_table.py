@@ -53,6 +53,7 @@ SITES = {
     ('egress.py', 'route', "'The endpoint route is a loopback or unspecified address; a relay cann"): (('egress-route-unsupported',), ('configuration',)),
     ('egress.py', 'route', "'The endpoint route is https with an IP literal; endpoint-only needs a"): (('egress-route-unsupported',), ('configuration',)),
     ('egress.py', 'route', "'The endpoint route names the loopback host; a relay cannot reach it'"): (('egress-route-unsupported',), ('configuration',)),
+    ('egress.py', 'require_seccomp', '"The Docker daemon reports no seccomp support, so its containers run w'): (('egress-not-contained',), ('infrastructure',)),
     ('egress.py', 'stage_network', "'No proven endpoint-only network is active for this stage'"): (('egress-not-contained',), ('infrastructure',)),
     ('egress.py', 'stage_network', "'The egress relay is not running; the stage was not started'"): (('egress-relay-exited',), ('infrastructure',)),
     ('egress.py', 'validate_request', "'--network endpoint-only cannot be combined with experiment commands, "): (('feature-conflict',), ('configuration',)),

@@ -501,7 +501,7 @@ class OwnedLifecycleTests(BaseFixture):
         self.assertIn('image_info', boundary.events)
         self.assertIn('--pull=never', boundary.argv)
         self.assertIn('--platform', boundary.argv); self.assertIn('linux/arm64', boundary.argv)
-        for flag in ['--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges=true']:
+        for flag in ['--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges=true', '--security-opt=seccomp=builtin']:
             self.assertIn(flag, boundary.argv)
         self.assertNotIn(KEY_A, json.dumps(boundary.argv) + json.dumps(boundary.env) + json.dumps(registry.load()))
         self.assertNotIn(INFERENCE_KEY, json.dumps(boundary.env))

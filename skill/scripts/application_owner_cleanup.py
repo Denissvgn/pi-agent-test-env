@@ -245,7 +245,7 @@ def validate_launcher_arguments(argv, record):
                                                        '/opt/pi-lab/worker.py'))
     switches = {'--pull=never', '--interactive', '--init', '--read-only', '--cap-drop=ALL',
                 '--security-opt=no-new-privileges=true', '--ipc=none', '--entrypoint=python3',
-                '--workdir=/pi-client/state'}
+                '--workdir=/pi-client/state', '--security-opt=seccomp=builtin'}  # earlier launches have no seccomp option
     valued = {'--name', '--label', '--mount', '--platform', '--user', '--security-opt', '--pids-limit',
               '--memory', '--memory-swap', '--cpus', '--network', '--network-alias', '--publish',
               '--workdir', '--env', '--tmpfs', '--ulimit', '--add-host'}
