@@ -210,7 +210,8 @@ nothing is written to its directory afterwards. When the publication fails, the
 run is sealed again with the infrastructure reason `host-registry-unsafe`, so a pass
 becomes `FAIL` with exit 1, and the next admission refuses. If the result cannot
 be taken back either, the command ends as `BLOCKED` with exit 2 and names the run
-directory, and no command shows or applies that run as passed. A retained clean
+directory; `status` and `runs list` do not show that run as passed, and `report`, `diff`
+and `apply` refuse it, but `experiment-report` counts a trial by its `result.json`. A retained clean
 workspace is bound by identity and a bounded file inventory. Failed stage
 accounting cannot become a normal success proof. Unfinalized current custody
 continues to block admission; it cannot disappear through an all-released shortcut.

@@ -214,6 +214,30 @@ class OrderTests(Runs):
         self.assertTrue(self.admitted())
 
 
+    def test_a_held_interrupt_is_delivered_after_the_lease_has_closed(self):
+        close, publish, events = registry.Registry.close, proofs.finalize_current, []
+
+        def closing(owner):
+            close(owner)
+            events.append('closed')
+
+        def interrupted(owner):
+            os.kill(os.getpid(), signal.SIGINT)
+            publish(owner)
+
+        def handler(*unused):
+            events.append('interrupt')
+            raise KeyboardInterrupt
+        previous = signal.signal(signal.SIGINT, handler)
+        try:
+            with mock.patch.object(proofs, 'finalize_current', side_effect=interrupted), \
+                    mock.patch.object(registry.Registry, 'close', closing), self.assertRaises(KeyboardInterrupt):
+                self.run_once()
+        finally:
+            signal.signal(signal.SIGINT, previous)
+        self.assertEqual(events, ['closed', 'interrupt'])
+
+
 class UnpublishedProofTests(Runs):
     """A proof that is not published is no pass, for the caller and for everything that reads the run afterwards."""
 
@@ -377,6 +401,23 @@ class UnpublishedProofTests(Runs):
             os._exit(0)
         self.assertEqual(os.WTERMSIG(os.waitpid(child, 0)[1]), signal.SIGKILL)
         self.not_complete((self.results / 'latest').resolve())
+
+    def test_an_index_that_is_empty_or_cannot_be_read_is_no_proof(self):
+        code, root = self.run_once()
+        self.assertEqual((code, run_store.proof_missing(root)), (0, False))
+        (record,) = [value for value in registry.Registry(Path(str(self.lease) + '.registry'), create=False).load(observe=True)
+                     if value.get('application_helper') is True]
+        index = proofs._index(registry.Registry(Path(str(self.lease) + '.registry'), create=False), record)
+        whole = index.read_bytes()
+        for name, body in (('empty', b''), ('cut', whole[:20]), ('no document', b'[]'), ('no text', b'\xff\xfe')):
+            with self.subTest(name):
+                index.write_bytes(body)
+                self.not_complete(root)
+        index.write_bytes(whole)
+        self.assertFalse(run_store.proof_missing(root))
+        index.unlink()
+        index.mkdir()
+        self.assertTrue(run_store.proof_missing(root))
 
     def test_a_result_that_is_taken_back_goes_with_its_summary(self):
         finalize, calls = outcomes.Attempt.finalize, []

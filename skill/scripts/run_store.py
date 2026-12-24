@@ -451,10 +451,19 @@ def proof_published(root, lease=None):
 BLOCKED_LEASE = 'When an application helper keeps the lease blocked'
 
 
+def _whole_index(path):
+    """Whether the index file of a proof is there and can be read: a full disk or a crash can leave an empty or cut one."""
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            return stat.S_ISREG(os.fstat(stream.fileno()).st_mode) and isinstance(json.loads(stream.read(1 << 20)), dict)
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
 def _without_proof(registry, record):
     import application_owner_cleanup
     return (os.path.lexists(application_owner_cleanup._custody_path(registry, record))
-            and not os.path.lexists(application_owner_cleanup._index(registry, record)))
+            and not _whole_index(application_owner_cleanup._index(registry, record)))
 
 
 def proof_missing(root):
