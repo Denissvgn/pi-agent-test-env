@@ -44,6 +44,7 @@ from diagnostics import ENVIRONMENT_STATE_CODES, LabError, remedy
 import lab_env
 import release_contracts
 import secret_store
+from untrusted import json_text, printable, printable_command, printable_line, shell_quote
 
 STEPS = ('host', 'environment', 'key', 'image', 'preflight', 'smoke', 'run')
 SKILL = Path(__file__).resolve().parents[1]
@@ -116,7 +117,7 @@ class Quickstart:
         self.lab, self.args = lab, args
         self.steps = [{'step': number, 'name': name, 'status': 'not-run', 'result': None}
                       for number, name in enumerate(STEPS, 1)]
-        self.python = 'python3 ' + shlex.quote(str(lab.ROOT / 'scripts' / 'pi_lab.py'))
+        self.python = 'python3 ' + shell_quote(lab.ROOT / 'scripts' / 'pi_lab.py')
         self.current = None
         self.session = None
         self.platform = None
@@ -231,7 +232,7 @@ class Quickstart:
         model = self.choose(host, [item['id'] for item in listing.get('models', [])])
         if not self.ask(base, model):
             raise self.unconfirmed(None, declined=True)
-        tokens = ['env', 'save', '--base-url', base, '--model', model, '--session', self.session]
+        tokens = ['env', 'save', '--base-url', base, '--model=' + model, '--session', self.session]
         if wanted['host_base_url']:
             tokens += ['--host-base-url', wanted['host_base_url']]
         if sys.platform.startswith('linux') and container_route.classify(base) == 'docker-host':
@@ -297,7 +298,7 @@ class Quickstart:
         if code:
             verdict = result.get('verdict') or {}
             reason = verdict.get('reason') or (result.get('infrastructure') or {}).get('reason') or 'unclassified'
-            inspect = f'Inspect the run with `{self.python} status --run {shlex.quote(str(run_dir))}`.' if run_dir else ''
+            inspect = f'Inspect the run with `{self.python} status --run {shell_quote(run_dir)}`.' if run_dir else ''
             raise Stop({'status': result.get('status') or 'FAIL', 'reason': reason, 'message': f'{name} {line}',
                         'remedy': ' '.join(text for text in (remedy(reason), inspect) if text) or None, 'exit_code': code})
         self.extra['run_dir'] = run_dir
@@ -311,7 +312,7 @@ class Quickstart:
             path, notes, pinned = self.keep_defaults()
         except Exception:
             if not self.lab.json_output():  # the run has passed: what leads back to it is said all the same
-                print(f'{self.extra["export"]}\nRun directory: {run_dir}')
+                print(f'{self.extra["export"]}\nRun directory: {printable(str(run_dir))}')
             raise
         if notes:
             self.steps[STEPS.index('image')].setdefault('detail', {}).setdefault('notes', []).extend(notes)
@@ -320,12 +321,12 @@ class Quickstart:
             f'{self.python} init-plan --project DIR --task TEXT',
             ' '.join([f'{self.python} run --project DIR --plan pi-plan.json', *([shlex.join(pinned)] if pinned else [])])])
         if not self.lab.json_output():
-            print(f'Defaults written to {path}: image, resources and host_gateway.')
+            print(f'Defaults written to {printable(str(path))}: image, resources and host_gateway.')
             for line in notes:
-                print(line)
+                print(printable_line(line))
             print(self.extra['export'])
-            print(f'Run directory: {run_dir}')
-            print('Next: ' + '\n      '.join(self.extra['next']))
+            print(f'Run directory: {printable(str(run_dir))}')
+            print('Next: ' + '\n      '.join(map(printable_command, self.extra['next'])))
 
     def keep_defaults(self):
         """Write the user defaults file: (its path, the lines to say, the options that later commands then need)."""
@@ -335,20 +336,20 @@ class Quickstart:
                                     'host_gateway': self.host_gateway})
         notes, pinned = [], ['--image', self.image]
         if previous and self.lab.tagged_name(previous) != self.lab.tagged_name(self.image):
-            notes.append(f'The saved default image was {previous} and is now {self.image}.')
+            notes.append(f'The saved default image was {printable(previous)} and is now {self.image}.')
         # What run and delegate take from here: a variable or a config file is above the file that was just written.
         try:
             outcome = cli_defaults.resolve(self.lab, ['image'], {'image': self.lab.DEFAULT_IMAGE}, {})
         except LabError as exc:  # a value that they would refuse; quickstart named its image itself and has passed
-            notes.append(f'run and delegate refuse a setting as it is: {exc}. Remove it, or pass {shlex.join(pinned)} to them.')
+            notes.append(f'run and delegate refuse a setting as it is: {exc}. Remove it, or pass {printable_command(shlex.join(pinned))} to them.')
             return path, notes, pinned
         later = outcome.values['image']
         if self.lab.tagged_name(later) == self.lab.tagged_name(self.image):
             return path, notes, []
         source = outcome.sources['image']
         origin = outcome.origins.get(source, {}).get('image') or 'PI_LAB_NO_DEFAULTS=1'
-        notes.append(f'{origin} makes run and delegate take {later}, not {self.image}: pass '
-                     f'{shlex.join(pinned)} to them, or remove that setting.')
+        notes.append(f'{printable(str(origin))} makes run and delegate take {printable(later)}, not {self.image}: pass '
+                     f'{printable_command(shlex.join(pinned))} to them, or remove that setting.')
         return path, notes, pinned
 
     # Helpers ---------------------------------------------------------------------------------------------
@@ -404,7 +405,7 @@ class Quickstart:
     def choose(self, host, ids):
         if self.args.model:
             if self.args.model not in ids:
-                raise stop(2, LabError(f'The server at {host} does not list the model {self.args.model}; it lists '
+                raise stop(2, LabError(f'The server at {host} does not list the model {printable(self.args.model)}; it lists '
                                        f'{shown(ids)}', 'model-not-found'))
             return self.args.model
         if len(ids) == 1:
@@ -418,7 +419,7 @@ class Quickstart:
             return True
         if not secret_store.has_terminal():
             return False
-        print(f'Use the model server {base_url} with the model {model}? [y/N] ', end='', file=sys.stderr, flush=True)
+        print(printable(f'Use the model server {base_url} with the model {model}? [y/N] '), end='', file=sys.stderr, flush=True)
         return sys.stdin.readline().strip().lower() in ('y', 'yes')
 
     def unconfirmed(self, endpoint, declined=False):
@@ -427,7 +428,7 @@ class Quickstart:
         if endpoint is not None:
             confirm = f'{self.python} env confirm --session {self.session}'
             # The endpoint is not in the message: a message hides every URL. `env status` prints it, and contacts nothing.
-            message = f'The saved environment (model {endpoint["model"]}) is not confirmed for this session, and {why}'
+            message = f'The saved environment (model {printable(endpoint["model"])}) is not confirmed for this session, and {why}'
             advice = (f'Show the endpoint and the model to the person: `{self.python} env status --session {self.session} --no-check` '
                       f'prints both. On their yes run the confirm command, then `export PI_LAB_SESSION={self.session}` and run '
                       'the same quickstart command again.')
@@ -442,7 +443,7 @@ class Quickstart:
             words += (['--no-auth'] if self.args.no_auth else []) + (['--format', 'json'] if self.args.format == 'json' else [])
             # The session goes with it: in another shell the command would confirm a new one.
             confirm = f'PI_LAB_SESSION={shlex.quote(self.session)} {self.python} {shlex.join([*words, "--yes"])}'
-            model = f', model {self.args.model}' if self.args.model else ''
+            model = f', model {printable(self.args.model)}' if self.args.model else ''
             message = f'Using the model server that --base-url names{model} needs a person\'s confirmation, and {why}'
             if self.args.model:
                 advice = ('Show the endpoint and the model to the person: the confirm command names both, and a message does '
@@ -473,7 +474,7 @@ class Quickstart:
         if detail:
             step['detail'] = detail
         if not self.lab.json_output():
-            print(f'{step["step"]}/{len(STEPS)} {step_name}: {result}', flush=True)
+            print(printable(f'{step["step"]}/{len(STEPS)} {step_name}: {result}'), flush=True)
 
     def report(self, failure):
         document = {'schema': 1, 'document_type': 'quickstart_report', 'status': failure['status'] if failure else 'PASS',
@@ -497,14 +498,14 @@ class Quickstart:
                       'message': sanitize(failure['message']),
                       'remedy': sanitize(failure['remedy']) if failure['remedy'] else None,
                       'exit_code': failure['exit_code'], **({'confirm_command': confirm} if confirm else {})}
-            print(json.dumps(redactor.value(record), ensure_ascii=False), file=sys.stderr)
+            print(json_text(redactor.value(record), ensure_ascii=False), file=sys.stderr)
             return
         where = f' phase={self.current}' if self.current else ''
-        print(f'{failure["status"]} [{failure["reason"]}]{where}: {sanitize(failure["message"])}', file=sys.stderr)
+        print(printable_line(f'{failure["status"]} [{failure["reason"]}]{where}: {sanitize(failure["message"])}'), file=sys.stderr)
         if failure['remedy']:
-            print('Remedy: ' + sanitize(failure['remedy']), file=sys.stderr)
+            print('Remedy: ' + printable_line(sanitize(failure['remedy'])), file=sys.stderr)
         if confirm:
-            print('Confirm command: ' + confirm, file=sys.stderr)
+            print('Confirm command: ' + printable_command(confirm), file=sys.stderr)
 
 
 def last_lines(lab, stream, count=20):
@@ -539,7 +540,7 @@ def outcome_line(result):
 
 
 def shown(ids):
-    listed = ', '.join(ids[:SHOWN_MODELS])
+    listed = ', '.join(map(printable, ids[:SHOWN_MODELS]))
     return listed + (f' and {len(ids) - SHOWN_MODELS} more' if len(ids) > SHOWN_MODELS else '')
 
 

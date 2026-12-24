@@ -21,6 +21,7 @@ import ipaddress
 import re
 
 from input_rules import EXPANDED_SUFFIXES
+from untrusted import printable
 
 CREDENTIAL, PATH, ADDRESS, REDACTED = '\ue000', '\ue001', '\ue002', '\ue003'
 # The same words written by the text itself are kept in marks of their own, so that only what a rule removed is counted.
@@ -326,11 +327,6 @@ def remove_names(pattern, text: str, glue: bool = True) -> str:
     return ''.join(out) + text[last:]
 
 
-def escape(text: str) -> str:
-    """Control and invisible characters written out (\\x1b, \\u200b), so that names that differ only in them stay different."""
-    return ''.join(ch if ch.isprintable() else f'\\x{ord(ch):02x}' if ord(ch) < 256 else f'\\u{ord(ch):04x}' for ch in text)
-
-
 class Filter:
     """The filter for one report: `names` and `addresses` are the endpoint's, `places` the run's directories in order.
     `removed` counts what the rules removed (and `show` what a shown line holds)."""
@@ -420,6 +416,6 @@ class Filter:
     def name(self, text: str) -> str:
         """A name that stays readable (a file, a check, a stage, a model): control and invisible characters are written
         out; only keys and the places of this run go (a secret that is itself a name stays)."""
-        marked = self._where(self._keys(URL.sub(REDACTED, self._protect(escape(text))), True), True)
+        marked = self._where(self._keys(URL.sub(REDACTED, self._protect(printable(text))), True), True)
         self.removed.update(KINDS[ch] for ch in marked if ch in KINDS)
         return self.restore(marked)

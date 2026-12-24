@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import errno
 import hashlib
+from http.client import HTTPException
 import browser_sandbox
 import json
 import math
@@ -29,12 +30,15 @@ from urllib.request import Request, ProxyHandler
 import uuid
 import key_rules
 import no_redirects
+import untrusted
 from pi_contract import model_configuration
 import release_contracts
 from context_contract import interpret_context, check_context
 from usage_contract import summarize
 from tool_repetition import RepetitionGuard
 
+# Below the recursion limit of the oldest Python that an image may have. A deeper event is passed on and not counted.
+EVENT_DEPTH = 900
 APPLICATION_PROFILE_ROOT = Path('/opt/pi-profile')
 APPLICATION_RUNTIME_ROOT = Path('/opt/pi-lab')
 APPLICATION_TOOLS = ['app_api','app_browser','artifact_read','artifact_write','report_write','budget_status']
@@ -485,6 +489,10 @@ def boundary():
           'boundary_extension_present':ext_path.is_file(),'uid':os.getuid(),'tmp':tmp})
 
 
+class MalformedResponse(Exception):
+    """The answer of the model server is no HTTP response."""
+
+
 def preflight(config, chat=False, request_timeout=120):
     if type(request_timeout) is not int or not 1<=request_timeout<=1200:
         raise ValueError('Preflight request timeout must be a bounded integer')
@@ -503,7 +511,7 @@ def preflight(config, chat=False, request_timeout=120):
                 raw = response.read(4 * 1024 * 1024 + 1)
                 if len(raw) > 4 * 1024 * 1024:
                     raise RuntimeError('API response exceeded 4 MiB')
-                return json.loads(raw)
+                return untrusted.loads(raw)
         except HTTPError as exc:
             detail = exc.read(2000).decode(errors='replace')
             if key_rules.redactable(key):
@@ -515,6 +523,8 @@ def preflight(config, chat=False, request_timeout=120):
             raise RuntimeError(f'{no_redirects.MARK}{route}: {exc.reason}') from None
         except URLError as exc:
             raise RuntimeError(f'Cannot reach API from the Pi container: {exc.reason}') from None
+        except HTTPException as exc:  # its text is text of the server; its name is not
+            raise MalformedResponse(f'Malformed HTTP response to {route} ({type(exc).__name__})') from None
     t0 = time.monotonic()
     listing = request('/models')
     found = next((m for m in listing.get('data', []) if isinstance(m,dict) and m.get('id') == config['model']), None)
@@ -909,8 +919,8 @@ def agent(config, task):
                     while b'\n' in partial:
                         line, partial = partial.split(b'\n', 1)
                         try:
-                            record = json.loads(line)
-                        except (ValueError, UnicodeDecodeError):
+                            record = untrusted.loads(line, EVENT_DEPTH)
+                        except ValueError:
                             continue
                         if not isinstance(record, dict):
                             continue

@@ -5,6 +5,9 @@ import math
 import os
 from pathlib import Path,PurePosixPath
 import stat
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'runtime'))
+import untrusted
 
 class ScorerError(ValueError):pass
 
@@ -99,7 +102,7 @@ def evaluate(contract,receipt,process,stdout,run_id,attempt_id):
         if not assets_unchanged(receipt):raise ScorerError('scorer_assets_changed')
         if process['exit_code']!=0:raise ScorerError('scorer_nonzero_exit')
         if not stdout.strip():raise ScorerError('scorer_output_missing')
-        data=json.loads(stdout)
+        data=untrusted.loads(stdout)
         keys={'schema','scorer_id','scorer_version','run_id','attempt_id','task_status','score','test_counts','assertions'}
         if not isinstance(data,dict) or set(data)!=keys or data['schema']!=1 or data['scorer_id']!=contract['id'] or data['scorer_version']!=contract['version'] or data['run_id']!=run_id or data['attempt_id']!=attempt_id:raise ScorerError('scorer_identity_or_schema')
         score=data['score'];domain=contract['score_domain']
@@ -125,7 +128,7 @@ def evaluate(contract,receipt,process,stdout,run_id,attempt_id):
         expected='partial' if partial else ('pass' if passes else 'fail')
         if data['task_status']!=expected:raise ScorerError('inconsistent_task_status')
         result.update(status='completed',task_status=expected,score=score,test_counts=counts,assertions=assertions)
-    except (OSError,ValueError,TypeError,KeyError) as exc:
+    except (OSError,ValueError,TypeError,KeyError,OverflowError) as exc:
         result['reason']=str(exc) if isinstance(exc,ScorerError) else 'malformed_scorer_output'
     return result
 

@@ -36,6 +36,7 @@ import uuid
 import ownership_registry
 import reasons
 import stage_control as controls
+import untrusted
 
 MODE = 'endpoint-only'
 HELPER = '/opt/pi-lab/egress_relay.py'
@@ -202,7 +203,7 @@ def _docker(lab, argv, timeout=30):
 def _last_json(text, key):
     for line in reversed((text or '').splitlines()):
         try:
-            value = json.loads(line)
+            value = untrusted.loads(line)
         except ValueError:
             continue
         if isinstance(value, dict) and key in value:

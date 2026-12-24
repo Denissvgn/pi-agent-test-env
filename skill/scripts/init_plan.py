@@ -12,6 +12,7 @@ import shlex
 import stat
 
 from diagnostics import LabError
+import untrusted
 
 DEFAULT_OUTPUT = 'pi-plan.json'
 TEMPLATE = 'python-feature.plan.json'
@@ -238,7 +239,7 @@ def handle(args):
     print(f'Wrote {output}: a {kind} project, {len(checked["agents"])} agent(s), '
           f'{len(checked["checks"])} check(s).')
     for check in checked['checks']:
-        print(f'  check {check["name"]}: {shlex.join(check["argv"])}')
+        print(f'  check {check["name"]}: {untrusted.printable_command(shlex.join(check["argv"]))}')
     print('Protected paths: ' + (', '.join(checked['protected_paths']) or 'none'))
     manifests = [name for name in MANIFESTS if (project / name).is_file()]
     if manifests:

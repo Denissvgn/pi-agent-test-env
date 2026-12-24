@@ -44,6 +44,7 @@ class RepetitionGuard:
             return False
         kind = event.get('type')
         call = event.get('toolCallId')
+        call = call if isinstance(call, str) else None
         if kind == 'tool_execution_start':
             self.arguments[call] = event.get('args')
             return False

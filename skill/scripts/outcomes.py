@@ -592,7 +592,7 @@ class Attempt:
             try:self.record['disk_bytes']=run_store.disk_bytes(self.root)
             except (OSError,ValueError,run_store.StoreError):self.record['disk_bytes']=None
             self.record.update(sealed=True,finished_at=controls.now())
-            encoded=(json.dumps(self.record,ensure_ascii=False,indent=2)+'\n').encode()
+            encoded=(json.dumps(self.record,ensure_ascii=False,indent=2)+'\n').encode('utf-8','backslashreplace')
             temp=path.with_name('.result-'+uuid.uuid4().hex)
             published=False
             try:

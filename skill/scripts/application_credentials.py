@@ -112,7 +112,7 @@ class Redactor:
 
     def value(self, value):
         if isinstance(value, str):
-            return self.bytes(value.encode()).decode()
+            return self.bytes(value.encode('utf-8', 'surrogatepass')).decode('utf-8', 'surrogatepass')
         if isinstance(value, dict):
             return {self.value(k): self.value(v) for k, v in value.items()}
         if isinstance(value, list):

@@ -16,6 +16,7 @@ import stage_control as controls
 from evidence import analyze
 from usage_contract import combine, summarize
 from tool_repetition import REPEATED_TOOL_CALL_LIMIT
+import untrusted
 
 
 def activate(runroot,desc,segment_id,logs):
@@ -53,7 +54,7 @@ def freeze_session(runtime,session_id,cwd,model,target):
                     if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:raise controls.ControlError('Unsafe session file', 'session-unusable')
                     body=stream.read(32*1024*1024+1)
                 if len(body)>32*1024*1024:raise controls.ControlError('Session exceeds limit', 'session-unusable')
-                records=[json.loads(line) for line in body.split(b'\n') if line.strip()]
+                records=[untrusted.loads(line,untrusted.EVENT_DEPTH) for line in body.split(b'\n') if line.strip()]
                 if not all(isinstance(r,dict) for r in records):raise controls.ControlError('Malformed session records', 'session-unusable')
                 if not records or records[0].get('id')!=session_id:continue
                 header=records[0]

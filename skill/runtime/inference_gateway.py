@@ -16,6 +16,7 @@ import time
 from urllib.parse import urlsplit
 
 import key_rules
+import untrusted
 
 MAX_BODY=2*1024*1024
 MAX_REPLY=64*1024*1024
@@ -385,7 +386,7 @@ def handler(config,gate,activation=None):
                 if method=='GET':
                     raw=b''.join(response_chunks(response,upstream_socket,deadline,MAX_BODY))
                     known=True # Complete HTTP EOF proves this discovery request stopped.
-                    models=json.loads(raw)
+                    models=untrusted.loads(raw)
                     if not isinstance(models,dict) or not isinstance(models.get('data'),list) or any(not isinstance(m,dict) for m in models['data']):raise ValueError('Malformed model listing')
                     selected=[m for m in models['data'] if m.get('id')==endpoint['model']]
                     if response.status!=200 or len(selected)!=1:raise ValueError('Exact upstream model unavailable')
