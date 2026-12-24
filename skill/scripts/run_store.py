@@ -535,7 +535,7 @@ STAGE_LOGS = re.compile(r'boundary|browser|preflight(-[0-9]+)?|(setup|agent|chec
 
 
 def read_stages(fd):
-    """(descriptors of the stages of the run, whether every stage was read completely).
+    """(descriptors of the stages of the run that could be read, whether every stage was read completely).
 
     Without stages/ there is no descriptor; whether that is right, `_stages_agree` asks the rest of the run.
     Anything else that cannot be read completely is not known: stages/ that is no directory or cannot be
@@ -562,26 +562,26 @@ def read_stages(fd):
             return [], False
         if len(entries) > MAX_STAGES:
             return [], False
+        known = True
         for name, entry in entries:
-            if not stat.S_ISDIR(entry.st_mode):
-                return [], False
-            try:
-                stage = _open_child(stages, name, entry)
-            except StoreError:
-                return [], False
-            try:
-                value, _ = _read(stage, 'descriptor.json')
-            except (OSError, StoreError):
-                return [], False
-            finally:
-                os.close(stage)
+            value = None
+            if stat.S_ISDIR(entry.st_mode):
+                try:
+                    stage = _open_child(stages, name, entry)
+                    try:
+                        value, _ = _read(stage, 'descriptor.json')
+                    finally:
+                        os.close(stage)
+                except (OSError, StoreError):
+                    pass
             lease = value.get('admission_lock_file') if isinstance(value, dict) else None
-            if not isinstance(lease, str) or not os.path.isabs(lease):
-                return [], False
-            found.append(value)
+            if isinstance(lease, str) and os.path.isabs(lease):
+                found.append(value)
+            else:
+                known = False  # the other stages still say which leases the run had
     finally:
         os.close(stages)
-    return found, True
+    return found, known
 
 
 def _rows(result, name):
@@ -648,6 +648,7 @@ def _check_host(run, fd, path, context, result):
     """Reasons that come from the stages, the leases and the registries of the run."""
     import run_cleanup
     found, known = read_stages(fd)
+    found = found if known else []
     confirmed = True
     if result is not None:  # a run without a sealed result is protected already
         try:
