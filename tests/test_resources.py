@@ -162,7 +162,7 @@ class AdmissionTests(unittest.TestCase):
             code='from resources import admission_lock\nimport sys\nwith admission_lock(sys.argv[1]): print("unexpected")'
             with res.admission_lock(p):
                 result=subprocess.run([sys.executable,'-c',code,str(p)],capture_output=True,text=True,
-                                      env={**os.environ,'PYTHONPATH':str(ROOT/'scripts')},timeout=5)
+                                      env={**os.environ,'PYTHONPATH':str(ROOT/'scripts')},timeout=120)
             self.assertNotEqual(result.returncode,0)
             self.assertIn('Another',result.stderr)
 

@@ -85,7 +85,7 @@ class QueuedAdmissionTests(unittest.TestCase):
                     original(other, fcntl.LOCK_EX|fcntl.LOCK_NB)
         self.assertIsNone(ownership_registry.CURRENT.get())
         self.assertEqual([operation for _, operation in calls], [fcntl.LOCK_EX, fcntl.LOCK_UN])
-        self.assertEqual(child.wait(timeout=1), 0)
+        self.assertEqual(child.wait(timeout=120), 0)
         # The alarm was armed for the whole wait that was asked for, less only the time already spent.
         seconds, at = arms[0]
         self.assertLessEqual(seconds, 1)

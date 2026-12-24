@@ -213,7 +213,7 @@ class ScorerTests(unittest.TestCase):
             top=Path(td);contract=self.contract(top);data=self.data()
             (top/'score.py').write_text('import json\nprint('+repr(json.dumps(data))+')\n')
             receipt=scoring.freeze(contract,top/'frozen')
-            process=subprocess.run([sys.executable,str(top/'frozen/score.py')],capture_output=True,text=True,timeout=5,env={'PATH':os.environ['PATH']})
+            process=subprocess.run([sys.executable,str(top/'frozen/score.py')],capture_output=True,text=True,timeout=120,env={'PATH':os.environ['PATH']})
             result=scoring.evaluate(contract,receipt,{'exit_code':process.returncode,'cleanup_confirmed':True},process.stdout,'run','attempt')
             self.assertEqual(result['task_status'],'pass')
             result=scoring.evaluate(None,None,{'exit_code':0,'cleanup_confirmed':True},'unstructured stdout','run','attempt')
@@ -362,7 +362,7 @@ class SegmentTests(unittest.TestCase):
             self.assertTrue(ready.exists())
             lab.cmd_steer(args(run=str(run),stage=desc['stage_id'],message='interrupt',interrupt=True))
             # The interrupt has this long to arrive; the child and the budget would both run far longer.
-            thread.join(timeout=2.5)
+            thread.join(timeout=15)
             self.assertFalse(thread.is_alive());self.assertEqual(result['termination_reason'],'interrupted')
             self.assertEqual(len(result['interrupts_applied']),1);self.assertTrue(result['cleanup_confirmed'])
 

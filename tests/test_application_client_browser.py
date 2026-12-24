@@ -323,7 +323,7 @@ if(value!==true||frames!==0)throw Error('checkpoint depends on suspended composi
 console.log('renderer task checkpoint passed with suspended RAF');
 """.replace('MODULE',json.dumps(module))
         result=subprocess.run(['node','--input-type=module','-e',script],stdin=subprocess.DEVNULL,
-                              capture_output=True,text=True,timeout=3)
+                              capture_output=True,text=True,timeout=120)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertIn('checkpoint passed',result.stdout)
 

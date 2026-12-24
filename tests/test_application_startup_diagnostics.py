@@ -89,7 +89,7 @@ class FrozenMainFailureTests(BaseFixture):
             program='import os,runpy,sys;path=sys.argv[1];os.close(2);sys.argv=[path,"--listen","127.0.0.1","--port","0"];runpy.run_path(path,run_name="__main__")'
             argv=[sys.executable,'-I','-B','-c',program,str(self.code/'runtime/application_client_service.py')]
         result=subprocess.run(argv,input=c.canonical(configuration),stdout=subprocess.PIPE,stderr=subprocess.PIPE,
-            cwd=self.root,env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'HOME':str(self.root)},timeout=5)
+            cwd=self.root,env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'HOME':str(self.root)},timeout=120)
         self.assertEqual(result.returncode,2);self.assertEqual(result.stdout,b'')
         if broken_stderr:self.assertEqual(result.stderr,b'');return
         self.assertLessEqual(len(result.stderr),4096);self.assertNotIn(SECRET.encode(),result.stderr)

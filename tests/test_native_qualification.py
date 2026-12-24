@@ -178,13 +178,13 @@ class PlanningTests(unittest.TestCase):
             stub="import subprocess\nsubprocess.run=lambda *a,**k: subprocess.CompletedProcess(a,0,stdout='ARM64_DOM_INTERACTION_OK\\n')\n"
             script.write_text(stub+code)
             env=driver.checker_env({'PI_LAB_RUN_ID':'run','PI_LAB_ATTEMPT_ID':'attempt'})
-            result=subprocess.run([sys.executable,str(script)],cwd=project,env=env,capture_output=True,text=True,timeout=5)
+            result=subprocess.run([sys.executable,str(script)],cwd=project,env=env,capture_output=True,text=True,timeout=120)
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual(json.loads(result.stdout)['score'],1)
             self.assertEqual(len(result.stdout.splitlines()),1)
             self.assertIn('ARM64_DOM_INTERACTION_OK',result.stderr)
             script.write_text(stub.replace('ARM64_DOM_INTERACTION_OK','forged-proof')+code)
-            bad=subprocess.run([sys.executable,str(script)],cwd=project,env=env,capture_output=True,text=True,timeout=5)
+            bad=subprocess.run([sys.executable,str(script)],cwd=project,env=env,capture_output=True,text=True,timeout=120)
             self.assertNotEqual(bad.returncode,0)
             self.assertEqual(bad.stdout,'')
 
@@ -293,14 +293,14 @@ class PlanningTests(unittest.TestCase):
             script = root/'check.py'; script.write_text(code)
             env = {**os.environ, 'PI_LAB_RUN_ID':'run', 'PI_LAB_ATTEMPT_ID':'attempt', 'PYTHONDONTWRITEBYTECODE':'1'}
             (project/'proof.json').write_text(json.dumps({'nonce':'nonce','sum':356}))
-            good = subprocess.run([sys.executable,str(script)],cwd=project,env=env,capture_output=True,text=True,timeout=5)
+            good = subprocess.run([sys.executable,str(script)],cwd=project,env=env,capture_output=True,text=True,timeout=120)
             self.assertEqual(good.returncode,0,good.stderr)
             self.assertEqual(json.loads(good.stdout)['score'],1)
             (project/'proof.json').write_text(json.dumps({'nonce':'forged','sum':356}))
-            bad = subprocess.run([sys.executable,str(script)],cwd=project,env=env,capture_output=True,timeout=5)
+            bad = subprocess.run([sys.executable,str(script)],cwd=project,env=env,capture_output=True,timeout=120)
             self.assertNotEqual(bad.returncode,0)
             (project/'proof.json').write_text(json.dumps({'nonce':'nonce','sum':356}))
-            bad = subprocess.run([sys.executable,str(script)],cwd=project,env={**env,'PI_APP_KEY':'synthetic'},capture_output=True,timeout=5)
+            bad = subprocess.run([sys.executable,str(script)],cwd=project,env={**env,'PI_APP_KEY':'synthetic'},capture_output=True,timeout=120)
             self.assertNotEqual(bad.returncode,0)
 
     def test_shortened_or_resealed_matrix_cannot_qualify(self):

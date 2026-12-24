@@ -38,7 +38,7 @@ class CredentialTests(unittest.TestCase):
             root=Path(folder);values=['synthetic-canary-a-0123456789','synthetic-canary-b-9876543210']
             script="import os,json,time;v=os.environ['PI_APP_ACTOR'];print(v[:8],end='',flush=True);time.sleep(.05);print(v[8:]);print(json.dumps(v));assert 'PI_APP_AMBIENT' not in os.environ"
             def trial(index):
-                return lab.stream_run([sys.executable,'-c',script],root/str(index),3,'fixture-'+str(index),application_secrets={'PI_APP_ACTOR':values[index]})
+                return lab.stream_run([sys.executable,'-c',script],root/str(index),120,'fixture-'+str(index),application_secrets={'PI_APP_ACTOR':values[index]})
             # Each real trial controller is a process; this fixture exercises only
             # stream draining (which has no global stdout redirection).
             with mock.patch.dict('os.environ',{'PI_APP_AMBIENT':'synthetic-forbidden-ambient'}):

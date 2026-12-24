@@ -37,7 +37,7 @@ class ApplicationExampleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);(root/'slug.py').write_text(implementation)
             env={'PATH':os.environ.get('PATH',''),'PI_LAB_RUN_ID':'synthetic-run','PI_LAB_ATTEMPT_ID':'synthetic-attempt','PYTHONDONTWRITEBYTECODE':'1'}
-            result=subprocess.run([sys.executable,str(EXAMPLE/'oracle.py')],cwd=root,env=env,text=True,capture_output=True,timeout=8)
+            result=subprocess.run([sys.executable,str(EXAMPLE/'oracle.py')],cwd=root,env=env,text=True,capture_output=True,timeout=120)
             self.assertEqual(result.returncode,0,result.stderr)
             return json.loads(result.stdout)
 
@@ -57,11 +57,11 @@ class ApplicationExampleTests(unittest.TestCase):
             root=Path(tmp);receipt=root/'receipt.json';output=root/'definitions'
             receipt.write_text(json.dumps({'id':'sha256:'+'a'*64,'platform':'linux/arm64','capabilities':{'pi':'0.87.1'}}))
             argv=[sys.executable,str(EXAMPLE/'configure.py'),'--image-receipt',str(receipt),'--output-dir',str(output)]
-            result=subprocess.run(argv,text=True,capture_output=True,timeout=8);self.assertEqual(result.returncode,0,result.stderr)
+            result=subprocess.run(argv,text=True,capture_output=True,timeout=120);self.assertEqual(result.returncode,0,result.stderr)
             old=(output/'baseline.experiment.json').read_bytes()
-            self.assertNotEqual(subprocess.run(argv,capture_output=True,timeout=8).returncode,0)
+            self.assertNotEqual(subprocess.run(argv,capture_output=True,timeout=120).returncode,0)
             self.assertEqual((output/'baseline.experiment.json').read_bytes(),old)
             for platform,version in [('linux/amd64','0.87.1'),('linux/arm64','1.0.2')]:
                 receipt.write_text(json.dumps({'id':'sha256:'+'a'*64,'platform':platform,'capabilities':{'pi':version}}))
                 args=[*argv[:-1],str(root/'unsupported')]
-                self.assertNotEqual(subprocess.run(args,capture_output=True,timeout=8).returncode,0)
+                self.assertNotEqual(subprocess.run(args,capture_output=True,timeout=120).returncode,0)

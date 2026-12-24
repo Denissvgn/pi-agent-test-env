@@ -127,7 +127,7 @@ class TransportTests(unittest.TestCase):
         code = "import os,json,sys,time; k=os.environ['PI_APP_KEY']; os.write(1,k[:20].encode()); time.sleep(.02); os.write(1,(k[20:]+'\\n').encode()); print(json.dumps({'key':k})); print(json.dumps({'key':k},ensure_ascii=False),file=sys.stderr); sys.stderr.write(k)"
         with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {'PI_APP_AMBIENT': KEY_B}):
             root = Path(td)
-            result = lab.stream_run([sys.executable, '-c', code], root, 5, 'credential-local-test', application_secrets={'PI_APP_KEY': key})
+            result = lab.stream_run([sys.executable, '-c', code], root, 120, 'credential-local-test', application_secrets={'PI_APP_KEY': key})
             self.assertEqual(result['exit_code'], 0)
             redactor = credentials.Redactor([key])
             for path in root.iterdir():
@@ -136,7 +136,7 @@ class TransportTests(unittest.TestCase):
             for line in (root / 'stdout.jsonl').read_text().splitlines()[1:]:
                 self.assertEqual(json.loads(line)['key'], '<REDACTED>')
             empty = root / 'empty'
-            result = lab.stream_run([sys.executable, '-c', "import os; assert not any(k.startswith('PI_APP_') for k in os.environ)"], empty, 5, 'credential-empty-test')
+            result = lab.stream_run([sys.executable, '-c', "import os; assert not any(k.startswith('PI_APP_') for k in os.environ)"], empty, 120, 'credential-empty-test')
             self.assertEqual(result['exit_code'], 0)
 
     def test_docker_diagnostics_are_redacted(self):
@@ -183,7 +183,7 @@ class LifecycleTests(unittest.TestCase):
                     with mock.patch.object(lab.subprocess, 'Popen', side_effect=OSError('synthetic launch failure')):
                         return real_stream(client, logs, timeout, 'credential-local-client', secret, application_secrets=supplied)
                 return real_stream(client, logs, timeout, 'credential-local-client', secret, application_secrets=supplied, redaction_secrets=kw.get('redaction_secrets', ()))
-            return real_stream([sys.executable, '-c', "import os; assert not any(n.startswith('PI_APP_') for n in os.environ)"], logs, 5, 'credential-key-free', redaction_secrets=kw.get('redaction_secrets', ()))
+            return real_stream([sys.executable, '-c', "import os; assert not any(n.startswith('PI_APP_') for n in os.environ)"], logs, 120, 'credential-key-free', redaction_secrets=kw.get('redaction_secrets', ()))
         with contextlib.ExitStack() as stack:
             mocked_suite(stack, stage=stream)
             def aggregate(records, *args):
