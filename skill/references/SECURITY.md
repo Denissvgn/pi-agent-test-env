@@ -107,7 +107,7 @@ with `PI_LAB_CONFIG` or `--config`: the link at `defaults.json` is then left alo
 directory above the real file is a link; naming any other file does not excuse the link), must be a regular file of this user that other users cannot
 write, and may be 64 KiB at most. An unknown key, a wrong type, a repeated key or a value that cannot be what
 the option takes is refused with `invalid-defaults`; the message names the file and the key and never quotes
-the value, except that a resources file that is missing, cannot be read or is not a regular file is named by its path; `doctor` alone goes on with the built-in and typed values and shows the refusal as its failed check `defaults`. A file is read once and what was read is what is used: a resource policy that a layer names is read
+the value, except that for a resources file that is missing, cannot be read, is not a regular file or holds no valid policy it quotes the path; `doctor` alone goes on with the built-in and typed values and shows the refusal as its failed check `defaults`. A file is read once and what was read is what is used: a resource policy that a layer names is read
 when the defaults are applied, checked, and handed on to the command, so a file that is replaced while the command
 waits for the host lease changes nothing. A command reads no file at all when everything it could take from a file
 is typed: with `--results-dir` typed, `status`, `steer`, `cleanup`, `extend-budget`, `patch-session`, `diff`,

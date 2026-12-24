@@ -605,6 +605,7 @@ class SupervisorHintTests(FakeDockerCase):
 
     def running(self):
         attempt = self.attempt()
+        self.lease.touch()  # an admission creates the file of its lease
         self.stage(attempt, self.lease)
         return attempt
 
@@ -733,6 +734,23 @@ class SupervisorHintTests(FakeDockerCase):
                 self.assertNotIn(' --yes\n', text)
                 self.assertNotIn('Clean up run', text)
         self.assertEqual(self.names(), ['a'])
+
+    def test_a_run_whose_recorded_lease_file_was_moved_is_not_known_to_be_over(self):
+        attempt = self.running()
+        run_id = attempt.record['run_id']
+        self.docker(containers=[resource('a', run_id)])
+        self.hold(self.lease)
+        recorded, self.lease = self.lease, self.top / 'another lease'
+        recorded.rename(self.top / 'moved lease')  # the supervisor still holds it
+        self.shown_as_before(attempt)
+        [row] = self.leftovers()
+        self.assertIsNone(row['command'])
+        code, text = self.call('leftovers', json_output=False)
+        self.assertIn(f'No command for run {run_id}: its recorded lease file is missing, so leftovers cannot tell whether '
+                      'it is still going.', text)
+        self.assertNotIn(' --yes\n', text)
+        self.assertEqual(self.names(), ['a'])
+        self.assertFalse(recorded.exists())
 
     def test_no_command_while_the_run_is_being_written(self):
         attempt = self.running()

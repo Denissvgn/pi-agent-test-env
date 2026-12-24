@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import struct
@@ -1081,6 +1082,41 @@ class RelayTests(unittest.TestCase):
         self.assertEqual([line['upstream_failures'] for line in lines[:-1]], list(range(1, 201)))
         self.assertEqual(lines[-1]['upstream_failures'], 205)
 
+    def test_a_failure_is_reported_before_the_client_hears_of_it(self):
+        """The relay's output is a full pipe: while it cannot write its line, the connection stays open."""
+        for name, upstream in (('is not there', self.free_port), ('closes at once', lambda: self.stub(lambda client: None))):
+            with self.subTest(endpoint=name):
+                port = self.free_port()
+                read, write = os.pipe()
+                self.addCleanup(os.close, read)
+                process = subprocess.Popen(
+                    [sys.executable, str(ROOT / 'runtime/egress_relay.py'), 'relay', '--listen-port', str(port),
+                     '--upstream-host', '127.0.0.1', '--upstream-port', str(upstream()), '--allow', '127.0.0.0/8'],
+                    stdout=write, stderr=subprocess.DEVNULL, env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+                self.addCleanup(process.wait, 60)
+                self.addCleanup(process.kill)
+                self.assertTrue(select.select([read], [], [], 60)[0])
+                self.assertIn(b'ready', os.read(read, 4096))
+                os.set_blocking(write, False)  # the relay is idle, and the two share this setting
+                for size in (4096, 1):
+                    with contextlib.suppress(BlockingIOError):
+                        while True:
+                            os.write(write, b'\n' * size)
+                os.set_blocking(write, True)
+                os.close(write)
+                with socket.create_connection(('127.0.0.1', port), timeout=60) as client:
+                    client.sendall(b'request')
+                    self.assertFalse(select.select([client], [], [], 0.5)[0], 'closed before the failure was reported')
+                    output, deadline = b'', time.monotonic() + 60
+                    while b'upstream_failures' not in output and time.monotonic() < deadline:
+                        if select.select([read], [], [], 0.1)[0]:
+                            output += os.read(read, 65536)
+                    self.assertIn(b'{"upstream_failures": 1}', output)
+                    with contextlib.suppress(ConnectionResetError):
+                        self.assertEqual(client.recv(65536), b'')
+                process.kill()
+                process.wait(60)
+
     def test_a_reply_that_breaks_off_with_a_reset_is_counted(self):
         read = threading.Event()
         def half(client):
@@ -1263,7 +1299,29 @@ class UpstreamReasonTests(unittest.TestCase):
         docker.printed = ['{"upstream_failures": 1}\n']  # as after a proof while the server was away
         self.assertEqual(self.command('run', self.answers('200', 'not json'), docker)[0], 'preflight-failed')
 
+    def test_the_last_count_is_read_also_when_other_lines_follow_it(self):
+        lines = ['{"egress_relay": "ready"}', '{"upstream_failures": 1}', '{"upstream_failures": 2}', 'another line',
+                 '{"note": "and one more"}', 'and a last one']
+        def docker(argv, timeout=30):
+            return reply(stdout='\n'.join(lines[-int(argv[argv.index('--tail') + 1]):]) + '\n')
+        session = mock.Mock(relay='relay', _run=docker)
+        self.assertEqual(egress.Session.upstream_failures(session), 2)
+
+    def test_the_remedy_of_the_relay_keeps_the_hint_of_a_switched_off_host_mapping(self):
+        args = lab.parser().parse_args(['run', '--network', egress.MODE])
+        args._egress_upstream_failed, args._host_gateway_decided, args.host_gateway = True, True, False
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch.object(lab.lab_env, 'load_saved', return_value=({}, {})), \
+                mock.patch.object(lab.lab_env, 'saved_host_gateway', return_value=True):
+            failure = lab.preflight_error(args, Path(td), 'preflight', endpoint('http://host.docker.internal:8000/v1'), 'x')
+            hint = lab.cli_defaults.mapping_hint(args, endpoint('http://host.docker.internal:8000/v1'))
+        self.assertIn('PI_LAB_HOST_GATEWAY=1', hint)
+        self.assertEqual(failure.remedy, egress.UPSTREAM_REMEDY + hint)
+
     def test_the_count_replaces_only_the_reasons_that_no_answer_gave(self):
+        saved = mock.patch.object(lab.lab_env, 'load_saved', return_value=None)
+        saved.start()
+        self.addCleanup(saved.stop)
         args = lab.parser().parse_args(['run', '--network', egress.MODE])
         args._egress_upstream_failed = True
         with tempfile.TemporaryDirectory() as td:

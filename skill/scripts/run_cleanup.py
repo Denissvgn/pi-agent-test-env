@@ -229,12 +229,12 @@ def _lease_path(value):
 def abandoned(root):
     """Whether it is known that nothing works on the unsealed run in `root`.
 
-    Only when a stage recorded the lease of the run: without it a free lease says nothing about this run, whose
-    supervisor may hold another one. A supervisor that seals a result has given the lease back and holds the run's
-    control lock.
+    Only when a stage recorded the lease of the run and its file is still there: without it a free lease says nothing
+    about this run, whose supervisor may hold another one, or one whose file was moved. A supervisor that seals a result
+    has given the lease back and holds the run's control lock.
     """
     leases = recorded_leases(root)
-    return (bool(leases) and all(lease_held(path) is False for path in sorted(leases))
+    return (bool(leases) and all(os.path.exists(path) and lease_held(path) is False for path in sorted(leases))
             and lease_held(Path(root) / 'control.lock') is False and not sealed(root))
 
 
@@ -312,13 +312,15 @@ def cmd_leftovers(args):
     if not report['leftovers']:
         out.append('No leftovers' + (f' for run {run_id}.' if run_id else '.'))
     for row in report['cleanup_commands']:
+        leases = recorded_leases(row['run_dir'])
+        unknown = ('it recorded no lease' if not leases else
+                   None if all(os.path.exists(path) for path in leases) else 'its recorded lease file is missing')
         if row['command']:
             out.append(f"Clean up run {row['run_id']}: {row['command']}")
-        elif not sealed(row['run_dir']) and not recorded_leases(row['run_dir']):
+        elif unknown and not sealed(row['run_dir']):
             folder = shlex.quote(row['run_dir'])
-            out.append(f"No command for run {row['run_id']}: it recorded no lease, so leftovers cannot tell whether it "
-                       f"is still going. `status --run {folder}` shows it; `cleanup --run {folder}` without --yes only "
-                       'reports.')
+            out.append(f"No command for run {row['run_id']}: {unknown}, so leftovers cannot tell whether it is still "
+                       f"going. `status --run {folder}` shows it; `cleanup --run {folder}` without --yes only reports.")
     for row in report['unclassified']:
         out.append('Not classified: ' + _describe(row) + f" ({row['reason']})")
     if report['active_resources']:

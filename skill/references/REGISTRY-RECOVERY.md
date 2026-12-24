@@ -216,10 +216,15 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" cleanup --run RUN [--yes] [--json]
 `leftovers` reads Docker and the run directories and changes nothing. It lists
 each labelled container and network with its name, state, age and run id when
 its run is sealed (`result.json` exists) or when no operation holds the lease of
-an unsealed run, which means its supervisor is gone. It tests the lease with a
-momentary shared probe and never creates or writes the lease file. Resources of
-an active run are counted, not listed. Resources labelled `none`, and resources
-whose run directory is not in `--results-dir`, appear under `unclassified`.
+an unsealed run: the lease that its stages recorded, else the one of
+`--lock-file`. Such a run is listed as `supervisor_gone`. That is certain only
+for a recorded lease whose file is still there. Otherwise the run may still be
+going under a lease that this test does not see: `status` then does not say that
+the supervisor is gone, and `leftovers` prints no `cleanup` command. `leftovers`
+tests a lease with a momentary shared probe and never creates or writes the
+lease file. Resources of an active run are counted, not listed. Resources
+labelled `none`, and resources whose run directory is not in `--results-dir`,
+appear under `unclassified`.
 
 `cleanup` without `--yes` prints what it would remove and changes nothing: no
 lease is taken and the registry is not reconciled. With `--yes` it:

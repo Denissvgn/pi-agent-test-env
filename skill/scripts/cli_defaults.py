@@ -394,34 +394,40 @@ def config_file(args, environ):
     return None, None
 
 
-def parse_policy(data, label):
-    """The resource policy in these bytes, validated; `label` says whose file it is."""
+def quoted_path(lab, path):
+    """The path of a resources file as a message quotes it."""
+    return json.dumps(lab.printable(str(path)), ensure_ascii=False)
+
+
+def parse_policy(data, label, named):
+    """The resource policy in these bytes, validated; `label` says whose file it is, `named` quotes its path."""
     if len(data) > FILE_LIMIT:
-        raise refusal(f'{label}: the resources file is larger than 64 KiB')
+        raise refusal(f'{label}: the resources file is larger than 64 KiB: {named}')
     try:
         return resources.validate_policy(json.loads(data.decode('utf-8')))
     except (ValueError, RecursionError, resources.AdmissionError) as exc:
-        raise refusal(f'{label}: the resources file is not a valid resource policy'
-                      + (f' ({exc.args[-1]})' if isinstance(exc, resources.AdmissionError) and exc.args else '')) from None
+        detail = f' ({exc.args[-1]})' if isinstance(exc, resources.AdmissionError) and exc.args else ''
+        raise refusal(f'{label}: the resources file is not a valid resource policy{detail}: {named}') from None
 
 
-def read_policy(path, label):
+def read_policy(lab, path, label):
     """The resource policy that a layer names, read once: (policy, SHA-256 of the bytes). A link is followed, as for a typed option."""
+    named = quoted_path(lab, path)
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_CLOEXEC', 0))
     except OSError:
-        raise refusal(f'{label}: resources names a file that cannot be read: {path}') from None
+        raise refusal(f'{label}: resources names a file that cannot be read: {named}') from None
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise refusal(f'{label}: resources is not a regular file: {path}')
+            raise refusal(f'{label}: resources is not a regular file: {named}')
         data = os.read(fd, FILE_LIMIT + 1)
         if len(data) == FILE_LIMIT + 1:
             data += os.read(fd, 1)
     except OSError:
-        raise refusal(f'{label}: the resources file cannot be read: {path}') from None
+        raise refusal(f'{label}: the resources file cannot be read: {named}') from None
     finally:
         os.close(fd)
-    return parse_policy(data, label), hashlib.sha256(data).hexdigest()
+    return parse_policy(data, label, named), hashlib.sha256(data).hexdigest()
 
 
 def require_named_file(args, environ):
@@ -435,10 +441,11 @@ def require_named_file(args, environ):
                       'Name an existing file with --config or PI_LAB_CONFIG, or leave both unset.')
 
 
-def check_project_resources(path):
+def check_project_resources(lab, path):
     """The resources file of a project file, read once: (path, policy, SHA-256). It lies inside the project, is opened
     without a link, and asks for no more of the host (CPUs, memory, PIDs, jobs, parallel build steps, host budget) than
     the built-in limits; build seconds are not compared. The policy that was checked is the one that is used."""
+    named = quoted_path(lab, path)
     root = Path(os.getcwd()).resolve()
     try:
         target = Path(path).resolve()
@@ -453,10 +460,10 @@ def check_project_resources(path):
             with os.fdopen(input_rules._open_below(root, target), 'rb') as source:
                 data = source.read(FILE_LIMIT + 1)
     except (OSError, RuntimeError):
-        raise refusal(f'{PROJECT_FILE}: the resources file cannot be read: {path}') from None
+        raise refusal(f'{PROJECT_FILE}: the resources file cannot be read: {named}') from None
     if not regular:
-        raise refusal(f'{PROJECT_FILE}: resources is not a regular file: {path}')
-    policy = parse_policy(data, PROJECT_FILE)
+        raise refusal(f'{PROJECT_FILE}: resources is not a regular file: {named}')
+    policy = parse_policy(data, PROJECT_FILE, named)
     ceiling = resources.DEFAULTS
     over = [f'{section}.{field}' for section, field in RESOURCE_LIMITS if policy[section][field] > ceiling[section][field]]
     over += [f'{section}.memory' for section in ('runtime', 'build')
@@ -537,10 +544,10 @@ def resolve(lab, keys, builtin, typed, *, args=None, environ=None, ignore=()):
     where = lambda key: (origins[ENVIRONMENT][key] if which[key] == ENVIRONMENT
                          else f'{LAYER_TEXT[which[key]].capitalize()} ({origins[which[key]].get(key, "")})')
     if which.get('resources') == PROJECT:
-        values['resources'], policy, digest = check_project_resources(values['resources'])
+        values['resources'], policy, digest = check_project_resources(lab, values['resources'])
         outcome.policy = (policy, digest)
     elif which.get('resources') in (USER, CONFIG, ENVIRONMENT):
-        outcome.policy = read_policy(values['resources'], where('resources'))
+        outcome.policy = read_policy(lab, values['resources'], where('resources'))
     for key in ('image', 'platform', 'profile', 'host_gateway', 'results_dir', 'network', 'session'):
         if key in values and which[key] not in (BUILT_IN, COMMAND):
             semantic(key, values[key], where(key))
