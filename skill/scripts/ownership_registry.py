@@ -725,6 +725,7 @@ class Registry:
         self.generation=str(uuid.uuid4());self.registry_id=hashlib.sha256(str(self.root).encode()).hexdigest()
         self.recover_sensitive=recover_sensitive;self.runroot=None;self.binding={};self.daemon=None
         self.seal=None # seals the run of this lease: called with the error that ended it, or None, before a proof lists its files
+        self.unseal=None # takes that back: called with the failure that kept the proof from being published
         self._write_lock=threading.RLock()
 
     def _paths(self,observe=False):
@@ -1005,8 +1006,12 @@ class Registry:
             try:self.compact()
             except RegistryError:pass
         if proof:
-            if self.seal is not None:self.seal(error)
-            application_owner_cleanup.finalize_current(self)
+            try:
+                if self.seal is not None:self.seal(error)
+                application_owner_cleanup.finalize_current(self)
+            except BaseException as failure: # here, before a held interrupt can take the place of the failure
+                if self.unseal is not None:self.unseal(failure)
+                raise
 
     def close_after(self,error):
         """The work under this lease ended early with `error`: publish the proof that its application helpers need.

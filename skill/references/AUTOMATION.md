@@ -90,7 +90,7 @@ code.
 | 11 | The saved environment is not confirmed for this session. | Stop. A person confirms it. |
 | 12 | The saved environment is broken. | Stop and report `reason` and `detail`. |
 | 70 | Internal error of the runner. | Stop and report it. Do not change the model or options to get past it. |
-| 130 | A signal stopped `ensure-image`, `doctor`, `preflight`, `cleanup` or `leftovers`. | Stop. The document, where there is one, has `status` `INTERRUPTED`. |
+| 130 | A signal stopped `ensure-image`, `doctor`, `preflight`, `cleanup` or `leftovers`, or arrived when a `run` was already complete. | Stop. The document, where there is one, has `status` `INTERRUPTED`; the one of a complete `run` has its result and its own `exit_code`. |
 
 A run that is signalled during a stage exits 2, not 130: its `status` is `INTERRUPTED`, its `verdict` is `cancelled`
 with attribution `operator`, and the exit code of the stage process is `termination.process_exit_code` (130).

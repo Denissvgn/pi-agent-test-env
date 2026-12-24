@@ -280,7 +280,7 @@ def nothing_left(root, record, labelled):
         return None
     return ('The run stays unsealed: ' + ('the record of its application helper allows no new file in it' if covered else
             'it cannot be told whether it had an application helper, whose record allows no new file in it')
-            + '. Start a new run instead.')
+            + '. If a new run is refused, REGISTRY-RECOVERY.md has the way out: "' + run_store.BLOCKED_LEASE + '".')
 
 
 def observe(run_id, root, results_dir, lock_file):

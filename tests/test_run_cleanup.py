@@ -632,7 +632,7 @@ class SupervisorHintTests(FakeDockerCase):
     def test_a_run_that_cleanup_cannot_seal_is_offered_it_only_while_a_managed_resource_is_left(self):
         attempt = self.running()
         run_id = attempt.record['run_id']
-        for covered, why in ((True, 'the record of its application helper allows no new file in it. Start a new run'),
+        for covered, why in ((True, 'the record of its application helper allows no new file in it. If a new run is refused, REGISTRY-RECOVERY.md'),
                              (None, 'it cannot be told whether it had an application helper')):
             with self.subTest(covered=covered), mock.patch.object(run_store, 'proof_binds', return_value=covered):
                 self.docker(down=False, containers=[], networks=[])

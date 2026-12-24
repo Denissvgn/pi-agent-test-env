@@ -280,8 +280,13 @@ that passed.
 
 The proof has limits. None is published when the copy of the project in the run directory ends up
 with a symbolic or hard link, a file that the group or others can write, a file over 16 MiB, more than
-4,096 entries or more than 256 MiB. Such a run ends as `FAIL` with this reason and blocks the lease as well: run
-such a project without a tool budget, or under a lease of its own.
+4,096 entries or more than 256 MiB. Such a run ends as `FAIL` with this reason, or stays `INTERRUPTED`, and blocks
+the lease as well: run such a project without a tool budget, or under a lease of its own.
+
+A runner that is killed between the seal and the proof leaves a `result.json` that says `PASS`, and a blocked lease.
+That result does not count: `status` and `runs list` show such a run as `RUNNING`, and `report`, `diff` and `apply`
+refuse it with `run-not-sealed`. A trial of a parallel experiment is shown so too until the experiment gives its
+lease back, because its proof is published then.
 
 Nothing repairs such a lease: `registry-recover` and `cleanup` are refused for the same reason, and
 `application-owner-recover` needs records that an ordinary run does not keep. Go on with a new lock file,
