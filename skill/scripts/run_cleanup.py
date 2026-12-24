@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -225,6 +226,37 @@ def _lease_path(value):
     return Path(value).expanduser().absolute()
 
 
+def abandoned(root):
+    """Whether it is known that nothing works on the unsealed run in `root`.
+
+    Only when a stage recorded the lease of the run and its file is still there: without it a free lease says nothing
+    about this run, whose supervisor may hold another one, or one whose file was moved. A supervisor that seals a result
+    has given the lease back and holds the run's control lock.
+    """
+    leases = recorded_leases(root)
+    return (bool(leases) and all(os.path.exists(path) and lease_held(path) is False for path in sorted(leases))
+            and lease_held(Path(root) / 'control.lock') is False and not sealed(root))
+
+
+def supervisor_gone(root, record):
+    """Whether `status` may say that no supervisor is left for the run that `record` still calls running."""
+    return record.get('status') == 'RUNNING' and run_identity(root) is not None and abandoned(root)
+
+
+def cleanup_command(root, lock_file):
+    """The shell command that removes what the run in `root` left behind, or None when it is not known that the run
+    is over or no one lease fits it.
+
+    The lease is the one that the run's stages recorded, else, for a sealed run, `lock_file`. It is always named, so
+    that the command does not take another one in a shell with other settings.
+    """
+    leases = recorded_leases(root) or {str(_lease_path(lock_file))}
+    if len(leases) != 1 or not (sealed(root) or abandoned(root)):
+        return None
+    return shlex.join(['python3', str(Path(__file__).resolve().parent / 'pi_lab.py'), 'cleanup', '--run', str(root),
+                       '--lock-file', leases.pop(), '--yes'])
+
+
 def observe(run_id, root, results_dir, lock_file):
     """Classify every labelled resource; read-only."""
     known = {run_id: root} if run_id and root is not None else {}
@@ -266,6 +298,9 @@ def cmd_leftovers(args):
     report = {'schema': 1, 'document_type': 'run_leftovers', 'status': 'OBSERVED', 'exit_code': 0,
               'run_id': run_id, 'run_dir': str(root) if root is not None else None,
               'results_dir': str(Path(args.results_dir).expanduser()), **observed,
+              'cleanup_commands': [{'run_id': run, 'run_dir': folder, 'command': cleanup_command(folder, args.lock_file)}
+                                   for run, folder in dict((row['run_id'], row['run_dir'])
+                                                           for row in observed['leftovers'] if row['managed']).items()],
               'scope': 'Read-only: Docker listings by run label and run directories; nothing was changed'}
     if args.json:
         print(json.dumps(report, indent=2))
@@ -276,6 +311,16 @@ def cmd_leftovers(args):
         out.append(_describe(row) + f" ({row['run_state']}{suffix})")
     if not report['leftovers']:
         out.append('No leftovers' + (f' for run {run_id}.' if run_id else '.'))
+    for row in report['cleanup_commands']:
+        leases = recorded_leases(row['run_dir'])
+        unknown = ('it recorded no lease' if not leases else
+                   None if all(os.path.exists(path) for path in leases) else 'its recorded lease file is missing')
+        if row['command']:
+            out.append(f"Clean up run {row['run_id']}: {row['command']}")
+        elif unknown and not sealed(row['run_dir']):
+            folder = shlex.quote(row['run_dir'])
+            out.append(f"No command for run {row['run_id']}: {unknown}, so leftovers cannot tell whether it is still "
+                       f"going. `status --run {folder}` shows it; `cleanup --run {folder}` without --yes only reports.")
     for row in report['unclassified']:
         out.append('Not classified: ' + _describe(row) + f" ({row['reason']})")
     if report['active_resources']:

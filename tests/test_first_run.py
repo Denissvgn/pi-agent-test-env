@@ -814,6 +814,103 @@ class RecipeCommands(Machine):
         self.assertNotIn(given, text)
 
 
+class AfterTheFirstRunTests(Machine):
+    """What is left of a first run: the saved defaults without the clone, a killed run, and a loopback address."""
+
+    def dry_run(self, skill, session):
+        done = self.pi('run', '--dry-run', '--session', session, '--project', str(self.project), '--plan', str(PLAN), skill=skill)
+        document = json.loads(done.stdout)
+        return document['run']['defaults']['keys']['resources'], document['limits']['resources_requested']
+
+    def test_the_saved_defaults_work_from_another_copy_when_the_first_one_is_gone(self):
+        first, second = self.top / 'first clone', self.top / 'second clone'
+        for copy in (first, second):
+            shutil.copytree(SKILL, copy, ignore=shutil.ignore_patterns('__pycache__'))
+        done = self.quickstart('--yes', skill=first)
+        session = session_of(done)
+        before_row, before = self.dry_run(first, session)
+        shutil.rmtree(first)
+        saved = json.loads((Path(self.environment['PI_LAB_CONFIG_DIR']) / 'defaults.json').read_text())
+        self.assertEqual(saved['resources'], 'bundled:low-impact')
+        self.assertNotIn('first clone', json.dumps(saved))
+        doctor = self.pi('doctor', '--format', 'json', skill=second)
+        self.assertNotIn('invalid-defaults', doctor.stdout)
+        row, after = self.dry_run(second, session)
+        self.assertEqual((after, row['sha256']), (before, before_row['sha256']))
+        self.assertEqual(row['value'], str(second / 'assets' / 'resources' / 'low-impact.json'))
+
+    def test_quickstart_refuses_the_loopback_addresses_that_env_save_refuses_and_no_others(self):
+        refused = ('http://127.0.0.1:9/v1', 'http://127.8.9.10:9/v1', 'http://localhost:9', 'http://LocalHost./v1',
+                   'https://localhost/v1', 'http://[::1]:9/v1', 'http://[::ffff:127.0.0.1]:9/v1', 'http://[::]:9/v1',
+                   'http://0.0.0.0:9/v1', 'http://2130706433:9/v1')
+        allowed = ('http://host.docker.internal:9/v1', 'http://model.localhost:9/v1', 'http://192.0.2.7:9/v1',
+                   'http://[2001:db8::7]:9/v1', 'http://model.example.test:9/v1')
+        for url in refused + allowed:
+            with self.subTest(url=url):
+                save = self.pi('env', 'save', '--base-url', url, '--model', 'my-model', '--no-verify', '--context-window', '8192',
+                               '--max-tokens', '64', code=None)
+                saved = json.loads(save.stdout)
+                done = self.pi('quickstart', '--base-url', url, '--format', 'json', code=None)
+                report = json.loads(done.stdout)
+                if url in refused:
+                    self.assertEqual((saved['reason'], report['reason']), ('base-url-loopback',) * 2, done.stderr)
+                    self.assertEqual((report['remedy'], done.returncode), (saved['next'], save.returncode))
+                    failure = json.loads(done.stderr)
+                    self.assertEqual((failure['message'], failure['remedy']), (saved['detail'], saved['next']))
+                    self.assertNotIn('confirm_command', report)
+                else:
+                    self.assertEqual((save.returncode, saved.get('saved')), (0, True), save.stdout)
+                    self.pi('env', 'clear')
+                    # Another saved environment may not be there: this one asks for the person, as before.
+                    self.assertEqual((done.returncode, report['reason']), (11, 'environment-needs-confirmation'), done.stderr)
+        self.assertEqual((self.server.keys, fake_docker.read_lines(self.state / 'used.jsonl')), ([], []))
+
+    def start_a_run_and_kill_its_supervisor(self, session, results):
+        """A real run whose agent container stays; the supervisor is killed by its process id."""
+        marker, docker = self.top / 'agent.pid', self.top / 'fake-bin' / 'docker'
+        real = docker.with_name('docker-stand-in')
+        docker.rename(real)
+        docker.write_text('#!/bin/sh\ncase " $* " in *" /opt/pi-lab/worker.py agent "*) '
+                          f'echo $$ > {shlex.quote(str(marker))}.new; /bin/mv {shlex.quote(str(marker))}.new '
+                          f'{shlex.quote(str(marker))}; exec /bin/sleep 300;; esac\nexec {shlex.quote(str(real))} "$@"\n')
+        docker.chmod(0o755)
+        process = subprocess.Popen(
+            [sys.executable, str(SKILL / 'scripts' / 'pi_lab.py'), 'run', '--session', session, '--project', str(self.project),
+             '--plan', str(PLAN), '--results-dir', str(results)],
+            env=self.environment, cwd=self.top, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait, 30)
+        self.addCleanup(process.kill)
+        deadline = time.monotonic() + 90
+        while not marker.exists():
+            self.assertIsNone(process.poll(), 'the run ended before its agent started')
+            self.assertLess(time.monotonic(), deadline, 'the agent did not start')
+            time.sleep(0.02)
+        sleeper = int(marker.read_text())
+        live = json.loads(self.pi('status', '--results-dir', str(results), '--format', 'json').stdout)
+        process.kill()
+        process.wait(30)
+        os.kill(sleeper, signal.SIGKILL)  # the stand-in of the agent container, which the supervisor no longer ends
+        docker.unlink()
+        real.rename(docker)
+        return live
+
+    def test_status_of_a_run_whose_supervisor_was_killed_says_so_and_its_command_cleans_up(self):
+        self.have(NAME + NEWEST, NEWEST)
+        session = 'pl-00000000000000aa'
+        self.pi('env', 'save', '--base-url', self.base, '--model', 'my-model', '--session', session)
+        results = self.top / 'my results'
+        live = self.start_a_run_and_kill_its_supervisor(session, results)
+        self.assertEqual((live['status'], live['supervisor_gone'], live['cleanup_command']), ('RUNNING', False, None))
+        text = self.pi('status', '--results-dir', str(results)).stdout
+        view = json.loads(self.pi('status', '--results-dir', str(results), '--format', 'json').stdout)
+        self.assertEqual((view['status'], view['sealed'], view['supervisor_gone']), ('RUNNING', False, True))
+        self.assertIn('\nSupervisor: gone. This run will not continue.\n', text)
+        self.assertIn(f'\nClean up: {view["cleanup_command"]}\n', text)
+        self.assertIn('RUN CLEANUP', self.shell(view['cleanup_command']).stdout)
+        after = json.loads(self.pi('status', '--results-dir', str(results), '--format', 'json').stdout)
+        self.assertEqual((after['sealed'], after['supervisor_gone'], after['cleanup_command']), (True, False, None))
+
+
 class MessageReferences(unittest.TestCase):
     """A message never sends its reader to a page or a section that is not there."""
     PAGE = re.compile(r'(?<![\w.-])((?:references/)?[A-Z][A-Z0-9-]*\.md)\b')

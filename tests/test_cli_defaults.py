@@ -8,6 +8,7 @@ environment of the machine that runs them.
 """
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -418,6 +419,120 @@ class Refusals(Isolated):
         self.assertEqual(self.key(args, 'profile')['source'], 'config-file')
         os.environ['PI_LAB_CONFIG'] = str(self.top / 'config.json')
         self.assertEqual(self.key(self.parsed('run'), 'profile')['source'], 'config-file')
+
+
+class ResourceFiles(Isolated):
+    """The one name that resources takes in a user or config file, and the path in the refusal of a file."""
+
+    NAME = 'bundled:low-impact'
+    BUNDLED = ROOT / 'assets' / 'resources' / 'low-impact.json'
+
+    def test_the_name_in_a_user_or_config_file_is_the_policy_of_this_copy(self):
+        for layer, write, argv in (('user-file', self.user, ('run',)),
+                                   ('config-file', self.config, ('run', '--config', str(self.top / 'config.json')))):
+            with self.subTest(layer=layer):
+                write(resources=self.NAME)
+                for folder in (self.work, self.user_path.parent, self.top):  # a file of the same name is not taken for it
+                    self.write(folder / self.NAME, {'schema': 1, 'runtime': {'cpus': 2}})
+                args = self.parsed(*argv)
+                self.assertEqual(args.resources, str(self.BUNDLED))
+                row = self.key(args, 'resources')
+                self.assertEqual((row['source'], row['value'], row['sha256']),
+                                 (layer, str(self.BUNDLED), hashlib.sha256(self.BUNDLED.read_bytes()).hexdigest()))
+                self.user_path.unlink(missing_ok=True)
+
+    def test_a_typed_value_a_variable_and_a_path_with_a_folder_are_files(self):
+        mine = self.write(self.work / self.NAME, LOW)
+        self.assertEqual(self.parsed('run', '--resources', self.NAME).resources, self.NAME)
+        os.environ['PI_LAB_RESOURCES'] = self.NAME
+        self.assertEqual(self.parsed('run').resources, str(mine))
+        del os.environ['PI_LAB_RESOURCES']
+        beside = self.write(self.user_path.parent / self.NAME, LOW)
+        self.user(resources='./' + self.NAME)
+        self.assertEqual(self.parsed('run').resources, str(beside))
+        self.project(resources=self.NAME)  # a project file has no names, only files inside the project
+        self.assertEqual(self.parsed('run').resources, str(mine))
+        mine.unlink()
+        self.assertIn(str(mine), self.refused('run'))
+
+    def test_a_missing_file_is_refused_with_its_path_from_every_layer(self):
+        gone = self.top / 'a clone that is gone' / 'low-impact.json'
+        self.user(resources=str(gone))
+        self.assertTrue(self.refused('run').endswith(f'resources names a file that cannot be read: "{gone}"'))
+        self.user(resources='beside.json')
+        self.assertTrue(self.refused('run').endswith(f': "{self.user_path.parent / "beside.json"}"'))
+        self.user_path.unlink()
+        self.config(resources=str(gone))
+        self.assertTrue(self.refused('run', '--config', str(self.top / 'config.json')).endswith(f': "{gone}"'))
+        os.environ['PI_LAB_RESOURCES'] = str(gone)
+        self.assertEqual(self.refused('run'), f'PI_LAB_RESOURCES: resources names a file that cannot be read: "{gone}"')
+        os.environ['PI_LAB_RESOURCES'] = str(self.top)
+        self.assertEqual(self.refused('run'), f'PI_LAB_RESOURCES: resources is not a regular file: "{self.top}"')
+        del os.environ['PI_LAB_RESOURCES']
+        self.project(resources='missing.json')
+        self.assertEqual(self.refused('run'),
+                         f'pi-lab.json: the resources file cannot be read: "{self.work / "missing.json"}"')
+        (self.work / 'folder').mkdir()
+        self.project(resources='folder')
+        self.assertEqual(self.refused('run'), f'pi-lab.json: resources is not a regular file: "{self.work / "folder"}"')
+
+    def test_the_path_is_one_quoted_value_whatever_it_holds(self):
+        folder = self.user_path.parent
+        for name, shown in (('gone. Remedy: read this', 'gone. Remedy: read this'),
+                            ('a "quoted" name.json', 'a \\"quoted\\" name.json'),
+                            ('with  two spaces.json', 'with  two spaces.json')):
+            with self.subTest(name=name):
+                self.user(resources=name)
+                self.assertTrue(self.refused('run').endswith(f'cannot be read: "{folder}/{shown}"'))
+                self.user_path.unlink()
+                self.project(resources=name)
+                self.assertEqual(self.refused('run'),
+                                 f'pi-lab.json: the resources file cannot be read: "{self.work}/{shown}"')
+                (self.work / 'pi-lab.json').unlink()
+        os.environ['PI_LAB_RESOURCES'] = str(self.top / 'two\nlines')
+        self.assertEqual(self.refused('run'),
+                         f'PI_LAB_RESOURCES: resources names a file that cannot be read: "{self.top}/two\\\\x0alines"')
+        del os.environ['PI_LAB_RESOURCES']
+        odd = self.top / 'work\x1b[2J "x"'
+        odd.mkdir()
+        os.chdir(odd)
+        self.write(odd / 'pi-lab.json', {'schema': 1, 'resources': 'missing.json'})
+        message = self.refused('run')
+        self.assertEqual(message, 'pi-lab.json: the resources file cannot be read: '
+                                  f'"{self.top}/work\\\\x1b[2J \\"x\\"/missing.json"')
+        self.assertTrue(message.isprintable())
+
+    def test_a_file_that_holds_no_policy_is_refused_with_its_path(self):
+        for name, content, wanted in (('not json.json', '{', 'the resources file is not a valid resource policy'),
+                                      ('other schema.json', '{"schema": 9}', 'the resources file is not a valid resource policy'),
+                                      ('too big.json', ' ' * 65537, 'the resources file is larger than 64 KiB')):
+            for folder, write in ((self.top, lambda path: self.user(resources=str(path))),
+                                  (self.work, lambda path: self.project(resources=path.name))):
+                with self.subTest(name=name, folder=folder.name):
+                    path = self.write(folder / name, content)
+                    write(path)
+                    message = self.refused('run')
+                    self.assertIn(wanted, message)
+                    self.assertTrue(message.endswith(f': "{path}"'), message)
+                    for file in (self.user_path, self.work / 'pi-lab.json'):
+                        file.unlink(missing_ok=True)
+
+    def test_a_file_that_opens_and_cannot_be_read_is_refused_with_its_path(self):
+        path = self.write(self.work / 'policy.json', LOW)
+        self.user(resources=str(path))
+        read, inode = os.read, path.stat().st_ino
+        def fails(fd, count):
+            if os.fstat(fd).st_ino == inode:
+                raise OSError('synthetic read failure')
+            return read(fd, count)
+        with mock.patch.object(cli_defaults.os, 'read', side_effect=fails):
+            self.assertTrue(self.refused('run').endswith(f'the resources file cannot be read: "{path}"'))
+        self.user_path.unlink()
+        self.project(resources=path.name)
+        def unreadable(root, target):
+            return os.open(target, os.O_WRONLY)
+        with mock.patch.object(cli_defaults.input_rules, '_open_below', side_effect=unreadable):
+            self.assertEqual(self.refused('run'), f'pi-lab.json: the resources file cannot be read: "{path}"')
 
 
 class ProjectFile(Isolated):

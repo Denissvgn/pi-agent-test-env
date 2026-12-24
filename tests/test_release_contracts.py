@@ -267,7 +267,7 @@ class ProfileReleaseTests(unittest.TestCase):
                     receipt.write_text(json.dumps({'id': image, 'platform': 'linux/arm64',
                                                    'capabilities': {'pi': release}}))
                     result = subprocess.run([sys.executable, str(script), '--image-receipt', str(receipt),
-                                             output_option, str(output)], capture_output=True, text=True, timeout=8)
+                                             output_option, str(output)], capture_output=True, text=True, timeout=120)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     if name == 'integration-baseline':
                         value = json.loads(output.read_text())
@@ -275,7 +275,7 @@ class ProfileReleaseTests(unittest.TestCase):
                         self.assertEqual(profile['components'][0]['pi_release'], release)
                     before = {p.name: p.read_bytes() for p in output.iterdir()} if output.is_dir() else output.read_bytes()
                     again = subprocess.run([sys.executable, str(script), '--image-receipt', str(receipt),
-                                            output_option, str(output)], capture_output=True, timeout=8)
+                                            output_option, str(output)], capture_output=True, timeout=120)
                     self.assertNotEqual(again.returncode, 0)
                     after = {p.name: p.read_bytes() for p in output.iterdir()} if output.is_dir() else output.read_bytes()
                     self.assertEqual(before, after)

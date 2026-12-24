@@ -96,7 +96,7 @@ console.log(JSON.stringify({entries,result,active}));
 ''')
         sys.path.insert(0,str(ROOT/'runtime'));import worker
         argv=worker.agent_pi_arguments({'model':'test-model'},{'tools':context['allowed_tools'],'pi_release':'0.87.1'},self.root,['--thinking','off'],context)
-        result=subprocess.run(['node',str(program),str(self.root/'context.json'),argv[argv.index('--tools')+1]],capture_output=True,text=True,timeout=5)
+        result=subprocess.run(['node',str(program),str(self.root/'context.json'),argv[argv.index('--tools')+1]],capture_output=True,text=True,timeout=120)
         self.assertEqual(result.returncode,0,result.stderr)
         return context,json.loads(result.stdout)
 

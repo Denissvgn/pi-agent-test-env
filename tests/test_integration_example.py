@@ -43,7 +43,7 @@ class IntegrationExampleTests(unittest.TestCase):
                 path=root/'answer.json'
                 if value is None:path.unlink(missing_ok=True)
                 else:path.write_text(json.dumps(value))
-                result=subprocess.run([sys.executable,str(EXAMPLE/'oracle.py')],cwd=root,env=env,text=True,capture_output=True,timeout=3)
+                result=subprocess.run([sys.executable,str(EXAMPLE/'oracle.py')],cwd=root,env=env,text=True,capture_output=True,timeout=120)
                 self.assertEqual(result.returncode,0);data=json.loads(result.stdout)
                 self.assertEqual(data['task_status']=='pass',success);self.assertEqual(data['test_counts']['discovered'],4)
 

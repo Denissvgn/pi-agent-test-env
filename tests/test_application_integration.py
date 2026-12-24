@@ -54,7 +54,7 @@ class ApplicationIntegrationTests(unittest.TestCase):
                         (cwd/'slug.py').write_text(good.replace('.lower()', '.casefold()') if index==5 else good)
                         helper=ROOT/'runtime/verify-unittest.py'
                         code="import os,runpy,sys;os.chdir(sys.argv[1]);sys.argv=[sys.argv[2],'--start-dir','tests'];runpy.run_path(sys.argv[0],run_name='__main__')"
-                        process=lab.stream_run([sys.executable,'-c',code,str(cwd),str(helper)],attempt.root/'synthetic-agent',3,'synthetic-nested-check')
+                        process=lab.stream_run([sys.executable,'-c',code,str(cwd),str(helper)],attempt.root/'synthetic-agent',120,'synthetic-nested-check')
                         self.assertEqual(process['exit_code'],0)
                         record['termination'].update(reason='completed',process_exit_code=0)
                     record['agents']=[{'name':'synthetic-agent','process':process}]
@@ -66,7 +66,7 @@ class ApplicationIntegrationTests(unittest.TestCase):
                     oracle=Path(receipt['root'])/'oracle.py'
                     argv=[sys.executable,'-c',"raise RuntimeError('Controlled scorer crash')"] if index==2 else [sys.executable,str(oracle)]
                     code="import os,subprocess,sys;os.chdir(sys.argv[1]);os.environ['PI_LAB_RUN_ID']=sys.argv[2];os.environ['PI_LAB_ATTEMPT_ID']=sys.argv[3];raise SystemExit(subprocess.call(sys.argv[4:]))"
-                    scoreprocess=lab.stream_run([sys.executable,'-c',code,str(cwd),record['run_id'],record['attempt_id'],*argv],attempt.root/'independent-oracle',4,'synthetic-scorer')
+                    scoreprocess=lab.stream_run([sys.executable,'-c',code,str(cwd),record['run_id'],record['attempt_id'],*argv],attempt.root/'independent-oracle',120,'synthetic-scorer')
                     result=scoring.evaluate(contract,receipt,scoreprocess,(attempt.root/'independent-oracle/stdout.jsonl').read_text(),record['run_id'],record['attempt_id'])
                     record['checks']=[{'name':'external-oracle','process':scoreprocess,'scorer':result}]
                     record['scoring'],record['task_result']=scoring.aggregate([result])

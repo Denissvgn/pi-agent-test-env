@@ -184,7 +184,7 @@ class OrderTests(QuickstartCase):
         self.assertIn(f'export PI_LAB_SESSION={session}', lines)
         self.assertIn('Run directory: /runs/demo', lines)
         written = json.loads(self.defaults_file().read_text())
-        self.assertEqual(written, {'schema': 1, 'image': 'pi-agent-tests:core-' + NEWEST, 'resources': LOW_IMPACT,
+        self.assertEqual(written, {'schema': 1, 'image': 'pi-agent-tests:core-' + NEWEST, 'resources': 'bundled:low-impact',
                                    'host_gateway': False})
         self.assertEqual(stat.S_IMODE(self.defaults_file().stat().st_mode), 0o600)
 
@@ -442,6 +442,17 @@ class JsonTests(QuickstartCase):
         self.assertEqual((document['status'], document['reason'], document['exit_code']), ('BLOCKED', 'missing-secret', 3))
         failure = json.loads(err)
         self.assertEqual((failure['reason'], failure['phase'], failure['exit_code']), ('missing-secret', 'key', 3))
+
+
+class HelpTests(unittest.TestCase):
+    def test_the_help_says_the_session_the_results_and_what_is_saved(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            lab.parser().parse_args(['quickstart', '--help'])
+        text = ' '.join(out.getvalue().split())
+        self.assertIn('Uses the session in PI_LAB_SESSION, or a new one that it prints.', text)
+        self.assertIn('Results go to the results_dir that `defaults show` prints.', text)
+        self.assertIn('After a passing run it saves image, resources and host_gateway to the user defaults file', text)
 
 
 class UserDefaultsTests(QuickstartCase):

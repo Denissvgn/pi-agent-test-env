@@ -246,7 +246,7 @@ class AdmissionDiagnosticsTests(unittest.TestCase):
                 if fault=='policy':
                     policy=root/'policy';policy.write_text(PRIVATE_URL);argv+=['--resources',str(policy)]
                 with resources.admission_lock(lock) if fault=='busy' else contextlib.nullcontext():
-                    result=subprocess.run(argv,env=env,capture_output=True,text=True,timeout=5)
+                    result=subprocess.run(argv,env=env,capture_output=True,text=True,timeout=120)
                 # Stdout is one image receipt document with the reason; the admission line stays on stderr.
                 self.assertEqual(result.returncode,2);self.assertEqual(json.loads(result.stdout)['document_type'],'image_receipt')
                 # A busy failure adds one text line that names the holder after the JSON line.

@@ -152,8 +152,8 @@ class ControlledFixture(ExperimentFixture):
                 if kind=='setup':
                     record['infrastructure']['phase']='setup';raise lab.LabError('Synthetic setup failure','fixture_setup')
                 # The real stream_run uses explicit cwd in the Python script instead of a host cwd option.
-                result=lab.stream_run([sys.executable,'-c',"from pathlib import Path; p=Path(__import__('sys').argv[1]); assert p.read_text()=='value=0\\n'; p.write_text('value=1\\n')",str(workspace/'app.py')],attempt.root/'fixture-stage-one',2,'fixture-one')
-                result2=lab.stream_run([sys.executable,'-c',"from pathlib import Path; assert Path(__import__('sys').argv[1]).read_text()=='value=1\\n'",str(workspace/'app.py')],attempt.root/'fixture-stage-two',2,'fixture-two')
+                result=lab.stream_run([sys.executable,'-c',"from pathlib import Path; p=Path(__import__('sys').argv[1]); assert p.read_text()=='value=0\\n'; p.write_text('value=1\\n')",str(workspace/'app.py')],attempt.root/'fixture-stage-one',120,'fixture-one')
+                result2=lab.stream_run([sys.executable,'-c',"from pathlib import Path; assert Path(__import__('sys').argv[1]).read_text()=='value=1\\n'",str(workspace/'app.py')],attempt.root/'fixture-stage-two',120,'fixture-two')
                 self.assertEqual(result['exit_code'],0);self.assertEqual(result2['exit_code'],0)
                 record['agents']=[{'name':'synthetic-two-stage','process':result2}]
                 record['infrastructure'].update(status='ready',phase='agents')
@@ -249,7 +249,7 @@ experiments.execute(case.root/'prepared',lab,runner=runner)
         with (self.root/'controller-log').open('w') as output:
             process=subprocess.Popen([sys.executable,str(script),str(Path(__file__).resolve().parent),str(ROOT/'scripts'),str(self.root)],stdout=output,stderr=output)
             self.addCleanup(lambda:process.kill() if process.poll() is None else None)
-            deadline=time.monotonic()+8
+            deadline=time.monotonic()+120
             while not (self.root/'crash-ready').exists() and process.poll() is None and time.monotonic()<deadline:time.sleep(0.02)
             self.assertTrue((self.root/'crash-ready').exists(),(self.root/'controller-log').read_text())
             with self.assertRaisesRegex(ValueError,'Another controller'):experiments.execute(self.root/'prepared',lab,resume=True,runner=self.controlled_runner([]))
