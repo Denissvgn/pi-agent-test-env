@@ -34,15 +34,16 @@ import test_run_cleanup as cleanup_fixtures
 REFUSING_DOCKER = '#!/bin/sh\necho "$@" >> "$(dirname "$0")/calls.log"\nexit 1\n'
 
 
-class OwnerProofAdviceTests(changes.Base):
-    """A run whose directory an owner proof covers: what the tool advises after it leaves the next run able to start."""
+class CoveredRun(changes.Base):
+    """A sealed run, a real lease with its registry, and the owner proof that `bind` publishes there for the run."""
+    docker = REFUSING_DOCKER
 
     def setUp(self):
         super().setUp()
         top = fixtures.isolate(self)
         tools = top / 'bin'
         tools.mkdir()
-        (tools / 'docker').write_text(REFUSING_DOCKER)
+        (tools / 'docker').write_text(self.docker)
         (tools / 'docker').chmod(0o755)
         self.docker_calls = tools / 'calls.log'
         patcher = mock.patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ.get('PATH', '/usr/bin:/bin')})
@@ -56,9 +57,6 @@ class OwnerProofAdviceTests(changes.Base):
         control.mkdir(parents=True, mode=0o700)
         controls.create(self.run_dir, self.workspace, 'check-1-oracle', 'check', None, control,
                         self.top / 'children' / stage_id, stage_id, 'pi-lab-fixture', str(self.lease))
-
-    def tearDown(self):
-        self.assertFalse(self.docker_calls.exists(), 'no command may reach docker')
 
     @contextlib.contextmanager
     def held(self, owner):
@@ -119,6 +117,13 @@ class OwnerProofAdviceTests(changes.Base):
         except resources.AdmissionError as exc:
             self.assertEqual(exc.reason, 'host-registry-unsafe')
             return False
+
+
+class OwnerProofAdviceTests(CoveredRun):
+    """A run whose directory an owner proof covers: what the tool advises after it leaves the next run able to start."""
+
+    def tearDown(self):
+        self.assertFalse(self.docker_calls.exists(), 'no command may reach docker')
 
     def test_the_proof_covers_every_file_of_the_run_so_no_file_may_come_or_go(self):
         # Why the tool gives no advice that touches such a run: a file added to it, or removed from it, stops every

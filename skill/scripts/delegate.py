@@ -166,7 +166,7 @@ def delegate(lab, args, document: dict) -> int:
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             run_changes.show(lab, argparse.Namespace(**vars(selected), project=str(project),
-                                                     patch=str(root / PATCH_FILE), stat=False), {})
+                                                     patch=str(root / PATCH_FILE), stat=False), {}, own_patch=True)
     except LabError as exc:
         if exc.reason == 'project-changed' and not (args.apply and result.get('status') == 'PASS'):
             lab.emit_failure(exc, outcome=document['outcome'], exit_code=code)  # the run's outcome and exit code stand; there is no patch

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import uuid
 
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parent / 'skill'
@@ -21,6 +22,7 @@ import cli_defaults  # noqa: E402
 import image_contract  # noqa: E402
 import lab_env  # noqa: E402
 import pi_lab as lab  # noqa: E402
+import run_cleanup  # noqa: E402
 import secret_store  # noqa: E402
 import test_quickstart  # noqa: E402
 import test_run_cleanup  # noqa: E402
@@ -115,6 +117,15 @@ def input_file(path):
     return failure(lab.LabError('plan', 'invalid-plan', lab.input_file_remedy('invalid-plan', exc)))
 
 
+def lease_of_the_run(path):
+    """A run that names its lease, and a cleanup that was given another one."""
+    run = Path(tempfile.mkdtemp(dir=path.parent))
+    (run / 'identity.json').write_text(json.dumps({'run_id': str(uuid.uuid4())}))
+    (run / 'stages/one').mkdir(parents=True)
+    (run / 'stages/one/descriptor.json').write_text(json.dumps({'admission_lock_file': str(path)}))
+    return raised(run_cleanup.cmd_cleanup, argparse.Namespace(run=str(run), results_dir=str(run.parent), lock_file=str(run / 'lease')))
+
+
 # What is printed for a path: (the text, what is before the path in it).
 PLACES = {
     'secret store that cannot be read': (lambda path: failure(secret_store._unreadable(path, DENIED, True)), 'chmod 700 '),
@@ -128,6 +139,7 @@ PLACES = {
     'results directory': (unreadable_results, 'chmod u+rwx '),
     'tool of an image': (image_remedy, 'chmod a+rx '),
     'plan file': (input_file, 'the plan file ('),
+    'lease of the run': (lease_of_the_run, 'Repeat with --lock-file '),
 }
 
 

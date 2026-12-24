@@ -1,0 +1,6 @@
+kind: fixed
+`cleanup`, `diff`, `report`, `steer`, `extend-budget` and `patch-session` on a finished run no longer stop later runs from starting. When an owner proof covers a run directory (a run with an application helper, such as native tool budgets), or when that cannot be told, `cleanup --yes` still removes the containers and networks, but adds nothing to the directory: the receipt is `RUN_ID.cleanup.json` beside it, and a run without a sealed result is not sealed (`finalization` is `deferred`, reason `run-owner-proof`). `cleanup` prints the path of its receipt and gives it as `receipt` in the JSON document. `steer`, `extend-budget` and `patch-session` refuse such a run after its end, with `invalid-stage-control`, before they record anything in it.
+
+`diff --patch` and `report --output` refuse a file inside any run directory with `output-invalid`; until now `diff` accepted every place, and `report` refused only the run that it reports. If a script writes one of these files into a run directory, give it a path outside, for example beside the run directory.
+
+The hint of a `cleanup` that needs another lease quotes the path of the lock file, so that nothing in the path can run as a command when the hint is pasted. `HARNESSES.md` says how to find and remove what runs under the earlier state directory name left in Docker.

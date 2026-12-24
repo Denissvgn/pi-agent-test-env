@@ -97,6 +97,16 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" status --run "$R/RUN_ID"
 PI_LAB_STATE_DIR="$HOME/.local/state/pi-agentic-development" python3 "$SKILL_DIR/scripts/pi_lab.py" env status --session SESSION
 ```
 
+`leftovers` and `cleanup` also use the current directory unless they are given the earlier
+one. This lists the containers and networks of earlier runs, changes nothing, and prints the
+command that removes them for each run that is known to be over. Containers of releases before
+4.11.0 carry no run label, so it does not list them; look for those with `docker ps -a`.
+
+```bash
+S="$HOME/.local/state/pi-agentic-development"
+python3 "$SKILL_DIR/scripts/pi_lab.py" leftovers --results-dir "$S/runs" --lock-file "$S/operation.lock"
+```
+
 - Configuration directory: with only the earlier `environment` directory it stays in use.
   With both, the current one is used; `PI_LAB_CONFIG_DIR` naming the earlier `environment`
   directory reaches the environment saved there.

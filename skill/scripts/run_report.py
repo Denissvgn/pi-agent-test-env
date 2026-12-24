@@ -149,11 +149,7 @@ def plan_access(lab, root: Path, result: dict):
 
 
 def write_output(lab, root: Path, name: str, markdown: str) -> Path:
-    path = Path(name).expanduser()
-    path = path.parent.resolve() / path.name
-    if path.is_relative_to(root.resolve()):
-        raise LabError(f'The report file would be inside the run directory: {lab.printable(str(path))}', 'output-invalid',
-                       'Choose a file outside the run directory.')
+    path = run_changes.output_path(lab, root, name, 'report')
     try:
         file = open(path, 'x', encoding='utf-8')
     except FileExistsError:

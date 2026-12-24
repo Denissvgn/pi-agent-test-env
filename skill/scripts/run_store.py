@@ -392,12 +392,13 @@ def _read_registry(lease):
         return 'unknown', type(exc).__name__
 
 
-def proof_binds(root):
+def proof_binds(root, lease=None):
     """Whether an owner proof covers the run directory `root`: True, False, or None when that cannot be told.
 
     Such a proof records every file of the directory, and every later run under its lease refuses to start
     once one of them was added, changed or removed. It belongs to an application-helper record of the
-    registry of a lease that a stage of the run names. Nothing is created or changed."""
+    registry of a lease that a stage of the run names, or of `lease`, for a caller that knows one: a run
+    without a stage names none. Nothing is created or changed."""
     try:
         fd = os.open(os.path.realpath(root), os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
@@ -410,7 +411,8 @@ def proof_binds(root):
         return None
     import ownership_registry
     here = os.path.realpath(root)
-    for lease in sorted({os.path.realpath(value['admission_lock_file']) for value in found}):
+    leases = [value['admission_lock_file'] for value in found] + ([lease] if lease is not None else [])
+    for lease in sorted({os.path.realpath(path) for path in leases}):
         registry = Path(lease + '.registry')
         if not _present(registry):
             continue

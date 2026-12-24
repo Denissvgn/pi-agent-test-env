@@ -230,6 +230,12 @@ that is why step 3 comes first and reads the reason. `report`, `diff` and `apply
 with `run-not-sealed`. `cleanup` selects only the managed containers and networks of the run it is given, but its
 admission, like a run's, first removes what dead runs left under the same lease. The run directory stays.
 
+With `--yes`, `receipt` in the document is the path of the file that holds the same document: `cleanup.json` in the run
+directory. When an owner proof covers the run directory (a run with an application helper), or whether one does cannot be
+told, it is `RUN_ID.cleanup.json` beside the run directory instead, because later runs refuse to start once a file is
+added there. For the same reason such a run is then not sealed: `status` is `CLEANED`, and `finalization` has `action`
+`deferred` and `reason` `run-owner-proof`. Without `--yes`, `receipt` is `null`.
+
 `cleanup` and `leftovers` are experimental ([EXPERIMENTAL.md](EXPERIMENTAL.md)). [CLEANUP.md](CLEANUP.md) covers the
 rest of what the runner keeps on the host.
 

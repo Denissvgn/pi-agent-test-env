@@ -3270,6 +3270,9 @@ def cmd_status(args):
 
 def audited_command(args,kind,function):
     runroot=find_run_dir(args)
+    if (runroot/'result.json').exists() and run_store.proof_binds(runroot) is not False:
+        # The record of the request goes into the run directory, which later runs check when an owner proof covers it.
+        raise LabError('The run has ended, so none of its stages takes a command', 'invalid-stage-control')
     try:
         desc,state=controls.resolve(runroot,getattr(args,'stage',None));desc={**desc,'segment_id':state.get('segment_id',desc['segment_id'])}
     except (OSError,ValueError,controls.ControlError):
