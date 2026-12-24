@@ -49,6 +49,23 @@ values are smaller: the call forecast reserves one write call per secret byte,
 and `max_secret_bytes` plus store depth plus 7 must fit within both
 `max_mutating_calls` (at most 4096) and the 1 MiB native report (4064 calls).
 
+The command line does not use this SDK, and it has no registration command.
+
+The pure [registration trace validator](../scripts/operation_sdk/secret_registration_contract.py)
+checks bounded create-only observation models against independent expectations,
+including partial writes, persistence, ambiguous descriptor closure and separate
+receiver acceptance. It performs no filesystem operation. Passing a model does
+not establish native observations, credential delivery or operational authority.
+
+The experimental [create-only primitive](../scripts/operation_sdk/secret_registration_primitive.py)
+provides explicit borrowed-FD mechanics behind the policy-gated
+`secret_register_create_only_v1` operation. It requires an existing private
+store, independent caller authority and coordination, and complete
+call/FD/control budgets before lookup. Its fixed POSIX adapter retains
+individual C-library returns, including interrupted close, without retries.
+Fresh synthetic macOS and Linux checks do not qualify real credentials, crash
+durability, IPC or a deployment.
+
 ## Trust and loading
 
 The application must first trust the consumer bootstrap independently. Executing

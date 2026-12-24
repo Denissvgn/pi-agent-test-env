@@ -174,6 +174,128 @@ exports `PI_LAB_SESSION`, the run directory and the next commands. It says which
 saved default named before, when it was another one, and when `PI_LAB_IMAGE` or a config
 file still sets another image for later commands.
 
+## The first run, one step at a time
+
+`quickstart` does the steps below in one command. Do them one by one to see each result, or to choose the model
+limits, the image or the resource policy yourself. They build the image of the qualified Pi release, 1.5.2; without
+`--pi-version`, `quickstart` takes the newest reviewed one, 1.11.0. Keep one terminal for all of them, and go on only
+after a command succeeded.
+
+### Look at the plan
+
+`SKILL_DIR` is the folder that holds `SKILL.md`; in a clone of the repository it is `skill`:
+
+```bash
+export SKILL_DIR="$(pwd)/skill"
+python3 "$SKILL_DIR/scripts/pi_lab.py" validate-plan \
+  --plan "$SKILL_DIR/assets/python-feature.plan.json"
+```
+
+This works offline: it starts no container and contacts no model. Read the
+[specification](../examples/python-project/SPEC.md) and the [plan](../assets/python-feature.plan.json). The task is to
+write `slugify` without changing the specification or the tests.
+
+### Save the model server
+
+A session ID says for which terminal or conversation you confirmed the server:
+
+```bash
+export PI_LAB_SESSION=$(python3 "$SKILL_DIR/scripts/pi_lab.py" env new-session)
+python3 "$SKILL_DIR/scripts/pi_lab.py" env status
+```
+
+`no-environment` (exit 10) is the expected answer on a fresh install. `needs-confirmation` (11) shows settings that
+were saved earlier: review them, and to use them again run `env confirm` and go on with the image:
+
+```bash
+python3 "$SKILL_DIR/scripts/pi_lab.py" env confirm
+```
+
+For a new server, name both routes to it. This example is for Docker Desktop and a server on port 8000:
+
+```bash
+HOST_BASE_URL='http://127.0.0.1:8000/v1'
+CONTAINER_BASE_URL='http://host.docker.internal:8000/v1'
+python3 "$SKILL_DIR/scripts/pi_lab.py" env discover --base-url "$HOST_BASE_URL"
+```
+
+The host route is for discovery and health checks, the container route is the one that Pi uses. For Linux and for a
+server in a container see [Separate host discovery and child serving routes](#separate-host-discovery-and-child-serving-routes).
+If the server needs a key, and `PI_API_KEY` is neither exported nor stored, store it in your own terminal (hidden
+input) and repeat the discovery:
+
+```bash
+python3 "$SKILL_DIR/scripts/pi_lab.py" secrets set PI_API_KEY
+```
+
+Take an exact model ID from the discovery. `32768` and `4096` are examples, not detected values: write the context
+that your server loaded, and a reply cap below it.
+
+```bash
+PI_MODEL='replace-with-an-exact-model-id-from-discovery'
+python3 "$SKILL_DIR/scripts/pi_lab.py" env save \
+  --base-url "$CONTAINER_BASE_URL" --host-base-url "$HOST_BASE_URL" \
+  --model "$PI_MODEL" --context-window 32768 --max-tokens 4096
+```
+
+You can leave out `--host-base-url` for `host.docker.internal`, and both limits when the server reports the context of
+the model; the command prints what it chose and why. For a server without a key add `--no-auth`. `env save` checks the
+model list and one small chat request, and confirms the settings for this session. `ready` (0) means that the
+environment can be used, `broken` (12) that it needs repair first. Keys stay out of plans and chat.
+
+### Get the image
+
+```bash
+python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image \
+  --pi-version 1.5.2 --policy auto \
+  --resources "$SKILL_DIR/assets/resources/low-impact.json" \
+  --receipt "$HOME/pi-core-image.json"
+```
+
+`auto` checks the image `pi-agent-tests:core-1.5.2` when it is there, and builds it when it is not or does not fit.
+`--policy reuse` never builds. Before you reuse an image, be sure that you trust where it comes from: the check runs
+programs of the image. `--pi-version` holds for both: an image that carries another Pi release is not reused.
+Leave `--platform` out: the platform is then the one of your Docker daemon.
+[RESOURCES.md](RESOURCES.md) explains the low-impact policy, which also limits the build.
+
+### State the choices once
+
+The image, the resource policy and the session can be stated once, so that no later command needs an option for them.
+The built-in image name is the one of the newest reviewed release, 1.11.0, so a run on 1.5.2 has to name its image:
+
+```bash
+printf '{"schema": 1, "image": "%s", "resources": "%s"}\n' pi-agent-tests:core-1.5.2 bundled:low-impact > "$HOME/pi-lab-defaults.json"
+export PI_LAB_CONFIG="$HOME/pi-lab-defaults.json"
+python3 "$SKILL_DIR/scripts/pi_lab.py" defaults show
+```
+
+To keep these defaults for every terminal, save the file as `defaults.json` in the directory of the saved environment
+(the directory of the path that `env path` prints) instead of naming it with `PI_LAB_CONFIG`. `defaults show` prints
+every default and where it comes from; [Defaults from files and the environment](SECURITY.md#defaults-from-files-and-the-environment)
+has the order and the rules.
+
+### Test the tools, then run the task
+
+Run these one after the other. `doctor` checks what is there, `preflight` whether a container reaches the model
+server, and `smoke` makes real model calls and checks that the model reads, writes and runs a command with the tools:
+
+```bash
+python3 "$SKILL_DIR/scripts/pi_lab.py" doctor
+python3 "$SKILL_DIR/scripts/pi_lab.py" preflight
+python3 "$SKILL_DIR/scripts/pi_lab.py" smoke
+```
+
+Then run the implementer, the read-only reviewer and the independent check:
+
+```bash
+python3 "$SKILL_DIR/scripts/pi_lab.py" run \
+  --project "$SKILL_DIR/examples/python-project" \
+  --plan "$SKILL_DIR/assets/python-feature.plan.json"
+```
+
+The starter project stays unchanged. The plan allows up to 20 minutes for the implementation, 10 for the review and 5
+for the check; how long it takes depends on your model and server.
+
 ## Generating a plan
 
 `init-plan` writes a validated plan for a project instead of editing a copied
