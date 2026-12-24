@@ -10,7 +10,7 @@ which know their own reason code.
 """
 from __future__ import annotations
 
-import shlex
+import untrusted
 
 SCHEMA = 1
 GUIDE = 'references/IMAGE-CONTRACT.md'
@@ -111,7 +111,7 @@ def evaluate(image, other=None):
 
     caller_paths = {key: _path(tool) for key, tool in on_path.items()}
     failures, paths = _tool_failures(seen, caller_paths)
-    remedy = REMEDIES['tools-any-uid'] + ''.join(f' chmod a+rx {shlex.quote(path)}.' for path in paths[:3])
+    remedy = REMEDIES['tools-any-uid'] + ''.join(f' chmod a+rx {untrusted.shell_quote(path)}.' for path in paths[:3])
     clauses.append(_clause('tools-any-uid', miss + failures, 'every tool is readable and executable by every user', remedy))
 
     failures = [f'a file could be created in {place} (uid {uid})'

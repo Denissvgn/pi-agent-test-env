@@ -20,7 +20,6 @@ import os
 from pathlib import Path
 import platform
 import re
-import shlex
 import shutil
 import signal
 import stat
@@ -71,7 +70,7 @@ import no_redirects
 import pi_contract
 import release_contracts
 import untrusted
-from untrusted import json_text, printable, printable_line, printable_lines
+from untrusted import json_text, printable, printable_command, printable_line, printable_lines, shell_quote
 from diagnostics import ENVIRONMENT_STATE_CODES, LabError, classify_docker_error, failure_text, first_line, remedy
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1098,7 +1097,7 @@ def input_file_remedy(code: str, exc: OSError) -> str:
         return ''
     option, what, way = INPUT_FILES[code]
     if isinstance(exc, PermissionError):
-        named = f' ({shlex.quote(str(exc.filename))})' if exc.filename else ''
+        named = f' ({shell_quote(exc.filename)})' if exc.filename else ''
         return f'Give yourself read access to the {what} file{named} with chmod u+r, or pass another file with {option}. {way}'
     return f'Pass the path of an existing {what} file with {option}. {way}'
 
@@ -3062,7 +3061,7 @@ def find_run_dir(args) -> Path:
         runs = []
     except OSError as exc:  # not "no runs": the folder is there and cannot be looked at
         raise LabError(f'The results directory cannot be read: {results}: {exc.strerror or type(exc).__name__}', 'run-not-found',
-                       'Give yourself access to the results directory: chmod u+rwx ' + shlex.quote(str(results))
+                       'Give yourself access to the results directory: chmod u+rwx ' + shell_quote(results)
                        + ', or pass --results-dir with the directory that holds runs.') from None
     if runs:
         return runs[-1]
@@ -3148,21 +3147,21 @@ def status_view(args) -> tuple[dict, list[str]]:
             'labelled_resources': labelled, 'supervisor_gone': gone, 'cleanup_command': cleanup,
             'parent_budget': None, 'native_tool_budget': None, 'native_tool_budget_error': None, 'budget_commands': [],
             'telemetry': None, 'stderr_tail': []}
-    out, tail = [], []
+    out = []
     out.append("=== PI RUN STATUS ===")
-    out.append(f"Run Directory: {runroot}")
+    out.append(f"Run Directory: {printable(str(runroot))}")
     out.append(f"Overall Status: {summary.get('status', 'UNKNOWN')} (Started: {summary.get('started_at', 'unknown')})")
     out.extend(outcomes.verdict_lines(summary))
     if gone:
         out.append('Supervisor: gone. This run will not continue.')
         if cleanup:
-            out.append(f'Clean up: {cleanup}')
+            out.append(f'Clean up: {printable_command(cleanup)}')
     if summary.get('reason'):
         out.append(f"Blocked Reason: {summary['reason']}")
         out.append(f"Remedy: {summary.get('remedy', '')}")
     out.append(f"Host Architecture: {host_info.get('native_platform', 'unknown')} (Selected: {host_info.get('selected_platform', 'unknown')})")
-    out.append(f"Image: {summary.get('image', {}).get('reference', 'unknown')}")
-    out.append(f"Active Stage: {stage_label} (Status: {active.get('status', 'running')}, Exit: {active.get('exit_code', '-')})")
+    out.append(f"Image: {printable(str(summary.get('image', {}).get('reference', 'unknown')))}")
+    out.append(f"Active Stage: {printable(str(stage_label))} (Status: {active.get('status', 'running')}, Exit: {active.get('exit_code', '-')})")
     out.append(__import__('run_cleanup').labelled_line(labelled))
     if desc and (controls.budget_path(runroot,desc)).exists():
         budget=controls.read(controls.budget_path(runroot,desc))
@@ -3191,7 +3190,7 @@ def status_view(args) -> tuple[dict, list[str]]:
             view['budget_commands'].append({'id': update['id'], 'status': update['status']})
     if heartbeat:
         out.append("--- Live Telemetry (reported by the child; untrusted) ---")
-        out.append(f"Heartbeat Status: {heartbeat.get('status', 'unknown')}")
+        out.append(f"Heartbeat Status: {printable(str(heartbeat.get('status', 'unknown')))}")
         turn = heartbeat.get('turn', 0)
         max_turns = heartbeat.get('max_turns', '?')
         out.append(f"Turns: {turn} / {max_turns}")
@@ -3199,14 +3198,14 @@ def status_view(args) -> tuple[dict, list[str]]:
         max_tokens = heartbeat.get('max_total_tokens', '?')
         out.append(f"Tokens: {tokens} / {max_tokens}")
         usage=heartbeat.get('usage',{}).get('categories',{})
-        if usage:out.append('Reported usage: '+', '.join(f'{name}={value.get("reported") if value.get("reported") is not None else "unknown"}' for name,value in usage.items()))
+        if usage:out.append('Reported usage: '+', '.join(f'{printable(name)}={value.get("reported") if value.get("reported") is not None else "unknown"}' for name,value in usage.items()))
         elapsed = heartbeat.get('elapsed_seconds', 0)
         timeout = heartbeat.get('timeout_seconds', '?')
         out.append(f"Elapsed: {elapsed}s / {timeout}s")
-        out.append(f"Last Tool: {heartbeat.get('last_tool') or 'none'}")
+        out.append(f"Last Tool: {printable(heartbeat.get('last_tool') or 'none')}")
         if heartbeat.get('recent_tools'):
-            out.append(f"Recent Tools: {', '.join(str(x)[:100] for x in heartbeat['recent_tools'][:5])}")
-        out.append(f"Container Architecture: {heartbeat.get('container_arch', 'unknown')}")
+            out.append(f"Recent Tools: {', '.join(printable(str(x)[:100]) for x in heartbeat['recent_tools'][:5])}")
+        out.append(f"Container Architecture: {printable(str(heartbeat.get('container_arch', 'unknown')))}")
         warnings = budget_warnings(heartbeat)
         out.extend(warnings)
         # Observed, from the child's own clock: never negative, and null when the stamp is missing or ahead of ours.
@@ -3229,10 +3228,11 @@ def status_view(args) -> tuple[dict, list[str]]:
             log.seek(max(0, fpath.stat().st_size - STDERR_TAIL_BYTES))
             lines = log.read().decode('utf-8', 'replace').splitlines()
         if lines:
-            out.append(f"--- Tail of {stage_label}/stderr.log (last 5 lines) ---")
-            tail = [line[:300] for line in lines[-5:]]
-            view['stderr_tail'] = tail
-    return view, [*map(printable, out), *map(printable_line, tail), "====================="]
+            out.append(f"--- Tail of {printable(str(stage_label))}/stderr.log (last 5 lines) ---")
+            out.extend(line[:300] for line in lines[-5:])
+            view['stderr_tail'] = [line[:300] for line in lines[-5:]]
+    out.append("=====================")
+    return view, [printable_line(line) for line in out]
 
 
 def print_status(view: dict, lines: list[str], args) -> None:

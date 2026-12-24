@@ -233,6 +233,8 @@ class StopTests(QuickstartCase):
         code, out, err = self.quickstart('--base-url', BASE, '--yes')
         self.assertIn('model a, model\\xa0a', err)
         self.assertNotIn('\x1b', out + err)
+        code, out, err = self.quickstart('--base-url', BASE, '--yes', '--model', 'model\u3000a')
+        self.assertIn('does not list the model model\\u3000a; it lists model a, model\\xa0a', err)
 
     def test_environment_without_a_saved_one_or_a_base_url(self):
         code, out, err = self.quickstart('--yes')

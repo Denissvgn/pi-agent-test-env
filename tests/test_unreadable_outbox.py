@@ -212,6 +212,19 @@ class Heartbeat(Limited):
         self.assertIn('größe 漢字', text)
         self.assertEqual((telemetry['last_tool'], telemetry['status']), (ESCAPES, 'a\nVerdict: pass'))
 
+    def test_a_remedy_is_a_line_of_text_and_a_name_is_not(self):
+        path = self.run_root / 'summary.json'
+        before = path.read_bytes()
+        self.addCleanup(path.write_bytes, before)
+        remedy = f'{LANGUAGES}\t\x1b[2J'
+        path.write_text(json.dumps({**json.loads(before), 'reason': 'docker-error', 'remedy': remedy,
+                                    'image': {'reference': 'image\xa0a'}}))
+        with self.placed(lambda path: path.write_text(json.dumps(heartbeat(self.desc, last_tool='tool\xa0a')))):
+            text, _ = self.shown()
+        self.assertIn(f'\nRemedy: {LANGUAGES}    \\x1b[2J\n', text)
+        self.assertIn('\nImage: image\\xa0a\n', text)
+        self.assertIn('\nLast Tool: tool\\xa0a\n', text)
+
     def test_half_of_a_character_is_shown_as_an_escape(self):
         with self.placed(lambda path: path.write_bytes(with_raw(self.desc, 'last_tool', b'"\\ud800"'))):
             text, telemetry = self.shown()
@@ -290,6 +303,16 @@ class Reader(unittest.TestCase):
                     untrusted.loads(body, depth)
         self.assertEqual(untrusted.loads('{"a": "' + '[' * 1000 + '\\"["}'), {'a': '[' * 1000 + '"['})
 
+    def test_brackets_in_strings_with_escapes_are_text(self):
+        many = '[' * 1000
+        for value in ({'a': '"' + many}, {'a': many + '"' + many, 'b': '"'}, {'a': '\\', 'b': many}, {'a': '\\"' + many},
+                      {'a': '\\\\', 'b': many + '\\'}, {'a\\': '\\"\\', 'b"': many}):
+            with self.subTest(value=[text[:9] for text in value.values()]):
+                self.assertEqual(untrusted.loads(json.dumps(value)), value)
+                text = json.dumps(value)[:-1] + ', "c": ' + '[' * 100 + ']' * 100 + '}'
+                with self.assertRaises(ValueError):
+                    untrusted.loads(text)
+
     def test_the_limit_of_nesting_takes_no_more_memory_than_the_text(self):
         # In a process of its own: what the parser of the standard library needs is the measure.
         code = '''
@@ -347,6 +370,14 @@ for name, text in (('letters', head + 'QUJD' * count + '"]}'), ('quotes', head +
         names = ['a b', 'a\xa0b', 'a\u3000b', 'a\u200cb', 'a\u200db', 'a\tb', 'a\nb', 'ab']
         shown = [untrusted.printable(name) for name in names]
         self.assertEqual(shown, ['a b', 'a\\xa0b', 'a\\u3000b', 'a\\u200cb', 'a\\u200db', 'a\\x09b', 'a\\x0ab', 'ab'])
+
+    def test_a_model_that_is_no_longer_listed_is_named_in_full(self):
+        endpoint = {'base_url': 'http://127.0.0.1:9/v1', 'model': 'model\xa0a\x1b[2J', 'api_key_env': 'PI_API_KEY'}
+        with mock.patch.object(lab.lab_env, 'http_json', return_value={'data': [{'id': 'model a'}]}), \
+                mock.patch.dict(os.environ, {'PI_API_KEY': 'fixture-key-' + 'x' * 24}), \
+                self.assertRaises(lab.lab_env.EnvError) as caught:
+            lab.lab_env.health_check(endpoint)
+        self.assertIn('Model model\\xa0a\\x1b[2J is no longer listed', str(caught.exception))
 
     def test_notes_and_failures_are_lines_of_text(self):
         def printed(call, *values):

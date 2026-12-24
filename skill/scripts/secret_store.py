@@ -14,12 +14,12 @@ import hashlib
 import os
 from pathlib import Path
 import re
-import shlex
 import stat
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'runtime'))
 import key_rules
+import untrusted
 
 NAME_RE = re.compile(r'[A-Z_][A-Z0-9_]*')
 MAX_LEN = 4096
@@ -128,7 +128,7 @@ def _unreadable(path: Path, exc: OSError, folder: bool = False) -> SecretError:
     if isinstance(exc, PermissionError):
         mode = '700' if folder else '600'
         return SecretError(message, remedy=f'Give yourself access to {"the folder" if folder else "the key file"}: '
-                                           f'chmod {mode} {shlex.quote(str(path))}')
+                                           f'chmod {mode} {untrusted.shell_quote(path)}')
     return SecretError(message)
 
 
@@ -137,7 +137,7 @@ def _cannot_change(path: Path, exc: OSError) -> SecretError:
     message = f'Secret store cannot be changed: {path}: {_cause(exc)}'
     if isinstance(exc, PermissionError):
         return SecretError(message, remedy='Give yourself write access to the folder, or choose another store with '
-                                           f'--secrets-dir or PI_LAB_SECRETS_DIR: chmod u+rwx {shlex.quote(str(path))}')
+                                           f'--secrets-dir or PI_LAB_SECRETS_DIR: chmod u+rwx {untrusted.shell_quote(path)}')
     return SecretError(message)
 
 
@@ -167,7 +167,7 @@ def _check_store(fd: int, directory: Path) -> None:
     mode = stat.S_IMODE(info.st_mode)
     if mode & 0o077:
         raise SecretError(f'The secret store {directory} is open to other users (mode {mode:04o}); run: '
-                          f'chmod 700 {shlex.quote(str(directory))}')
+                          f'chmod 700 {untrusted.shell_quote(directory)}')
 
 
 def _open_store(directory: Path, created: bool = False) -> int:
@@ -220,7 +220,7 @@ def read_value(name: str, store=None, remember=True) -> str:
                 raise SecretError(f'Secret file {path} belongs to another user; store the key again with `secrets set {name}`')
             if mode & 0o077:
                 raise SecretError(f'Secret file {path} is open to other users (mode {mode:04o}); run: '
-                                  f'chmod 600 {shlex.quote(str(path))}')
+                                  f'chmod 600 {untrusted.shell_quote(path)}')
             if info.st_nlink != 1:
                 raise SecretError(f'Secret file {path} has {info.st_nlink} names (hard links); store the key again '
                                   f'with `secrets set {name}`')
@@ -269,7 +269,7 @@ def write_secret(name: str, value: str, store=None) -> Path:
         mode = stat.S_IMODE(os.fstat(parent).st_mode)
         if not mode & stat.S_IWUSR:  # accepted for reading, but nothing can be stored in it: the person decides, nothing is changed
             raise SecretError(f'The secret store {directory} cannot be written to by you (mode {mode:04o}); nothing was stored',
-                              remedy=f'Run: chmod u+w {shlex.quote(str(directory))}')
+                              remedy=f'Run: chmod u+w {untrusted.shell_quote(directory)}')
         try:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
             try:

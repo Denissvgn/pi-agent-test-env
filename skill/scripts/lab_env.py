@@ -19,7 +19,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import stat
 import time
 from urllib.error import HTTPError, URLError
@@ -178,9 +177,9 @@ def _cannot_reach(path: Path, exc: OSError, action: str) -> EnvError:
     advice = ''
     if isinstance(exc, PermissionError):
         if action == 'read' and os.access(folder, os.R_OK | os.X_OK):  # the folder is open: the file is the cause
-            advice = f'Give yourself access to the file: chmod u+rw {shlex.quote(str(path))}.'
+            advice = f'Give yourself access to the file: chmod u+rw {untrusted.shell_quote(path)}.'
         else:
-            advice = (f'Give yourself access to the folder: chmod u+rwx {shlex.quote(str(folder))}. `env clear` cannot remove '
+            advice = (f'Give yourself access to the folder: chmod u+rwx {untrusted.shell_quote(folder)}. `env clear` cannot remove '
                       'what cannot be reached.')
     return EnvError(message, 'broken', 'environment-corrupt', advice)
 

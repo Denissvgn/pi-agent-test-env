@@ -44,7 +44,7 @@ from diagnostics import ENVIRONMENT_STATE_CODES, LabError, remedy
 import lab_env
 import release_contracts
 import secret_store
-from untrusted import json_text, printable, printable_line
+from untrusted import json_text, printable, printable_command, printable_line, shell_quote
 
 STEPS = ('host', 'environment', 'key', 'image', 'preflight', 'smoke', 'run')
 SKILL = Path(__file__).resolve().parents[1]
@@ -117,7 +117,7 @@ class Quickstart:
         self.lab, self.args = lab, args
         self.steps = [{'step': number, 'name': name, 'status': 'not-run', 'result': None}
                       for number, name in enumerate(STEPS, 1)]
-        self.python = 'python3 ' + shlex.quote(str(lab.ROOT / 'scripts' / 'pi_lab.py'))
+        self.python = 'python3 ' + shell_quote(lab.ROOT / 'scripts' / 'pi_lab.py')
         self.current = None
         self.session = None
         self.platform = None
@@ -298,7 +298,7 @@ class Quickstart:
         if code:
             verdict = result.get('verdict') or {}
             reason = verdict.get('reason') or (result.get('infrastructure') or {}).get('reason') or 'unclassified'
-            inspect = f'Inspect the run with `{self.python} status --run {shlex.quote(str(run_dir))}`.' if run_dir else ''
+            inspect = f'Inspect the run with `{self.python} status --run {shell_quote(run_dir)}`.' if run_dir else ''
             raise Stop({'status': result.get('status') or 'FAIL', 'reason': reason, 'message': f'{name} {line}',
                         'remedy': ' '.join(text for text in (remedy(reason), inspect) if text) or None, 'exit_code': code})
         self.extra['run_dir'] = run_dir
@@ -312,7 +312,7 @@ class Quickstart:
             path, notes, pinned = self.keep_defaults()
         except Exception:
             if not self.lab.json_output():  # the run has passed: what leads back to it is said all the same
-                print(f'{self.extra["export"]}\nRun directory: {run_dir}')
+                print(f'{self.extra["export"]}\nRun directory: {printable(str(run_dir))}')
             raise
         if notes:
             self.steps[STEPS.index('image')].setdefault('detail', {}).setdefault('notes', []).extend(notes)
@@ -321,12 +321,12 @@ class Quickstart:
             f'{self.python} init-plan --project DIR --task TEXT',
             ' '.join([f'{self.python} run --project DIR --plan pi-plan.json', *([shlex.join(pinned)] if pinned else [])])])
         if not self.lab.json_output():
-            print(f'Defaults written to {path}: image, resources and host_gateway.')
+            print(f'Defaults written to {printable(str(path))}: image, resources and host_gateway.')
             for line in notes:
-                print(line)
+                print(printable_line(line))
             print(self.extra['export'])
-            print(f'Run directory: {run_dir}')
-            print('Next: ' + '\n      '.join(self.extra['next']))
+            print(f'Run directory: {printable(str(run_dir))}')
+            print('Next: ' + '\n      '.join(map(printable_command, self.extra['next'])))
 
     def keep_defaults(self):
         """Write the user defaults file: (its path, the lines to say, the options that later commands then need)."""
@@ -336,20 +336,20 @@ class Quickstart:
                                     'host_gateway': self.host_gateway})
         notes, pinned = [], ['--image', self.image]
         if previous and self.lab.tagged_name(previous) != self.lab.tagged_name(self.image):
-            notes.append(f'The saved default image was {previous} and is now {self.image}.')
+            notes.append(f'The saved default image was {printable(previous)} and is now {self.image}.')
         # What run and delegate take from here: a variable or a config file is above the file that was just written.
         try:
             outcome = cli_defaults.resolve(self.lab, ['image'], {'image': self.lab.DEFAULT_IMAGE}, {})
         except LabError as exc:  # a value that they would refuse; quickstart named its image itself and has passed
-            notes.append(f'run and delegate refuse a setting as it is: {exc}. Remove it, or pass {shlex.join(pinned)} to them.')
+            notes.append(f'run and delegate refuse a setting as it is: {exc}. Remove it, or pass {printable_command(shlex.join(pinned))} to them.')
             return path, notes, pinned
         later = outcome.values['image']
         if self.lab.tagged_name(later) == self.lab.tagged_name(self.image):
             return path, notes, []
         source = outcome.sources['image']
         origin = outcome.origins.get(source, {}).get('image') or 'PI_LAB_NO_DEFAULTS=1'
-        notes.append(f'{origin} makes run and delegate take {later}, not {self.image}: pass '
-                     f'{shlex.join(pinned)} to them, or remove that setting.')
+        notes.append(f'{printable(str(origin))} makes run and delegate take {printable(later)}, not {self.image}: pass '
+                     f'{printable_command(shlex.join(pinned))} to them, or remove that setting.')
         return path, notes, pinned
 
     # Helpers ---------------------------------------------------------------------------------------------
@@ -505,7 +505,7 @@ class Quickstart:
         if failure['remedy']:
             print('Remedy: ' + printable_line(sanitize(failure['remedy'])), file=sys.stderr)
         if confirm:
-            print('Confirm command: ' + printable(confirm), file=sys.stderr)
+            print('Confirm command: ' + printable_command(confirm), file=sys.stderr)
 
 
 def last_lines(lab, stream, count=20):

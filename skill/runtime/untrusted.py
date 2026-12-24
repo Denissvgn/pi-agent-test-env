@@ -1,12 +1,14 @@
 """What a test container or a model server wrote: parsed within bounds, and written out so that a terminal only shows it.
 
 Every reader of such JSON uses `loads` or `read_object`, whose only failure is a ValueError or an OSError. For a
-terminal, a name goes through `printable`, a line of text through `printable_line` and a JSON document through `json_text`.
+terminal, a name goes through `printable`, a line of text through `printable_line`, a command that a person may paste
+through `shell_quote` or `printable_command`, and a JSON document through `json_text`.
 """
 import json
 import math
 import os
 import re
+import shlex
 import stat
 
 # Python can parse deeper JSON than it can copy, compare or print, and how deep depends on its version.
@@ -20,6 +22,7 @@ _TOKEN = re.compile(r'"[^"]*"?|[\[\]{}]')
 _UNSAFE = '\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff'
 _UNSAFE_IN_JSON = re.compile(f'[{_UNSAFE}]')
 _UNSAFE_IN_TEXT = re.compile(f'[\x00-\x1f{_UNSAFE}]')
+_UNSAFE_RUN = re.compile(_UNSAFE_IN_TEXT.pattern + '+')
 
 
 def _too_deep(text, depth):
@@ -101,6 +104,24 @@ def printable_line(text):
 def printable_lines(text):
     """The same for text of more than one line: its own line breaks stay."""
     return '\n'.join(map(printable_line, text.split('\n')))
+
+
+
+def printable_command(command):
+    """A command that shlex quoted, for one terminal line: pasted into bash, zsh or ksh it gives the same words.
+
+    What `printable_line` writes out can only be inside single quotes. It leaves them for the form $'\\011', whose
+    numbers are the bytes of the name; every other character stays."""
+    def written(match):
+        octets = b''.join(char.encode('utf-8', 'surrogateescape' if '\udc80' <= char <= '\udcff' else 'surrogatepass')
+                          for char in match.group())
+        return "'$'" + ''.join(f'\\{octet:03o}' for octet in octets) + "''"
+    return _UNSAFE_RUN.sub(written, command)
+
+
+def shell_quote(word):
+    """One word of a command in a text for a person."""
+    return printable_command(shlex.quote(str(word)))
 
 
 def _finite_values(value):
