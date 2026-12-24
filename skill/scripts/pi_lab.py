@@ -697,7 +697,8 @@ def probe_image(args, image: str, observe_only=False) -> dict:
     info = image_info(image, args.platform)
     scratch = checked_path(args._attempt_root/'image-probe-work') if getattr(args,'_parallel_session',None) else checked_path(Path.home() / '.cache' / 'pi-agent-test-env')
     scratch.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='probe-', dir=scratch) as td:
+    # The probe is over when the folder is removed, and the system may refuse for a moment to remove it.
+    with tempfile.TemporaryDirectory(prefix='probe-', dir=scratch, ignore_cleanup_errors=True) as td:
         top = Path(td)
         workspace = top / 'workspace'
         control = top / 'control'
