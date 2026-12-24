@@ -493,7 +493,7 @@ def verify(root,lab):
             if compiled['manifest']['document_type']!='application_variant_input_manifest' or plan['runtime']['inference_owner']!='experiment_variant' or cell['plan_sha256']!=plan['plan_sha256'] or plan['input_hashes']['runner']!=metadata['runner_content_sha256']:raise ApplicationExperimentError()
             record=preparation._json(root/relative/'variant.json');source=preparation._json(root/relative/'source.json')
             stage_maps[cell['case']]=[stage['id'] for stage in source['stages']]
-            if (record['runtime'] or {}).get('pi_release',source['runtime']['pi_release']) not in frozen:raise ApplicationExperimentError()
+            if source['runtime']['pi_release'] not in frozen:raise ApplicationExperimentError()
             if cell['case'] in source_hashes and source_hashes[cell['case']]!=c.digest(source):raise ApplicationExperimentError()
             source_hashes[cell['case']]=c.digest(source)
             budgets=_budget(case.get('budgets',raw['budgets']))
