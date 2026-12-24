@@ -242,8 +242,9 @@ class Scrubber:
 
 
 def activation_state(path):
-    """Bounded no-follow reads, reopening only a verified atomic replacement.
+    """Bounded no-follow reads, reopening after an atomic replacement.
 
+    A file without a link is never read or accepted; the path is opened again.
     A briefly missing path is waited out (bounded) rather than reported as
     invalid state; the caller still never authorizes anything it has not read.
     """
@@ -257,10 +258,7 @@ def activation_state(path):
         opened+=1
         with os.fdopen(fd,'rb') as source:
             st=os.fstat(source.fileno())
-            if st.st_nlink==0:
-                try:current=os.stat(path,follow_symlinks=False)
-                except FileNotFoundError:continue
-                if (st.st_dev,st.st_ino)!=(current.st_dev,current.st_ino):continue
+            if st.st_nlink==0:continue
             if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_nlink!=1 or st.st_mode&0o077 or st.st_size>1024*1024:
                 raise ValueError('Invalid private activation state')
             raw=source.read(1024*1024+1)

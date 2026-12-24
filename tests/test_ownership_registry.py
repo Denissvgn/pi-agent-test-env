@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
 import unittest
@@ -295,6 +296,67 @@ class ConcurrentObservationTests(unittest.TestCase):
                  self.assertRaisesRegex(registry.RegistryError,'changed during bounded observation'):
                 registry.read_private(path)
             self.assertEqual(len(replacements),3)
+
+    def record(self,folder,body='{"generation":"old"}'):
+        path=Path(folder)/'record.json';path.write_text(body);path.chmod(0o600)
+        return path
+
+    def reported(self,attempts,**changed):
+        """An fstat that reports `changed` for the first `attempts` files; path and file stay as they are."""
+        original=os.fstat;field={'mode':0,'nlink':3,'uid':4,'size':6};calls=[]
+        def fstat(fd):
+            values=list(original(fd))
+            if len(calls)<attempts:
+                for name,value in changed.items():values[field[name]]=value
+            calls.append(fd)
+            return os.stat_result(values)
+        return mock.patch.object(registry.os,'fstat',side_effect=fstat),calls
+
+    def test_record_without_a_link_is_read_again_while_the_path_still_names_it(self):
+        for name,changed in (('secure',{}),('wrong mode as well',{'mode':stat.S_IFREG|0o644})):
+            with self.subTest(name),tempfile.TemporaryDirectory() as temp:
+                patch,calls=self.reported(1,nlink=0,**changed)
+                with patch:self.assertEqual(registry.read_private(self.record(temp)),{'generation':'old'})
+                self.assertEqual(len(calls),2)
+
+    def test_record_without_a_link_is_never_read_or_accepted(self):
+        for decode in (True,False):
+            with self.subTest(decode=decode),tempfile.TemporaryDirectory() as temp:
+                path=self.record(temp);patch,calls=self.reported(3,nlink=0)
+                with patch,mock.patch.object(registry.os,'read',wraps=os.read) as read,\
+                     self.assertRaises(registry.RegistryError) as refused:
+                    registry.read_private(path,decode=decode)
+                self.assertEqual(str(refused.exception),'Registry record changed during bounded observation')
+                self.assertEqual(registry.diagnostics.diagnostic(refused.exception)['condition'],'unsafe_record')
+                self.assertEqual(len(calls),3);read.assert_not_called()
+
+    def test_file_that_the_path_names_next_is_judged_by_the_same_checks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=self.record(temp);path.chmod(0o644)
+            patch,calls=self.reported(1,nlink=0,mode=stat.S_IFREG|0o600)
+            with patch,self.assertRaisesRegex(registry.RegistryError,'^Registry record is insecure or unbounded$'):
+                registry.read_private(path)
+            self.assertEqual(len(calls),2)
+
+    def test_record_deleted_after_it_was_opened_is_reported_as_missing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=self.record(temp);original=os.fstat
+            def during_open(fd):
+                path.unlink(missing_ok=True)
+                return original(fd)
+            with mock.patch.object(registry.os,'fstat',side_effect=during_open),self.assertRaises(FileNotFoundError):
+                registry.read_private(path)
+
+    def test_wrong_owner_mode_type_size_or_second_link_is_refused_at_once(self):
+        for name,changed in (('owner',{'uid':os.getuid()+1}),('mode',{'mode':stat.S_IFREG|0o640}),
+                             ('type',{'mode':stat.S_IFIFO|0o600}),('size',{'size':1024*1024+1}),
+                             ('second link',{'nlink':2})):
+            with self.subTest(name),tempfile.TemporaryDirectory() as temp:
+                path=self.record(temp);patch,calls=self.reported(3,**changed)
+                with patch,self.assertRaises(registry.RegistryError) as refused:registry.read_private(path)
+                self.assertEqual(str(refused.exception),'Registry record is insecure or unbounded')
+                self.assertEqual(registry.diagnostics.diagnostic(refused.exception)['condition'],'unsafe_record')
+                self.assertEqual(len(calls),1)
 
     def test_continuous_commits_can_be_observed_without_accepting_partial_intents(self):
         import threading

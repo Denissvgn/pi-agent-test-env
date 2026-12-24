@@ -2,6 +2,7 @@
 import http.client
 from http.server import BaseHTTPRequestHandler
 import json
+import os
 from pathlib import Path
 import sys
 import threading
@@ -205,6 +206,25 @@ class ActivationTests(unittest.TestCase):
             recorded.append(seconds);on_wait(recorded)
         patch=mock.patch.object(gateway,'time',types.SimpleNamespace(monotonic=time.monotonic,sleep=sleep))
         patch.start();self.addCleanup(patch.stop);return recorded
+    def without_a_link(self,attempts):
+        """An fstat that reports no link for the first `attempts` files; the path still names each of them."""
+        original=os.fstat;calls=[]
+        def fstat(fd):
+            values=list(original(fd))
+            if len(calls)<attempts:values[3]=0
+            calls.append(fd)
+            return os.stat_result(values)
+        return mock.patch.object(os,'fstat',side_effect=fstat),calls
+    def test_state_without_a_link_is_read_again_while_the_path_still_names_it(self):
+        self.write(1,['a']);unlinked,calls=self.without_a_link(1)
+        with unlinked:self.assertEqual(self.activation.refresh(),('a',))
+        self.assertEqual(len(calls),2)
+    def test_state_without_a_link_is_never_read_or_accepted(self):
+        self.write(1,['a']);unlinked,calls=self.without_a_link(3)
+        with unlinked,mock.patch.object(gateway.json,'loads',wraps=json.loads) as loads,\
+             self.assertRaisesRegex(ValueError,'^Activation state changed during bounded observation$'):
+            gateway.activation_state(str(self.path))
+        self.assertEqual(len(calls),3);loads.assert_not_called()
     def test_briefly_missing_state_is_observed_after_replacement_without_denial(self):
         # A shared-filesystem replacement as the container sees it: the path is
         # briefly absent, then the new private file appears atomically. It appears
