@@ -73,7 +73,7 @@ COMPUTED = {('egress.py', '_blocker', 'reason'), ('lab_env.py', 'discover', 'rea
             ('pi_lab.py', 'read_input', 'code'), ('pi_lab.py', 'preflight_error', 'reason'),
             ('pi_lab.py', 'resolve_endpoint_path', "ENVIRONMENT_STATE_CODES.get(exc.state, 'environment-broken')"),
             ('pi_lab.py', 'validate_plan', 'exc.reason'), ('resources.py', 'admission_diagnostic', 'code'),
-            ('resources.py', '_registry_admission', 'code')}
+            ('resources.py', 'registry_failure', 'code')}
 
 
 def raise_sites(path):

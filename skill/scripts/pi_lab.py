@@ -2472,11 +2472,56 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
         emit_failure(LabError(str(exc),'evidence_destination_unavailable'),phase='evidence_destination')
         emit_document(report,indent=None)
         return 2
+    failure = None
     internal_error = False
     process_code = None
     args._attempt_root=attempt.root
     args._attempt_identity={k:attempt.record[k] for k in ('run_id','attempt_id')}
     import resources;resources.describe_holder(run_id=attempt.record['run_id'])
+    ended=None   # what ended the run early
+    kept=None    # why a sealed pass without its proof could not be taken back
+    def note(error):
+        """Write into the record how the run ended early; the first error stays."""
+        nonlocal ended
+        if ended is not None or attempt.sealed is not None:return
+        ended=error
+        _observe_last_process(attempt)
+        private=getattr(args,'_parallel_session',None)
+        if not isinstance(error,KeyboardInterrupt):
+            secret_store.remember_secrets(getattr(args, '_application_values', ()))
+            attempt.fail(error)
+        elif private is not None and private.owner_lost and not private.cancelled:
+            attempt.record['controller_interruption']={'kind':'controller_lost','scope':'private admission owner channel closed'}
+            attempt.record['infrastructure'].update(status='failed',reason='controller_lost')
+            attempt.record['invocation']['status']='invalid'
+            if attempt.record['termination']['reason'] in ('not_started','completed','cancelled'):
+                attempt.record['termination'].update(reason='process_error',trigger='controller_lost')
+            if attempt.record['scoring']['status']!='completed':
+                attempt.record['scoring'].update(status='skipped',reason='controller_lost')
+                attempt.record['task_result'].update(status='unknown',score=None,test_counts=None)
+        else:attempt.cancel()
+    def seal(error):
+        """Called by the registry when the lease of a run with an application helper closes, before its proof."""
+        if error is not None:
+            note(error)
+            if getattr(args,'score_after_cancel',False) and isinstance(error,KeyboardInterrupt) and attempt.record['scoring']['status']=='skipped':
+                attempt.record['scoring']['reason']='post_cancellation_scoring_unavailable'  # nothing may be written after the proof
+        # Interrupts are held meanwhile, so a stage command that was stopped with the lock is not waited for.
+        with controls.bounded_locks():attempt.finalize()
+    def unseal(failure):
+        """Called by the registry when the proof could not be published: the run does not end as what it was sealed as."""
+        nonlocal kept
+        if ended is not None or not os.path.lexists(attempt.root/'result.json'):return  # it is no pass
+        if isinstance(failure,(OSError,ValueError)):failure=resources.registry_failure(failure)
+        try:
+            with controls.bounded_locks():attempt.withdraw()
+        except (OSError,ValueError,controls.ControlError):
+            kept=failure
+            return
+        note(failure)
+        try:
+            with controls.bounded_locks():attempt.finalize()
+        except (OSError,ValueError,controls.ControlError):pass  # tried again below, where an interrupt can end it
     attempt.record['probe_receipt_contract']=1
     if getattr(args,'_cli_defaults',None):attempt.record['cli_defaults']=args._cli_defaults  # the same dict: a saved host mapping that is applied later updates it
     attempt.persist()
@@ -2498,27 +2543,23 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
                 registry.runroot=attempt.root
                 registry.binding={k:attempt.record[k] for k in ('run_id','attempt_id','trial_id') if k in attempt.record}
                 if getattr(args,'inference_env',None) or getattr(args,'_indexed_plan_selection',False) or getattr(args,'_indexed_session',None):registry.binding['indexed_host_generation']=2
-                if private is None:registry.command=lambda argv:command(argv,timeout=15,required=False)
+                if private is None:
+                    registry.command=lambda argv:command(argv,timeout=15,required=False)
+                    registry.seal,registry.unseal=seal,unseal
             if (getattr(args,'inference_env',None) or getattr(args,'_indexed_plan_selection',False)) and not getattr(args,'_indexed_session',None):
                 import indexed_execution
                 with indexed_execution.admission(sys.modules[__name__],args,attempt,registry,smoke):
                     _execute_suite(args,attempt,smoke)
             else:_execute_suite(args,attempt,smoke)
-    except KeyboardInterrupt:
-        _observe_last_process(attempt)
-        private=getattr(args,'_parallel_session',None)
-        owner_lost=private is not None and private.owner_lost and not private.cancelled
-        if owner_lost:
-            attempt.record['controller_interruption']={'kind':'controller_lost','scope':'private admission owner channel closed'}
-            attempt.record['infrastructure'].update(status='failed',reason='controller_lost')
-            attempt.record['invocation']['status']='invalid'
-            if attempt.record['termination']['reason'] in ('not_started','completed','cancelled'):
-                attempt.record['termination'].update(reason='process_error',trigger='controller_lost')
-            if attempt.record['scoring']['status']!='completed':
-                attempt.record['scoring'].update(status='skipped',reason='controller_lost')
-                attempt.record['task_result'].update(status='unknown',score=None,test_counts=None)
-        else:attempt.cancel()
-        if not owner_lost and getattr(args,'score_after_cancel',False) and attempt.record['scoring']['status']=='skipped':
+    except KeyboardInterrupt as exc:
+        if attempt.sealed is not None and ended is None and kept is None:
+            # The run was complete, with its proof, before the lease delivered the interrupt.
+            emit_document(attempt.finalize(),ensure_ascii=False)
+            raise
+        note(exc)
+        if kept is None and isinstance(ended,Exception):failure=ended
+        if (attempt.sealed is None and isinstance(ended,KeyboardInterrupt) and not attempt.record.get('controller_interruption')
+                and getattr(args,'score_after_cancel',False) and attempt.record['scoring']['status']=='skipped'):
             try:
                 with _suite_admission(args,existing_lease_identity):
                     plan=controls.read(attempt.root/'plan.json')
@@ -2527,11 +2568,23 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
             except Exception:
                 attempt.record['scoring'].update(status='skipped',reason='post_cancellation_scoring_unavailable')
     except Exception as exc:
-        _observe_last_process(attempt)
-        secret_store.remember_secrets(getattr(args, '_application_values', ()))
-        attempt.fail(exc)
-        held_by=_busy_holder(attempt.record['infrastructure'],exc)
-        code = emit_failure(exc, phase=attempt.record['infrastructure']['phase'], held_by=held_by)
+        if attempt.sealed is not None and ended is None and kept is None:
+            # Complete, with its proof, so its files stay as they are; the lease failed after it.
+            code=emit_failure(exc,phase='admission')
+            emit_document(outcomes.fallback(attempt.record,'admission',outcomes.failure_fields(exc,admission_diagnostic(exc))['reason']),indent=None)
+            return code
+        note(exc)
+        if kept is None:failure=exc
+    if kept is not None:
+        emit_failure(LabError('The run is no pass, whatever its result.json says: its owner proof could not be published, and the result '
+                              f'could not be taken back. Later runs under its lease are refused. Run: {printable(str(attempt.root))}',
+                              'evidence_finalization_failed'),
+                     phase='finalization')
+        emit_document(outcomes.fallback(attempt.record,'finalization','evidence_finalization_failed'),indent=None)
+        return 2
+    if failure is not None:
+        held_by=_busy_holder(attempt.record['infrastructure'],failure)
+        code = emit_failure(failure, phase=attempt.record['infrastructure']['phase'], held_by=held_by)
         internal_error = code == 70
         process_code = EXIT_NEEDS_SECRET if code == EXIT_NEEDS_SECRET else None
     try:report=attempt.finalize()
@@ -3112,6 +3165,10 @@ def status_view(args) -> tuple[dict, list[str]]:
     runroot = find_run_dir(args)
     summary_file = runroot / 'summary.json'
     summary = json.loads(summary_file.read_text()) if summary_file.exists() else {}
+    unproven = summary.get('status') == 'PASS' and run_store.proof_missing(runroot)
+    if unproven:  # the run is closing, or its runner ended before the proof: it is not complete, so no pass is shown
+        summary = {**{key: value for key, value in summary.items() if key != 'verdict'}, 'status': 'RUNNING', 'sealed': False,
+                   'exit_code': None}
     active_file = runroot / 'active_stage.json'
     active = json.loads(active_file.read_text()) if active_file.exists() else {}
 
@@ -3131,7 +3188,8 @@ def status_view(args) -> tuple[dict, list[str]]:
     run_cleanup = __import__('run_cleanup')
     labelled = run_cleanup.labelled_resources(runroot)
     gone = run_cleanup.supervisor_gone(runroot, summary)
-    cleanup = run_cleanup.cleanup_command(runroot.resolve(), default_lock_file()) if gone else None
+    done = run_cleanup.nothing_left(runroot, summary, labelled) if gone else None
+    cleanup = run_cleanup.cleanup_command(runroot.resolve(), default_lock_file()) if gone and not done else None
     verdict = summary.get('verdict') if isinstance(summary.get('verdict'), dict) and isinstance(summary['verdict'].get('outcome'), str) else None
     host_info = summary.get('host', {})
     view = {'schema': 1, 'run_id': summary.get('run_id'), 'run_dir': str(runroot),
@@ -3152,10 +3210,15 @@ def status_view(args) -> tuple[dict, list[str]]:
     out.append(f"Run Directory: {printable(str(runroot))}")
     out.append(f"Overall Status: {summary.get('status', 'UNKNOWN')} (Started: {summary.get('started_at', 'unknown')})")
     out.extend(outcomes.verdict_lines(summary))
+    if unproven:
+        out.append('Owner proof: not published, so the run is not complete. If nothing works on it any more, later runs under its '
+                   f'lease are refused: see REGISTRY-RECOVERY.md, "{run_store.BLOCKED_LEASE}".')
     if gone:
         out.append('Supervisor: gone. This run will not continue.')
         if cleanup:
             out.append(f'Clean up: {printable_command(cleanup)}')
+        elif done:
+            out.append(f'Clean up: nothing is left for `cleanup` to do. {done}')
     if summary.get('reason'):
         out.append(f"Blocked Reason: {summary['reason']}")
         out.append(f"Remedy: {summary.get('remedy', '')}")

@@ -1217,14 +1217,30 @@ def _validate_runtime(registry, record, receipt, *, reader=None):
     require(basis == receipt['basis'])
 
 
+def unproven(registry):
+    """The application helpers of this lease that still need their proof."""
+    return [record for record in registry.load()
+            if record['generation'] == registry.generation and record.get('application_helper') is True
+            and os.path.lexists(_custody_path(registry, record)) and not validate_accepted(registry, record)]
+
+
+@diagnostics.scoped('application_cleanup', 'cleanup_proof_invalid')
+def ready_for_proof(registry):
+    """Whether a proof is still to be published; refuses while the cleanup of one helper does not allow it.
+
+    The caller asks before the run is sealed, so that a run whose proof is refused is never sealed as a pass."""
+    records = unproven(registry)
+    for record in records:
+        require(record['status'] == 'released', 'owned_application_cleanup_required')
+        _runtime_basis(registry, record)
+    return bool(records)
+
+
 @diagnostics.scoped('application_cleanup', 'cleanup_proof_invalid')
 def finalize_current(registry):
-    """Publish normal proof only after final stage metadata is complete."""
+    """Publish normal proof only after final stage metadata is complete and the run is sealed: it lists every file."""
     import registry_maintenance as maintenance
-    for record in registry.load():
-        if record['generation'] != registry.generation or record.get('application_helper') is not True:continue
-        if not os.path.lexists(_custody_path(registry, record)):continue
-        if validate_accepted(registry, record):continue
+    for record in unproven(registry):
         require(record['status'] == 'released', 'owned_application_cleanup_required')
         basis = _runtime_basis(registry, record)
         output = _custody_path(registry, record).parent / 'finalized'

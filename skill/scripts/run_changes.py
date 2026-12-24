@@ -261,6 +261,7 @@ def load_run(lab, args) -> Run:
     result = read_record(root, 'result.json')
     if not isinstance(result, dict) or result.get('sealed') is not True:
         raise LabError(f'The result of the run is not sealed: {lab.printable(str(root))}', 'run-not-sealed')
+    require_proof(lab, root, result)
     mode = result.get('workspace_mode')
     if mode == 'IN_PLACE_ORIGINAL_FILES':
         raise LabError('This run worked in place: its changes are already in the project and nothing is left to '
@@ -271,6 +272,14 @@ def load_run(lab, args) -> Run:
     if mode != 'isolated-copy' or result.get('changes') is None:
         raise LabError('This run recorded no change to a copy of a project', 'run-not-applicable')
     return Run(root, result, read_entries(lab, root), read_omitted(result['changes']))
+
+
+def require_proof(lab, root: Path, result: dict):
+    """Refuse a run whose result says PASS while its owner proof is missing."""
+    if result.get('status') == 'PASS' and run_store.proof_missing(root):
+        raise LabError(f'The owner proof of the run is not published, so its result does not count: {lab.printable(str(root))}',
+                       'run-not-sealed', 'Wait for the run to end (`status`). If nothing works on it any more, use another run, '
+                       f'and see REGISTRY-RECOVERY.md, "{run_store.BLOCKED_LEASE}".')
 
 
 def read_entries(lab, root: Path) -> list:

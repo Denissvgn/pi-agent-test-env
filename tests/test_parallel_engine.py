@@ -74,7 +74,7 @@ class EngineTests(ExperimentFixture):
         self.write('experiment.json',self.definition);self.prepare()
         root=self.root/'prepared';metadata,matrix=experiments.verify(root,lab)
         return root,metadata,matrix
-    def collect(self,root,metadata,matrix,mode='pass'):
+    def collect(self,root,metadata,matrix,mode='pass',store=None,network_cleanup=lambda network:None):
         script=self.root/'fixture.py';script.write_text(SCRIPT)
         processes=[];peaks=[]
         def spawn(bootstrap,output,lease_fd):
@@ -84,12 +84,14 @@ class EngineTests(ExperimentFixture):
             processes.append(process);self.addCleanup(lambda:process.kill() if process.poll() is None else None)
             peaks.append(sum(p.poll() is None for p in processes));b.close();channel.send({'op':'bootstrap',**bootstrap})
             return process,channel
-        pool=Allocator(selected()['aggregate']);store=ownership_registry.Registry(self.root/'registry')
-        with (self.root/'lease').open('a+') as lease:
+        if store is None:
+            store=ownership_registry.Registry(self.root/'registry')
+            lease=(self.root/'lease').open('a+');self.addCleanup(lease.close)
             store.lease_fd=lease.fileno()
-            result=parallel_engine.collect(root,metadata,matrix,matrix['cells'],lab,store,pool,None,
-                    {'worker_resources':{'cpu_millis':1000,'memory_mib':128,'pids_limit':64},'trial':lambda intent:{'token':'synthetic'}},
-                    lambda intent:'fixture-'+intent['trial_id'],lambda network:None,spawn=spawn)
+        pool=Allocator(selected()['aggregate'])
+        result=parallel_engine.collect(root,metadata,matrix,matrix['cells'],lab,store,pool,None,
+                {'worker_resources':{'cpu_millis':1000,'memory_mib':128,'pids_limit':64},'trial':lambda intent:{'token':'synthetic'}},
+                lambda intent:'fixture-'+intent['trial_id'],network_cleanup,spawn=spawn)
         self.assertLessEqual(max(peaks),2);self.assertEqual(max(peaks),2)
         return result
     def test_processes_keep_snapshots_output_and_active_map_separate(self):

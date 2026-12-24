@@ -259,6 +259,30 @@ def cleanup_command(root, lock_file):
                        '--lock-file', leases.pop(), '--yes'])
 
 
+def nothing_left(root, record, labelled):
+    """Why `cleanup` has nothing left to do for the abandoned run in `root`, or None when it has or that is not known.
+
+    It removes the managed containers and networks, which `labelled` counts, and seals the run unless an experiment owns
+    it or an owner proof covers its files.
+    """
+    if labelled['state'] != 'counted':
+        return None
+    if labelled['containers'] or labelled['networks']:
+        try:
+            if _resources(labelled['run_id'], True, STATUS_SECONDS):
+                return None
+        except DockerUnavailable:
+            return None
+    if record.get('experiment_id') or record.get('trial_id'):
+        return 'The run belongs to an experiment, whose `experiment-resume` finishes it.'
+    covered = run_store.proof_binds(root)
+    if covered is False:
+        return None
+    return ('The run stays unsealed: ' + ('the record of its application helper allows no new file in it' if covered else
+            'it cannot be told whether it had an application helper, whose record allows no new file in it')
+            + '. If a new run is refused, REGISTRY-RECOVERY.md has the way out: "' + run_store.BLOCKED_LEASE + '".')
+
+
 def observe(run_id, root, results_dir, lock_file):
     """Classify every labelled resource; read-only."""
     known = {run_id: root} if run_id and root is not None else {}

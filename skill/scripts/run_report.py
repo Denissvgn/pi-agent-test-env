@@ -106,6 +106,7 @@ def load(lab, args):
     result = run_changes.read_record(root, 'result.json')
     if not isinstance(result, dict) or result.get('sealed') is not True:
         raise LabError(f'The result of the run is not sealed: {lab.printable(str(root))}', 'run-not-sealed')
+    run_changes.require_proof(lab, root, result)
     for key in ('agents', 'checks'):
         rows = result.get(key, [])
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):

@@ -327,6 +327,7 @@ class Context:
     latest_idents: frozenset = frozenset()
     latest_unknown: bool = False
     _registries: dict = dataclasses.field(default_factory=dict)
+    _unproven: dict = dataclasses.field(default_factory=dict)
 
     def __post_init__(self):
         self.device = os.fstat(self.results_fd).st_dev
@@ -360,6 +361,20 @@ class Context:
         if key not in self._registries:
             self._registries[key] = _read_registry(key)
         return self._registries[key]
+
+    def without_proof(self, lease):
+        """The run directories whose owner proof is known to be missing in the registry of a lease file."""
+        key = os.path.realpath(lease)
+        if key not in self._unproven:
+            import ownership_registry
+            try:
+                registry = ownership_registry.Registry(Path(key + '.registry'), create=False)
+                self._unproven[key] = {os.path.realpath(record['runroot']) for record in registry.load(observe=True)
+                                       if record.get('application_helper') is True and isinstance(record.get('runroot'), str)
+                                       and _without_proof(registry, record)}
+            except Exception:  # its records are not known, which `registry` says
+                self._unproven[key] = set()
+        return self._unproven[key]
 
 
 def _present(path):
@@ -430,6 +445,24 @@ def proof_published(root, lease=None):
     import application_owner_cleanup
     return any(os.path.lexists(application_owner_cleanup._index(registry, record))
                for registry, record in _helper_records(root, lease)[0])
+
+
+# The section of REGISTRY-RECOVERY.md with the way out for a lease that is blocked for good.
+BLOCKED_LEASE = 'When an application helper keeps the lease blocked'
+
+
+def _without_proof(registry, record):
+    import application_owner_cleanup
+    return (os.path.lexists(application_owner_cleanup._custody_path(registry, record))
+            and not os.path.lexists(application_owner_cleanup._index(registry, record)))
+
+
+def proof_missing(root):
+    """Whether the owner proof of the run directory `root` is known to be still missing.
+
+    A run is sealed just before its proof is published, so a result that says PASS counts only with the proof: its
+    runner still closes the lease, or it ended before it could publish the proof or take the result back."""
+    return any(_without_proof(registry, record) for registry, record in _helper_records(root, None)[0])
 
 
 def proof_binds(root, lease=None):
@@ -535,7 +568,7 @@ STAGE_LOGS = re.compile(r'boundary|browser|preflight(-[0-9]+)?|(setup|agent|chec
 
 
 def read_stages(fd):
-    """(descriptors of the stages of the run, whether every stage was read completely).
+    """(descriptors of the stages of the run that could be read, whether every stage was read completely).
 
     Without stages/ there is no descriptor; whether that is right, `_stages_agree` asks the rest of the run.
     Anything else that cannot be read completely is not known: stages/ that is no directory or cannot be
@@ -562,26 +595,26 @@ def read_stages(fd):
             return [], False
         if len(entries) > MAX_STAGES:
             return [], False
+        known = True
         for name, entry in entries:
-            if not stat.S_ISDIR(entry.st_mode):
-                return [], False
-            try:
-                stage = _open_child(stages, name, entry)
-            except StoreError:
-                return [], False
-            try:
-                value, _ = _read(stage, 'descriptor.json')
-            except (OSError, StoreError):
-                return [], False
-            finally:
-                os.close(stage)
+            value = None
+            if stat.S_ISDIR(entry.st_mode):
+                try:
+                    stage = _open_child(stages, name, entry)
+                    try:
+                        value, _ = _read(stage, 'descriptor.json')
+                    finally:
+                        os.close(stage)
+                except (OSError, StoreError):
+                    pass
             lease = value.get('admission_lock_file') if isinstance(value, dict) else None
-            if not isinstance(lease, str) or not os.path.isabs(lease):
-                return [], False
-            found.append(value)
+            if isinstance(lease, str) and os.path.isabs(lease):
+                found.append(value)
+            else:
+                known = False  # the other stages still say which leases the run had
     finally:
         os.close(stages)
-    return found, True
+    return found, known
 
 
 def _rows(result, name):
@@ -648,6 +681,7 @@ def _check_host(run, fd, path, context, result):
     """Reasons that come from the stages, the leases and the registries of the run."""
     import run_cleanup
     found, known = read_stages(fd)
+    found = found if known else []
     confirmed = True
     if result is not None:  # a run without a sealed result is protected already
         try:
@@ -682,6 +716,10 @@ def _check_host(run, fd, path, context, result):
         needles = [needle for needle in (run.run_id, run.name, str(path)) if needle]
         if any(needle in text for text in records for needle in needles):
             run.protect('registry-pending')
+            if run.sealed and run.outcome == 'PASS' and os.path.realpath(path) in context.without_proof(lease):
+                # Sealed as a pass whose proof is missing: not complete (see proof_missing).
+                run.sealed, run.outcome, run.exit_code = False, 'RUNNING', None
+                run.protect('unsealed')
     if not recorded and not confirmed:
         run.protect('cleanup-unconfirmed')  # no stage names the lease, so its registry is not known
 

@@ -657,6 +657,13 @@ def _queued_flock(fd, wait_seconds):
                         previous_handler(alarm, None)
 
 
+def registry_failure(exc):
+    """The admission failure for a registry that could not be reconciled or closed."""
+    import ownership_registry
+    code='host-registry-capacity' if type(exc) is ownership_registry.RegistryCapacityError else 'host-registry-unsafe'
+    return AdmissionError(code,str(exc),registry_error=exc)
+
+
 @contextlib.contextmanager
 def _registry_admission(path, fd, *, before_registry=None, existing_identity=None):
     """The same registry reconciliation/CURRENT/terminal gates for both leases."""
@@ -680,18 +687,24 @@ def _registry_admission(path, fd, *, before_registry=None, existing_identity=Non
             with registry_diagnostics.phase('reconciliation'):
                 registry.reconcile()
     except (ownership_registry.RegistryError,OSError,ValueError) as exc:
-        code='host-registry-capacity' if type(exc) is ownership_registry.RegistryCapacityError else 'host-registry-unsafe'
-        raise AdmissionError(code,str(exc),registry_error=exc) from None
+        raise registry_failure(exc) from None
     check()
     token=ownership_registry.CURRENT.set(registry)
     try:
-        yield registry
-        check()
+        # An interrupt is held while the lease closes: a run that is sealed without its proof would stop later runs.
+        guard=CleanupGuard()
         try:
-            with registry_diagnostics.phase('terminal_close'):registry.close()
+            yield registry
+            check()
+            guard.protect()
+        except (Exception,KeyboardInterrupt) as exc:
+            guard.protect()
+            with guard,deferred_interrupts():registry.close_after(exc)
+            raise
+        try:
+            with guard,deferred_interrupts(),registry_diagnostics.phase('terminal_close'):registry.close()
         except (ownership_registry.RegistryError,OSError,ValueError) as exc:
-            code='host-registry-capacity' if type(exc) is ownership_registry.RegistryCapacityError else 'host-registry-unsafe'
-            raise AdmissionError(code,str(exc),registry_error=exc) from None
+            raise registry_failure(exc) from None
         check()
     finally:ownership_registry.CURRENT.reset(token)
 
