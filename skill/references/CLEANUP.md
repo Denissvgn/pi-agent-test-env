@@ -6,7 +6,7 @@ skill. This page says what each holds and the command that empties it. Nothing h
 runs unless you run it. Every step that removes data says so.
 
 `pi_lab.py` stands for `python3 "$SKILL_DIR/scripts/pi_lab.py"`. The directories are
-the defaults of a user with `XDG_STATE_HOME` and `XDG_CONFIG_HOME` unset; `PI_LAB_STATE_DIR`,
+the defaults of a user with `XDG_CONFIG_HOME` unset (`XDG_STATE_HOME` is not used); `PI_LAB_STATE_DIR`,
 `PI_LAB_CONFIG_DIR`, `PI_LAB_CATALOG_DIR` and `PI_LAB_SECRETS_DIR` replace them.
 
 ## Locations

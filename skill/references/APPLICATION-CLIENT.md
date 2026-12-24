@@ -16,6 +16,12 @@ The implemented contract supports exact Pi releases 0.87.1, 1.2.0, 1.5.2 and 1.1
 image, model, application or overlapping execution. Use the dated observations
 in [QUALIFICATION.md](../QUALIFICATION.md) and qualify the actual selected scope.
 
+The client and its native call budgets are experimental, with partial native
+qualification. Authenticated browser workflows and the affected runtime admission
+and cleanup scope remain unqualified, and the offline protocol tests and the
+qualification of coding and fixture runs do not establish a qualification of this
+client.
+
 ## Compile the representation that will execute
 
 Author a JSON document with `schema: 1` and
@@ -150,7 +156,9 @@ cancellation produces `not_evaluated` without reading outputs. No automatic
 continuation, report repair or extra model request follows a failed report.
 
 `result.json` keeps invocation validity, task score and `application_completion`
-separate. A passing independent task score can coexist with a failed report and
+separate; read these and `native_tool_budgets` for every compiled run. Missing report
+requirements, unavailable accounting or an uncertain cleanup of the helper or a
+credential prevent a passing run. A passing independent task score can coexist with a failed report and
 a failing run. Failure prevents later application stages; dependent stages are
 `dependency_blocked`, and other later stages are `prior_failure`. Independent
 scoring may still inspect eligible stopped clean artifacts under its own policy.
@@ -182,7 +190,8 @@ Subprocess operations are not individual native calls. Missing/corrupt accountin
 unmatched grants or unreconciled calls closes admission.
 
 Phases advance monotonically from `business` to `reporting` to `exhausted`.
-Reaching the call or time reserve prevents new application/business actions.
+Reaching the call or time reserve prevents new application/business actions, so
+every publication must finish before that.
 Reporting admits only bounded declared output artifact operations, the matching
 report contract and `budget_status`; legacy profiles admit only `budget_status`.
 Denied business calls cannot drain the reporting reserve. Status itself costs a

@@ -36,8 +36,10 @@ of A. Selecting a remote profile also selects where source/tool results are sent
 
 ## Register and confirm
 
-Copy `assets/inference-profile.example.json`, replace its synthetic values and
-register explicitly. Do not copy real configuration into the project/build context.
+Copy [assets/inference-profile.example.json](../assets/inference-profile.example.json),
+replace its synthetic values and register explicitly. An endpoint file for
+`--endpoint` is another format, shown in
+[assets/endpoint.example.json](../assets/endpoint.example.json). Do not copy real configuration into the project/build context.
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" env register --id builder-local --config /private/profile.json

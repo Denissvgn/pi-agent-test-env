@@ -23,6 +23,14 @@ holder record of the host lease only when the command takes the lease through
 the files copied into the application helper, and a command module is not one
 of them. Commands that existed before this seam stay in `parser()`.
 
+| Path | Purpose |
+|---|---|
+| `skill/` | The installable skill, complete in itself: program, plans, examples and reference pages |
+| `tests/` | The maintainer test suite; it is not in the skill archives |
+| `tools/` | Checks of the package and the documentation, the release and Pi adoption tools, the qualification campaigns and the offline standards validation |
+| `changes/` | Changelog fragments for the next release |
+| `docs/design/` | Design records |
+
 Runtime changes must retain Python 3.12+ and the standard-library-only host
 policy. Standards validation is development tooling and requires Python 3.11+;
 its pinned source and wheels are bundled in `tools/validation/` for offline use.
@@ -307,6 +315,24 @@ Keep dedicated leases out of `~/.local/state/pi-agent-test-env/` (for example in
 switches the default lease and session store to new, empty locations.
 Record the dated outcome, its cell counts, limits and lease choice in
 `skill/QUALIFICATION.md`.
+
+### Isolated owner-proof consumer
+
+The source distribution also includes an experimental, standard-library-only
+[isolated owner-proof consumer](tools/qualification/application_owner_consumer.py)
+and its [closed policy compiler](tools/qualification/application_owner_consumer_policy.py).
+Distribute its three source files as a separately pinned consumer artifact;
+they are not part of the installed skill. The caller must already trust its
+consumer bootstrap and independently approve the exact policy digest, complete
+provider inventory, interpreter identity and bounded typed read closure.
+The fixed worker requires a genuinely read-only provider filesystem. Its
+`origins` mode observes loaded provider modules/resources without historical
+reads; `replay` validates only the approved exact subject under the original
+existing lease. Neither mode authorizes CLI validation, credential helpers,
+application dispatch or admission. Preserve one consumer's selected-state memory;
+new handles in the same process cannot erase it. The Python audit guard constrains
+reviewed code and is not a sandbox for a malicious provider. Synthetic Linux
+qualification does not qualify an operational macOS deployment or real cleanup.
 
 ## Review and merge
 
