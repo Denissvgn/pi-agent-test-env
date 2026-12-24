@@ -180,8 +180,8 @@ class DiagnosticsTests(unittest.TestCase):
         img_text = diagnostics.remedy('image-missing', image='my-test-image:v1')
         self.assertIn('my-test-image:v1', img_text)
 
-        unknown = diagnostics.remedy('unknown-reason')
-        self.assertIn('docker info', unknown)
+        self.assertEqual(diagnostics.remedy('unknown-reason'), '')  # the Docker text is for Docker codes only
+        self.assertIn('docker info', diagnostics.remedy('docker-error'))
 
     def test_first_line(self):
         multiline = '\n\n  first actionable line  \nsecond line'

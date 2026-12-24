@@ -32,6 +32,11 @@ import secret_store
 
 REPORT_FILE = 'report.md'
 PATCH_FILE = 'changes.patch'
+# A new session alone is not enough: it has confirmed no server, so the next call would end at the confirmation.
+NO_SESSION_ADVICE = ('Run `quickstart` without options: it asks you to confirm the saved server and prints the '
+                     '`export PI_LAB_SESSION=...` line when it passes (with none saved, add --base-url). Or run '
+                     '`env new-session`, look at the server with `env status --session ID --no-check`, run '
+                     '`env confirm --session ID`, and pass --session ID.')
 # What a command line leaves to the defaults of files and the environment: the options that `run` takes from them.
 DEFAULTED = ('_cli_defaults', '_host_gateway_decided', '_defaults_policy')
 
@@ -207,6 +212,8 @@ def not_ready(lab, args):
         failure = lab_env.EnvError(report.get('detail') or report['next'], report['state'], report.get('reason', ''))
         code = lab_env.EXIT_CODES.get(report['state'], 2)
     except lab_env.EnvError as exc:
+        if exc.reason == 'missing-session':
+            exc.advice = NO_SESSION_ADVICE
         failure, code = exc, lab_env.EXIT_CODES.get(exc.state, 2)
     except secret_store.SecretError as exc:
         failure, code = exc, lab_env.EXIT_BROKEN

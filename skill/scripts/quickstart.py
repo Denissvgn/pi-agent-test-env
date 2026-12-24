@@ -40,7 +40,7 @@ import tempfile
 
 import cli_defaults
 import container_route
-from diagnostics import ENVIRONMENT_STATE_CODES, LabError, remedy
+from diagnostics import ENVIRONMENT_STATE_CODES, LabError, default_remedy, remedy
 import lab_env
 import release_contracts
 import secret_store
@@ -53,6 +53,7 @@ DEMO_PROJECT = SKILL / 'examples' / 'python-project'
 DEMO_PLAN = SKILL / 'assets' / 'python-feature.plan.json'
 KEY_NAME = 'PI_API_KEY'
 EXIT_NEEDS_SECRET = 3
+MISSING_TOOL = 'Required successful tool missing'  # how segments.aggregate begins the error of an unused tool
 SHOWN_MODELS = 20
 
 
@@ -299,8 +300,9 @@ class Quickstart:
             verdict = result.get('verdict') or {}
             reason = verdict.get('reason') or (result.get('infrastructure') or {}).get('reason') or 'unclassified'
             inspect = f'Inspect the run with `{self.python} status --run {shell_quote(run_dir)}`.' if run_dir else ''
+            advice = failed_advice(name, result, reason)
             raise Stop({'status': result.get('status') or 'FAIL', 'reason': reason, 'message': f'{name} {line}',
-                        'remedy': ' '.join(text for text in (remedy(reason), inspect) if text) or None, 'exit_code': code})
+                        'remedy': ' '.join(text for text in (advice, inspect) if text) or None, 'exit_code': code})
         self.extra['run_dir'] = run_dir
         self.record(name, 'done', line, run_dir=run_dir, outcome=result.get('status'))
 
@@ -537,6 +539,30 @@ def outcome_line(result):
     reason = verdict.get('reason') or (result.get('infrastructure') or {}).get('reason') or 'unknown reason'
     where = f'stage {verdict["stage"]}' if verdict.get('stage') else f'the {verdict.get("phase") or "unknown"} phase'
     return f'{status}: {where} ended the run ({reason}); {checks}'
+
+
+def failed_advice(step, result, reason):
+    """What to do about a smoke or run that did not pass, besides looking at its status; '' when that is all."""
+    verdict, run_dir = result.get('verdict') or {}, result.get('run_dir')
+    outcome = verdict.get('outcome')
+    # A smoke also ends as completed when every tool worked and only the last answer was cut or had no text.
+    if reason == 'repeated_tool_call' or (step == 'smoke' and outcome == 'agent_incomplete' and reason == 'completed'
+                                          and tool_missing(result)):
+        return 'See "The model makes no tool calls" in references/TROUBLESHOOTING.md: the model needs working tool calls.'
+    if reason == 'check-target-missing':
+        return 'The directory that the check needs is not in the workspace any more.'
+    if outcome == 'check_failed' and run_dir and verdict.get('stage'):
+        return f'The check did not pass: read its logs in {os.path.join(run_dir, verdict["stage"])}{os.sep}.'
+    return default_remedy(reason)
+
+
+def tool_missing(result):
+    """Whether the record says that an agent did not use a tool that it had to; a record of another shape says no."""
+    agents = result.get('agents')
+    rows = agents if isinstance(agents, list) else []
+    entries = [row.get('errors') for row in rows if isinstance(row, dict)]
+    return any(isinstance(text, str) and text.startswith(MISSING_TOOL)
+               for errors in entries if isinstance(errors, list) for text in errors)
 
 
 def shown(ids):

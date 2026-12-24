@@ -376,6 +376,11 @@ class OutcomeTableTests(Isolated):
         self.failure_object(err, 130)
 
 
+def marked(path):
+    """The child's marker is there with its content, not only created."""
+    return path.exists() and path.read_text() == 'ready'
+
+
 class ChildSignalTests(unittest.TestCase):
     """Real signals, sent to a child process that this test started: its own process id and no other."""
 
@@ -385,7 +390,8 @@ signal.alarm(60)  # no handler: the default action ends a hung child
 sys.path.insert(0, {scripts!r})
 import pi_lab, resources
 def wait(*arguments, **options):
-    open(os.environ['READY_FILE'], 'w').write('ready')
+    with open(os.environ['READY_FILE'], 'w') as marker:  # closed before the signal: one that arrives while Python
+        marker.write('ready')                             # closes a forgotten file is dropped
     time.sleep(50)
     raise SystemExit('the signal never came')
 setattr(pi_lab, {seam!r}, wait)
@@ -415,9 +421,9 @@ sys.exit(pi_lab.cli(sys.argv[1:]))
                                                  stdin=subprocess.DEVNULL, stdout=out, stderr=err)
                         try:
                             deadline = time.monotonic() + 40
-                            while not (root / 'ready').exists() and child.poll() is None and time.monotonic() < deadline:
+                            while not marked(root / 'ready') and child.poll() is None and time.monotonic() < deadline:
                                 time.sleep(0.05)
-                            self.assertTrue((root / 'ready').exists(), (root / 'err').read_text())
+                            self.assertTrue(marked(root / 'ready'), (root / 'err').read_text())
                             child.send_signal(sent)
                             code = child.wait(timeout=40)
                         finally:
@@ -455,7 +461,8 @@ signal.alarm(120)  # no handler: the default action ends a hung child
 real = pi_lab.stream_run
 def stall(argv, *arguments, **options):
     if '/opt/pi-lab/worker.py' in argv and argv[argv.index('/opt/pi-lab/worker.py') + 1:][:1] == ['agent']:
-        open(os.environ['READY_FILE'], 'w').write('ready')
+        with open(os.environ['READY_FILE'], 'w') as marker:
+            marker.write('ready')
         time.sleep(100)
     return real(argv, *arguments, **options)
 pi_lab.stream_run = stall
@@ -485,9 +492,9 @@ pi_lab.stream_run = stall
                                              stdout=out, stderr=err)
                     try:
                         deadline = time.monotonic() + 60
-                        while not (root / 'ready').exists() and child.poll() is None and time.monotonic() < deadline:
+                        while not marked(root / 'ready') and child.poll() is None and time.monotonic() < deadline:
                             time.sleep(0.05)
-                        self.assertTrue((root / 'ready').exists(), (root / 'err').read_text())
+                        self.assertTrue(marked(root / 'ready'), (root / 'err').read_text())
                         child.send_signal(sent)
                         code = child.wait(timeout=60)
                     finally:
