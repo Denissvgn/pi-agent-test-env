@@ -285,8 +285,9 @@ the lease as well: run such a project without a tool budget, or under a lease of
 
 A runner that is killed between the seal and the proof leaves a `result.json` that says `PASS`, and a blocked lease.
 That result does not count: `status` and `runs list` show such a run as `RUNNING`, and `report`, `diff` and `apply`
-refuse it with `run-not-sealed`. A trial of a parallel experiment is shown so too until the experiment gives its
-lease back, because its proof is published then.
+refuse it with `run-not-sealed`. `experiment-report` does not look for the proof: it counts a trial by its
+`result.json`. A trial of a parallel experiment is shown as `RUNNING` too until the experiment gives its lease back,
+because its proof is published then.
 
 Nothing repairs such a lease: `registry-recover` and `cleanup` are refused for the same reason, and
 `application-owner-recover` needs records that an ordinary run does not keep. Go on with a new lock file,
