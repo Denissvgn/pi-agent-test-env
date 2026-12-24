@@ -9,6 +9,7 @@ import stat
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'runtime'))
 import release_contracts
+import untrusted
 
 ROOT=Path(__file__).resolve().parents[1]
 TARGETS={'fixture-lookup.mjs','fixtures.json','config.json','instructions.md'}
@@ -227,7 +228,7 @@ def observed(path,context):
     for line in Path(path).read_bytes().split(b'\n'):
         if not line.strip():continue
         try:
-            event=json.loads(line)
+            event=untrusted.loads(line,untrusted.EVENT_DEPTH)
             if isinstance(event,dict):events.append(event)
         except (ValueError,UnicodeDecodeError):continue
     receipts=[e['entry'].get('data') for e in events if e.get('type')=='entry_appended' and isinstance(e.get('entry'),dict) and e['entry'].get('customType')=='pi_lab_profile']
@@ -235,12 +236,12 @@ def observed(path,context):
     valid=[r for r in receipts if isinstance(r,dict) and all(r.get(k)==context[k] for k in fields)]
     if len(valid)!=1:errors.append('Missing/duplicate/unrelated profile registration receipt')
     else:
-        r=valid[0]
+        r=valid[0];registered=r.get('registered_tools') if isinstance(r.get('registered_tools'),list) else []
         if r.get('active_tools')!=context['allowed_tools']:errors.append('Effective active tool set differs from declared allowlist')
-        if profile['kind']=='builtin' and 'fixture_lookup' in r.get('registered_tools',[]):errors.append('Built-in profile registered custom fixture tool')
+        if profile['kind']=='builtin' and 'fixture_lookup' in registered:errors.append('Built-in profile registered custom fixture tool')
         if profile['kind']=='application-client':
             if r.get('registered_tools')!=context['allowed_tools']:errors.append('Application registry differs from exact stage tool subset')
-        elif not all(t in r.get('registered_tools',[]) for t in profile['tools']):errors.append('Declared custom tool never registered')
+        elif not all(t in registered for t in profile['tools']):errors.append('Declared custom tool never registered')
         if r.get('assets_sha256')!={a['target']:a['sha256'] for a in profile['assets']}:errors.append('Loaded asset hashes differ')
     registration_ok=bool(valid) and not errors
     if profile['kind']=='application-client':
@@ -249,9 +250,9 @@ def observed(path,context):
             message=event.get('message')
             if event.get('type')=='message_end' and isinstance(message,dict) and message.get('role')=='assistant':
                 for block in message.get('content',[]) if isinstance(message.get('content'),list) else []:
-                    if isinstance(block,dict) and block.get('type')=='toolCall':declared[block.get('id')]=block
+                    if isinstance(block,dict) and block.get('type')=='toolCall' and isinstance(block.get('id'),str):declared[block['id']]=block
             if event.get('type')=='tool_execution_end' and event.get('isError') is False:
-                block=declared.get(event.get('toolCallId'))
+                call=event.get('toolCallId');block=declared.get(call) if isinstance(call,str) else None
                 if (event.get('toolName') in context['allowed_tools'] and block
                         and block.get('name')==event.get('toolName')):
                     calls.append({'tool_call_id':event['toolCallId'],'tool':event['toolName']})
@@ -264,9 +265,9 @@ def observed(path,context):
         message=event.get('message')
         if event.get('type')=='message_end' and isinstance(message,dict) and message.get('role')=='assistant':
             for block in message.get('content',[]) if isinstance(message.get('content'),list) else []:
-                if isinstance(block,dict) and block.get('type')=='toolCall':declared[block.get('id')]=block
+                if isinstance(block,dict) and block.get('type')=='toolCall' and isinstance(block.get('id'),str):declared[block['id']]=block
         if event.get('type')=='tool_execution_end' and event.get('toolName') in requested and event.get('isError') is False:
-            block=declared.get(event.get('toolCallId'));result=event.get('result')
+            call=event.get('toolCallId');block=declared.get(call) if isinstance(call,str) else None;result=event.get('result')
             details=result.get('details',{}) if isinstance(result,dict) else {}
             table=json.loads(read_asset(Path(context['asset_root'])/'fixtures.json'))
             table_sha=next(a['sha256'] for a in profile['assets'] if a['target']=='fixtures.json')

@@ -9,6 +9,8 @@ from urllib.error import URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 
+from untrusted import printable
+
 # How the container side starts its error line, and how the host finds it again.
 MARK = 'Endpoint redirected: '
 
@@ -21,8 +23,7 @@ def target_host(location, base):
         host = None
     if not location or not host:
         return 'an address without a host'
-    shown = ''.join(ch if ch.isprintable() else f'\\x{ord(ch):02x}' if ord(ch) < 256 else f'\\u{ord(ch):04x}' for ch in host)
-    return 'host ' + shown[:253]
+    return 'host ' + printable(host)[:253]
 
 
 class EndpointRedirected(URLError):

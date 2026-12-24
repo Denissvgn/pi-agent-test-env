@@ -21,6 +21,7 @@ import outcomes
 import ownership_registry
 import resources
 import stage_control as controls
+from untrusted import printable, printable_command, printable_line, shell_quote
 
 MANAGED = ownership_registry.MANAGED_LABEL
 RUN = ownership_registry.RUN_LABEL
@@ -286,7 +287,7 @@ def observe(run_id, root, results_dir, lock_file):
 def _describe(row):
     age = 'age unknown' if row['age_seconds'] is None else 'age ' + str(row['age_seconds']) + 's'
     state = row['state'] or '-'
-    return f"{row['kind']:<9} {row['name']}  {state}  {age}  run {row['run_id']}"
+    return f"{row['kind']:<9} {printable(row['name'])}  {state}  {age}  run {printable(str(row['run_id']))}"
 
 
 def cmd_leftovers(args):
@@ -316,9 +317,9 @@ def cmd_leftovers(args):
         unknown = ('it recorded no lease' if not leases else
                    None if all(os.path.exists(path) for path in leases) else 'its recorded lease file is missing')
         if row['command']:
-            out.append(f"Clean up run {row['run_id']}: {row['command']}")
+            out.append(f"Clean up run {row['run_id']}: {printable_command(row['command'])}")
         elif unknown and not sealed(row['run_dir']):
-            folder = shlex.quote(row['run_dir'])
+            folder = shell_quote(row['run_dir'])
             out.append(f"No command for run {row['run_id']}: {unknown}, so leftovers cannot tell whether it is still "
                        f"going. `status --run {folder}` shows it; `cleanup --run {folder}` without --yes only reports.")
     for row in report['unclassified']:
@@ -326,7 +327,7 @@ def cmd_leftovers(args):
     if report['active_resources']:
         out.append(f"{report['active_resources']} resource(s) of active runs are not listed.")
     out.append('Nothing was changed.')
-    print('\n'.join(out))
+    print('\n'.join(map(printable_line, out)))
     return 0
 
 
@@ -391,7 +392,7 @@ def _print(report, as_json):
         return
     dry = report['dry_run']
     out = ['=== RUN CLEANUP' + (' (dry run)' if dry else '') + ' ===',
-           f"Run: {report['run_id']} ({report['run_dir']})"]
+           f"Run: {report['run_id']} ({printable(str(report['run_dir']))})"]
     for row in report['would_remove']:
         out.append(('Would remove ' if dry else 'Selected ') + _describe(row))
     if not report['would_remove']:
@@ -408,8 +409,8 @@ def _print(report, as_json):
         out.append('Run record: ' + report['finalization']['action']
                    + (f" ({report['finalization'].get('status') or report['finalization'].get('reason')})"
                       if len(report['finalization']) > 1 else ''))
-        out.append('Receipt: ' + str(Path(report['run_dir']) / 'cleanup.json'))
-    print('\n'.join(out))
+        out.append('Receipt: ' + printable(str(Path(report['run_dir']) / 'cleanup.json')))
+    print('\n'.join(map(printable_line, out)))
 
 
 def cmd_cleanup(args):

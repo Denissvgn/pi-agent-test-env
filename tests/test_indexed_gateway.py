@@ -17,13 +17,13 @@ from numeric_server import NumericThreadingHTTPServer, numeric
 class RoutedTests(unittest.TestCase):
     def setUp(self):
         self.keys={'alpha':'synthetic-alpha-secret','beta':'synthetic-beta-secret'}
-        self.calls=[];self.servers=[];self.content_type='application/json';self.listing_id='same-fixture-model';case=self
+        self.calls=[];self.servers=[];self.content_type='application/json';self.listing_id='same-fixture-model';self.listing=None;case=self
         def upstream(name):
             class Upstream(BaseHTTPRequestHandler):
                 def log_message(self,*args):pass
                 def do_GET(self):
                     case.calls.append((name,self.headers.get('Authorization'),'GET'))
-                    raw=json.dumps({'data':[{'id':case.listing_id,'description':case.keys['alpha']+' '+case.keys['beta']}]}).encode()
+                    raw=json.dumps({'data':[{'id':case.listing_id,'description':case.keys['alpha']+' '+case.keys['beta']}]}).encode() if case.listing is None else case.listing
                     self.send_response(200);self.send_header('Content-Type',case.content_type);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
                 def do_POST(self):
                     body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -57,6 +57,10 @@ class RoutedTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][0:2],('beta','Bearer '+self.keys['beta']))
         self.assertEqual([m['id'] for m in json.loads(body)['data']],['same-fixture-model'])
         for key in self.keys.values():self.assertNotIn(key.encode(),body)
+    def test_a_list_that_cannot_be_read_is_one_failure(self):
+        for self.listing in (b'{"data": [',b'{"data": [], "x": '+b'['*200_000+b']'*200_000+b'}'):
+            self.assertEqual(self.request('synthetic-token-a','GET'),(502,b'{"error": "upstream request failed"}'))
+        self.listing=None;self.assertEqual(self.request('synthetic-token-a','GET')[0],200)
     def test_caller_cannot_supply_another_route_or_key_or_model(self):
         for extra in ({'base_url':'http://other.invalid/v1'},{'api_key':'synthetic-override'},{'route':'beta'},{'model':'foreign-fixture'}):
             payload={'model':'same-fixture-model','messages':[],'max_tokens':32,**extra}

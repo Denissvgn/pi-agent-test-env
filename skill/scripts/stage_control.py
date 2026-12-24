@@ -8,9 +8,12 @@ import json
 import os
 from pathlib import Path
 import stat
+import sys
 import time
 import uuid
 import registry_diagnostics
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'runtime'))
+import untrusted
 
 SCHEMA = 2
 LIMIT_MAX = {'timeout_seconds':3600, 'max_turns':100, 'max_total_tokens':10000000}
@@ -78,7 +81,7 @@ def atomic(path, value, mode=0o600):
     try:
         with registry_diagnostics.operation('temporary_create', mutating=True):
             fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
-        with os.fdopen(fd, 'w') as f:
+        with os.fdopen(fd, 'w', encoding='utf-8', errors='backslashreplace') as f:  # half of a character, as JSON allows it, is written as its escape
             with registry_diagnostics.operation('file_write', mutating=True):
                 json.dump(value, f, ensure_ascii=False, indent=2); f.write('\n'); f.flush()
             with registry_diagnostics.operation('file_fsync', mutating=True):
@@ -198,14 +201,35 @@ def check_mutable(desc,state,expected=None,allow_pending=False):
     if expected is not None and expected!=state['revision']: raise ControlError('Stale stage revision', 'invalid-stage-control')
     if desc['kind']!='agent': raise ControlError('Execution controls require an agent stage', 'invalid-stage-control')
 
+HEARTBEAT_NUMBERS=('turn','max_turns','tokens','max_total_tokens','elapsed_seconds','timeout_seconds','timestamp')
+HEARTBEAT_TEXTS=('status','last_tool','container_arch')
+NUMBER_LIMIT=10**15
+
+
+def _heartbeat(value):
+    """The heartbeat, when every field that a reader uses has its type; else a ValueError."""
+    def number(item):return item is None or type(item) in (int,float) and abs(item)<=NUMBER_LIMIT
+    usage=value.get('usage') or {};categories=usage.get('categories') or {} if isinstance(usage,dict) else None
+    tools=value.get('recent_tools') or []
+    if (any(key in value and (value[key] is None or not number(value[key])) for key in HEARTBEAT_NUMBERS)
+            or any(not isinstance(value.get(key),(str,type(None))) for key in HEARTBEAT_TEXTS)
+            or not isinstance(tools,list) or any(not isinstance(tool,str) for tool in tools)
+            or not isinstance(categories,dict)
+            or any(not isinstance(row,dict) or not number(row.get('reported')) for row in categories.values())):
+        raise ValueError('heartbeat field of another type')
+    return {**value,'usage':{'categories':categories},'recent_tools':tools}
+
+
 def observations(desc):
+    """What the child reports about itself. A file that is there and is no such report is {'status': 'unreadable'}."""
     out={}
     for name in ('heartbeat','steer_ack','hotfix_ack','limits_ack'):
         try:
-            value=read(Path(desc['outbox'])/(name+'.json'))
-            if isinstance(value,dict) and value.get('schema')==2 and value.get('stage_id')==desc['stage_id']:
-                out[name]=value
-        except (OSError,ValueError,ControlError): pass
+            value=untrusted.read_object(Path(desc['outbox'])/(name+'.json'))
+            if value.get('schema')!=2 or value.get('stage_id')!=desc['stage_id']:raise ValueError('not of this stage')
+            out[name]=_heartbeat(value) if name=='heartbeat' else value
+        except FileNotFoundError:pass
+        except (OSError,ValueError):out[name]={'status':'unreadable'}
     return out
 
 
@@ -391,15 +415,22 @@ def settle_budget_without_lock(runroot,desc,closing=False,native_control=None):
     return budget
 
 
+# The events of the parent have a limit of their own, which nothing that a child writes can use up. Of a child, one
+# observation is kept for each accepted command and status: at most len(CHILD_STATUSES) for a command. The bytes hold both.
+PARENT_EVENTS=10000
+HISTORY_BYTES=32*1024*1024
+CHILD_STATUSES=('active','observed','applied','rejected','unknown')
+
+
 def _history_fd(fd):
     os.lseek(fd,0,os.SEEK_SET)
-    chunks=[];remaining=16*1024*1024+1
+    chunks=[];remaining=HISTORY_BYTES+1
     while remaining:
         chunk=os.read(fd,min(65536,remaining))
         if not chunk:break
         chunks.append(chunk);remaining-=len(chunk)
     data=b''.join(chunks)
-    if len(data)>16*1024*1024:raise ControlError('Intervention history limit exceeded')
+    if len(data)>HISTORY_BYTES:raise ControlError('Intervention history limit exceeded')
     return [json.loads(line) for line in data.splitlines() if line.strip()]
 
 
@@ -466,7 +497,8 @@ def audit(runroot,context,status,**details):
 def _append_event(fd,runroot,context,status,details):
     """Append one event on an exclusively locked history descriptor."""
     records=_history_fd(fd)
-    if len(records)>=10000:raise ControlError('Intervention event limit exceeded')
+    if status!='observed' and sum(e.get('status')!='observed' for e in records)>=PARENT_EVENTS:
+        raise ControlError('Intervention event limit exceeded')
     event={k:context.get(k) for k in ('intervention_id','id','run_id','attempt_id','stage_id','segment_id','kind','payload_digest','expected_stage_revision','expected_budget_revision')}
     event.update(schema=2,sequence=len(records)+1,status=status,timestamp=now(),
                  authorization_source='parent_cli',**details)
@@ -493,45 +525,52 @@ def assistance(runroot):
     return {'status':'assisted' if ids else 'autonomous','intervention_ids':ids}
 
 
-def capture_observations(runroot,desc):
-    """Only link observations to existing parent acceptance; never authorize from them."""
+# By stage: the observations that were seen and not kept, until the stage closes.
+_left_out={}
+
+
+def capture_observations(runroot,desc,closing=False):
+    """Only link observations to existing parent acceptance; never authorize from them.
+
+    One observation is kept for each command and status. The closing call records how many others there were."""
     records=history(runroot)
     accepted={e['id']:e for e in records if e['status']=='accepted' and e['stage_id']==desc['stage_id']}
-    observed={e.get('observation_digest') for e in records if e['status']=='observed'}
     if not accepted:return
-    outbox=os.open(desc['outbox'],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-    sources=[]
-    try:
+    kept={(e.get('id'),e.get('child_status')) for e in records if e['status']=='observed'}
+    digests={e.get('observation_digest') for e in records if e['status']=='observed'}
+    left=_left_out.setdefault(desc['stage_id'],set())
+    for data in _acknowledgements(desc['outbox'],accepted):
         try:
-            acks=os.open('acks',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=outbox)
-        except OSError:acks=None
-        if acks is not None:
-            with os.scandir(acks) as entries:
-                for index,entry in enumerate(entries):
-                    if index>=128:break
-                    if entry.name.endswith('.json') and entry.name[:-5] in accepted:
-                        sources.append((acks,entry.name))
-        sources.append((outbox,'limits_ack.json'))
-        for parent,name in sources:
-            fd=None
-            try:
-                fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
-                if not stat.S_ISREG(os.fstat(fd).st_mode):continue
-                data=json.loads(os.read(fd,65536))
-                if not isinstance(data,dict):continue
-                context=accepted.get(data.get('id'))
-                if not context or data.get('schema')!=2 or any(data.get(k)!=context.get(k) for k in ('stage_id','run_id','attempt_id','segment_id')):continue
-                if data.get('expected_stage_revision')!=context.get('expected_stage_revision'):continue
-                if context['kind']=='extend_budget' and data.get('budget_revision')!=context.get('expected_budget_revision',-1)+1:continue
-                response={'child_status':data.get('status') if data.get('status') in ('active','observed','applied','rejected') else 'unknown'}
-                revision=data.get('budget_revision')
-                if type(revision) is int and 0<=revision<=10000:response['child_budget_revision']=revision
-                digest=hashlib.sha256(json.dumps([data['id'],response],sort_keys=True).encode()).hexdigest()
-                if digest not in observed:
-                    audit(runroot,context,'observed',observation_digest=digest,trusted=False,**response);observed.add(digest)
-            except (OSError,ValueError,TypeError):pass
-            finally:
-                if fd is not None:os.close(fd)
+            context=accepted.get(data.get('id'))
+            if not context or data.get('schema')!=2 or any(data.get(k)!=context.get(k) for k in ('stage_id','run_id','attempt_id','segment_id')):continue
+            if data.get('expected_stage_revision')!=context.get('expected_stage_revision'):continue
+            if context['kind']=='extend_budget' and data.get('budget_revision')!=context.get('expected_budget_revision',-1)+1:continue
+            response={'child_status':data.get('status') if data.get('status') in CHILD_STATUSES else 'unknown'}
+            revision=data.get('budget_revision')
+            if type(revision) is int and 0<=revision<=10000:response['child_budget_revision']=revision
+            digest=hashlib.sha256(json.dumps([data['id'],response],sort_keys=True).encode()).hexdigest()
+        except TypeError:continue  # a value that cannot be looked up is no identifier
+        if digest in digests:continue
+        if (data['id'],response['child_status']) in kept:left.add(digest);continue
+        audit(runroot,context,'observed',observation_digest=digest,trusted=False,**response)
+        kept.add((data['id'],response['child_status']));digests.add(digest)
+    if closing and _left_out.pop(desc['stage_id']):
+        audit(runroot,{k:desc.get(k) for k in ('run_id','attempt_id','stage_id')},'observed',trusted=False,observations_left_out=len(left))
+
+
+def _acknowledgements(outbox,accepted):
+    """The readable acknowledgements of these commands. The child owns the directory and may have closed or replaced any part."""
+    found=[];opened=[]
+    try:
+        opened.append(os.open(outbox,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW))
+        names=[(opened[0],'limits_ack.json')]
+        try:opened.append(os.open('acks',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=opened[0]))
+        except OSError:pass
+        else:names=[(opened[1],identifier+'.json') for identifier in accepted]+names
+        for parent,name in names:
+            try:found.append(untrusted.read_object(name,dir_fd=parent))
+            except (OSError,ValueError):pass
+    except OSError:pass
     finally:
-        if acks is not None:os.close(acks)
-        os.close(outbox)
+        for fd in opened:os.close(fd)
+    return found
