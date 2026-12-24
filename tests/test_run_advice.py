@@ -22,6 +22,8 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import runs_fixture as fixtures
 from runs_fixture import Store
+import application_client
+import application_owner_cleanup
 import pi_lab as lab
 import ownership_registry as registry
 import registry_maintenance as maintenance
@@ -32,6 +34,45 @@ import test_run_changes as changes
 import test_run_cleanup as cleanup_fixtures
 
 REFUSING_DOCKER = '#!/bin/sh\necho "$@" >> "$(dirname "$0")/calls.log"\nexit 1\n'
+
+
+def finished_helper(owner, run_dir, name='pi-application-fixture', binding=None, released=True):
+    """The record of an application helper of the run that was launched under `owner` and cleaned up.
+
+    Its owner proof is still to be published. With `released` false its removal was not confirmed."""
+    api = application_owner_cleanup
+    private = run_dir / 'application-helpers' / uuid.uuid4().hex
+    record = {'schema': 3, 'registry': owner.registry_id, 'generation': owner.generation,
+              'launch_id': str(uuid.uuid4()), 'status': 'intent', 'container': name, 'image': 'sha256:' + 'a' * 64,
+              'mounts': [{'source': str(private / 'state'), 'target': '/pi-client/state', 'rw': True}],
+              'application_helper': True, 'owner_cleanup_contract': 1, 'client_mode': 'budget-only',
+              'private_store': str(private), 'runroot': str(run_dir), 'owner_pid': os.getpid(),
+              'daemon': 'fixture-daemon',
+              'binding': binding or {'run_id': str(uuid.uuid4()), 'attempt_id': str(uuid.uuid4())},
+              'code_identity': {'runtime/application_client_service.py': 'c' * 64}}
+    argv = ['docker', 'run', '--name', name, '--label', registry.LABEL + '=' + record['launch_id'],
+            '--label', registry.REGISTRY_LABEL + '=' + owner.registry_id,
+            '--mount', 'type=bind,src=' + str(private / 'state') + ',dst=/pi-client/state', record['image'],
+            '/opt/pi-application/runtime/application_client_service.py', '--port', '8081']
+    owner.write(record)
+    helper = object.__new__(application_client.OwnedHelper)
+    helper.registry, helper.record = owner, record
+    helper._owner_custody = api.begin_custody(helper, argv)
+    api.custody_event(helper, 'launch_attempted')
+    helper.process = argparse.Namespace(pid=2147482999, returncode=0)
+    api.custody_launched(helper)
+    helper.container_id = 'b' * 64
+    api.custody_identity(helper, helper.container_id)
+    record['container_id'] = helper.container_id
+    owner.write(record)
+    api.custody_event(helper, 'container_bound')
+    api.custody_event(helper, 'bootstrap_sent')
+    helper.cleanup_receipt = {'status': 'removed' if released else 'unknown', 'workspace': 'clean',
+                              'safe_to_continue': released}
+    record['status'] = 'released' if released else 'quarantined'
+    owner.write(record)
+    api.custody_event(helper, 'helper_cleanup')
+    return record
 
 
 class CoveredRun(changes.Base):
@@ -72,42 +113,11 @@ class CoveredRun(changes.Base):
             raise AssertionError('Unexpected Docker operation: ' + repr(argv))
         owner = registry.Registry(Path(str(self.lease) + '.registry'), command=command)
         owner.bind_daemon('fixture-daemon')
-        name = 'pi-application-fixture'
-        private = self.run_dir / 'application-helpers' / ('a' * 32)
-        record = {'schema': 3, 'registry': owner.registry_id, 'generation': owner.generation,
-                  'launch_id': str(uuid.uuid4()), 'status': 'intent', 'container': name, 'image': 'sha256:' + 'a' * 64,
-                  'mounts': [{'source': str(private / 'state'), 'target': '/pi-client/state', 'rw': True}],
-                  'application_helper': True, 'owner_cleanup_contract': 1, 'client_mode': 'budget-only',
-                  'private_store': str(private), 'runroot': str(self.run_dir), 'owner_pid': os.getpid(),
-                  'daemon': 'fixture-daemon', 'binding': {'run_id': str(uuid.uuid4()), 'attempt_id': str(uuid.uuid4())},
-                  'code_identity': {'runtime/application_client_service.py': 'c' * 64}}
-        argv = ['docker', 'run', '--name', name, '--label', registry.LABEL + '=' + record['launch_id'],
-                '--label', registry.REGISTRY_LABEL + '=' + owner.registry_id,
-                '--mount', 'type=bind,src=' + str(private / 'state') + ',dst=/pi-client/state', record['image'],
-                '/opt/pi-application/runtime/application_client_service.py', '--port', '8081']
-        import application_client
-        import application_owner_cleanup as api
         with mock.patch.object(os, 'kill', side_effect=ProcessLookupError), self.held(owner):
-            owner.write(record)
-            helper = object.__new__(application_client.OwnedHelper)
-            helper.registry, helper.record = owner, record
-            helper._owner_custody = api.begin_custody(helper, argv)
-            api.custody_event(helper, 'launch_attempted')
-            helper.process = argparse.Namespace(pid=2147482999, returncode=0)
-            api.custody_launched(helper)
-            helper.container_id = 'b' * 64
-            api.custody_identity(helper, helper.container_id)
-            record['container_id'] = helper.container_id
-            owner.write(record)
-            api.custody_event(helper, 'container_bound')
-            api.custody_event(helper, 'bootstrap_sent')
-            helper.cleanup_receipt = {'status': 'removed', 'workspace': 'clean', 'safe_to_continue': True}
-            record['status'] = 'released'
-            owner.write(record)
-            api.custody_event(helper, 'helper_cleanup')
+            record = finished_helper(owner, self.run_dir)
             before_close()
             owner.close()
-            self.assertTrue(api.validate_accepted(owner, record))
+            self.assertTrue(application_owner_cleanup.validate_accepted(owner, record))
 
     def next_run_admitted(self):
         """Whether the next run under the lease passes admission, which reconciles the registry first."""

@@ -53,7 +53,7 @@ elif argv[:2] in (['container', 'inspect'],) or argv[:1] in (['rm'], ['inspect']
 else: sys.stderr.write('unexpected fixture docker command'); sys.exit(64)
 '''
 ENGINE = {'ID': 'fixture-daemon', 'OSType': 'linux', 'Architecture': 'aarch64', 'ServerVersion': '27.3.1',
-          'NCPU': 8, 'MemTotal': 16 * 1024 ** 3}
+          'NCPU': 8, 'MemTotal': 16 * 1024 ** 3, 'SecurityOptions': ['name=seccomp,profile=builtin', 'name=cgroupns']}
 # The shape of `podman info --format '{{json .}}'`, and of a Docker client that asks Podman's compatible API.
 PODMAN_SHIM = {'host': {'arch': 'arm64', 'buildahVersion': '1.37.3', 'os': 'linux'}, 'store': {}, 'registries': {},
                'version': {'APIVersion': '5.2.3', 'Version': '5.2.3'}}
@@ -201,7 +201,102 @@ class EngineVersionTests(Host):
         self.engine(info_error='Cannot connect to the Docker daemon. Is the docker daemon running?')
         _, rows = self.doctor()
         self.assertEqual(rows['docker']['reason'], 'docker-daemon-unavailable')
-        self.assertEqual((rows['docker-version']['status'], rows['platform-capabilities']['status']), ('skip', 'skip'))
+        self.assertEqual({rows[name]['status'] for name in ('docker-version', 'platform-capabilities', 'docker-seccomp', 'docker-vsock')},
+                         {'skip'})
+
+
+class SeccompTests(Host):
+    """What the daemon says about its seccomp profile: named by doctor and before a run, and never its path."""
+
+    PATH = '/etc/docker/fixture,profile.json'
+    ANSWERS = {'builtin': ['name=apparmor', 'name=seccomp,profile=builtin'], 'unconfined': ['name=seccomp,profile=unconfined', 'name=cgroupns'],
+               'own': ['name=seccomp,profile=' + PATH], 'none': ['name=apparmor', 'name=cgroupns'], 'unknown': 'text'}
+
+    def answered(self, options, **info):
+        self.engine({'SecurityOptions': options, **info}, image_error='Error: No such image: fixture')
+
+    def test_each_answer_has_one_meaning(self):
+        for expected, options in self.ANSWERS.items():
+            self.assertEqual(host_support.seccomp_profile({'SecurityOptions': options}), expected)
+        for expected, info in (('none', {'SecurityOptions': None}), ('none', {'SecurityOptions': []}), ('unknown', {}), ('unknown', None),
+                               ('unknown', {'SecurityOptions': [7]}), ('unknown', {'SecurityOptions': ['name=seccomp']}),
+                               ('none', {'SecurityOptions': ['name=seccomp-other,profile=builtin']})):
+            self.assertEqual(host_support.seccomp_profile(info), expected, info)
+
+    def test_doctor_and_a_run_name_every_other_answer_than_the_default(self):
+        for state, options in self.ANSWERS.items():
+            with self.subTest(state=state):
+                self.answered(options)
+                done, rows = self.doctor()
+                row = rows['docker-seccomp']
+                self.assertEqual((row['status'], row['detail']), ('ok' if state == 'builtin' else 'warn', host_support.SECCOMP_TEXT[state]))
+                ran = self.run_command()
+                self.assertIn('BLOCKED [image-missing]', ran.stderr)  # the next check: no answer stops a run on a bridge
+                self.assertEqual(ran.stderr.count('Note: ' + host_support.SECCOMP_TEXT[state] + '.'), int(state in ('unconfined', 'own', 'none')))
+                self.assertEqual(ran.stderr.count('seccomp'), ran.stderr.count(host_support.SECCOMP_TEXT[state]) * host_support.SECCOMP_TEXT[state].count('seccomp'))
+                for text in (done.stdout, done.stderr, ran.stdout, ran.stderr):
+                    self.assertNotIn('fixture,profile', text)
+
+    def test_a_command_that_looks_at_the_host_twice_prints_the_note_once(self):
+        args = argparse.Namespace(native_platform='linux/arm64', network='bridge')
+        with mock.patch.dict(lab.OUTPUT, kernel_filters=False), mock.patch.object(lab, 'note') as note:
+            for _ in range(2):
+                lab.note_kernel_filters(args, {'SecurityOptions': self.ANSWERS['unconfined']})
+        note.assert_called_once()
+
+    def test_only_endpoint_only_is_refused_and_only_without_seccomp(self):
+        for state, options in self.ANSWERS.items():
+            with self.subTest(state=state):
+                self.answered(options)
+                done = self.run_command('--network', 'endpoint-only')
+                self.assertEqual(done.returncode, 2)
+                self.assertIn('BLOCKED [egress-not-contained]' if state == 'none' else 'BLOCKED [image-missing]', done.stderr)
+                if state == 'none':
+                    self.assertIn('reports no seccomp support', done.stderr)
+                    self.nothing_started()
+
+    def test_the_proof_of_doctor_is_refused_without_seccomp(self):
+        self.answered(self.ANSWERS['none'])
+        _, rows = self.doctor('--egress-proof', '--image', 'fixture')
+        self.assertEqual((rows['egress-containment']['status'], rows['egress-containment']['reason']), ('fail', 'egress-not-contained'))
+        self.assertIn('kernel supports seccomp', rows['egress-containment']['remedy'])
+        self.assertFalse([call for call in self.calls() if call[0] in ('run', 'create', 'network')])
+        # The image probe of the same command is not part of the mode.
+        _, rows = self.doctor('--egress-proof', '--probe-image', '--image', 'fixture')
+        self.assertNotEqual(rows['image-probe'].get('reason'), 'egress-not-contained')
+
+    def test_an_amd64_engine_is_named_unless_it_is_new_enough_and_has_a_policy(self):
+        seccomp = 'name=seccomp,profile=builtin'
+        cases = [('29.8.0', ['name=apparmor', seccomp], []), ('29.10.1', ['name=apparmor,profile=default', seccomp], []),
+                 ('30.0.0', [seccomp, 'name=selinux'], []), ('29.7.2', ['name=apparmor', seccomp], ['is older']),
+                 ('28.0.4', [seccomp], ['is older', 'reports neither']), ('29.8.0', [seccomp], ['reports neither']),
+                 ('29.10.1', ['name=apparmor,profile=unconfined', seccomp], ['reports neither']),
+                 ('29.10.1', ['name=apparmor,profile=/etc/docker/fixture', seccomp], ['reports neither']),
+                 ('library-import', ['name=apparmor', seccomp], ['is not known']), ('29.8.0', None, ['reports neither'])]
+        for version, options, parts in cases:
+            with self.subTest(version=version, options=options):
+                info = {'ServerVersion': version, 'SecurityOptions': options}
+                gap = host_support.vsock_gap(info, 'linux/amd64')
+                self.assertEqual(bool(gap), bool(parts))
+                self.assertEqual([part for part in ('is older', 'is not known', 'reports neither') if part in gap], parts)
+                self.assertNotIn('/etc/', gap)
+                self.assertEqual(host_support.vsock_gap(info, 'linux/arm64'), '')
+
+    def test_doctor_names_the_amd64_gap_and_a_run_only_with_endpoint_only(self):
+        for version, options, status in (('28.0.4', ['name=apparmor', 'name=seccomp,profile=builtin'], 'warn'),
+                                         ('29.8.0', ['name=apparmor', 'name=seccomp,profile=builtin'], 'ok')):
+            with self.subTest(version=version):
+                self.answered(options, Architecture='x86_64', ServerVersion=version)
+                row = self.doctor()[1]['docker-vsock']
+                self.assertEqual(row['status'], status)
+                self.assertIn(host_support.VSOCK_UNSEEN, row['detail'])
+                self.assertNotIn('AF_VSOCK', self.run_command().stderr)
+                done = self.run_command('--network', 'endpoint-only')
+                self.assertEqual(done.stderr.count('AF_VSOCK'), int(status == 'warn'))
+                self.assertIn('BLOCKED [image-missing]', done.stderr)
+        self.engine()
+        self.assertEqual(self.doctor()[1]['docker-vsock']['status'], 'ok')
+        self.assertNotIn('AF_VSOCK', self.run_command('--network', 'endpoint-only').stderr)
 
 
 class EnsureImageTests(Host):

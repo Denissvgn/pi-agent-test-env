@@ -224,17 +224,19 @@ class Peer:
         helper=argv.index('/opt/pi-lab/worker.py')
         if argv.count('--tmpfs')>1 or ('--tmpfs' in argv and option('--tmpfs')!=resources.TMP_MOUNT):
             raise ParallelError('Launch changes the reviewed /tmp mount')
-        if '--security-opt' in argv:
-            import browser_security
-            if self.metadata['execution'].get('browser_sandbox_policy')!='chromium-userns' or argv.count('--security-opt')!=1:
-                raise ParallelError('Unselected browser policy in private launch')
+        # Exactly one seccomp profile: Docker's built-in one by name, or the pinned one of the selected browser policy.
+        import browser_security
+        if self.metadata['execution'].get('browser_sandbox_policy')!='chromium-userns':
+            if '--security-opt' in argv:raise ParallelError('Unselected browser policy in private launch')
+            if argv[:helper].count(browser_security.BUILTIN)!=1:raise ParallelError('Launch names no seccomp profile')
+            allowed.add(browser_security.BUILTIN)
+        else:
             value=option('--security-opt');path=self.runroot/'browser-security/seccomp.json'
             if value!='seccomp='+str(path) or browser_security.verify(path)!=path:
                 raise ParallelError('Browser policy differs from the pinned trial receipt')
         for value in argv[2:helper-1]:
             if value.startswith('--') and value not in allowed:
-                if not value.startswith('--security-opt=seccomp=') or self.metadata['execution'].get('browser_sandbox_policy')!='chromium-userns':
-                    raise ParallelError('Unsupported Docker option in private grant')
+                raise ParallelError('Unsupported Docker option in private grant')
         if argv[helper-1]!=self.metadata['execution']['image']:raise ParallelError('Launch image changed')
         for index,value in enumerate(argv[:helper]):
             if value=='--mount':

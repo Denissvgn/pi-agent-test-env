@@ -25,6 +25,7 @@ import test_run_cleanup as cleanup_fixtures
 from test_controls import prepare
 import ownership_registry as registry
 import pi_lab as lab
+import run_cleanup
 import run_store
 
 # Terminal controls, and a space and a joiner that only a strictly written name shows.
@@ -200,6 +201,14 @@ class StageCommandTests(FinishedRun):
                         (Path(str(self.lease) + '.registry') / 'unknown').write_text('')
                         self.refused(self.run_dir, 'check-1-oracle')
 
+    def test_a_damaged_stage_record_does_not_hide_the_proof_that_another_stage_leads_to(self):
+        self.unseal()
+        self.bind()
+        (self.run_dir / 'stages' / str(uuid.uuid4())).mkdir()
+        self.assertTrue(run_store.proof_published(self.run_dir))
+        with held(self.lease):  # so the run could be one that still works
+            self.refused(self.run_dir, 'check-1-oracle')
+
     def working_run(self, readable):
         """A run with a running agent stage and the record of its helper, for which there is no proof yet."""
         run, stage = prepare(self.top, 'dev')
@@ -262,6 +271,30 @@ class ReceiptTests(FinishedRun):
         self.setUp()
         self.bind()
         self.receipt(self.beside)
+
+    def test_a_link_at_the_path_of_the_receipt_is_not_followed(self):
+        for covered in (False, True):
+            with self.subTest(covered=covered):
+                self.setUp()
+                if covered:
+                    self.bind()
+                elsewhere = self.top / 'elsewhere'
+                elsewhere.write_text('keep')
+                path = self.beside if covered else self.inside
+                path.symlink_to(elsewhere)
+                code, out, err = self.cleanup('--yes')
+                self.assertEqual((code, self.left()), (2, []), out + err)
+                self.assertIn('output-invalid', err)
+                self.assertTrue(path.is_symlink())
+                self.assertEqual(elsewhere.read_text(), 'keep')
+
+    def test_an_interrupted_cleanup_without_a_receipt_stays_interrupted(self):
+        self.inside.mkdir()
+        with mock.patch.object(run_cleanup, '_remove', side_effect=KeyboardInterrupt):
+            code, out, err = self.cleanup('--yes', '--json')
+        document = json.loads(out)
+        self.assertEqual((code, document['status'], document['exit_code'], document['receipt']), (130, 'INTERRUPTED', 130, None))
+        self.assertEqual(json.loads(err)['exit_code'], 130)
 
     def test_a_receipt_that_cannot_be_written_is_said_after_the_removal(self):
         for covered, form in itertools.product((False, True), ('text', 'json')):

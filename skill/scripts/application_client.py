@@ -588,10 +588,12 @@ class OwnedHelper:
                     '--mount', 'type=bind,src=' + str(code_root) + ',dst=/opt/pi-application,readonly,bind-recursive=disabled',
                     '--mount', 'type=bind,src=' + str(helper.evidence_root) + ',dst=/pi-client/evidence,bind-recursive=disabled',
                     '--mount', 'type=bind,src=' + str(helper.state_root) + ',dst=/pi-client/state,bind-recursive=disabled']
+            import browser_security
             if spec['browser'] and spec['runtime']['container_profile'] == 'browser':
-                import browser_security
                 policy = browser_security.verify(PACKAGE_ROOT / 'assets/security/chromium-userns.json')
                 argv += ['--security-opt', 'seccomp=' + str(policy)]
+            else:
+                argv += [browser_security.BUILTIN]
             if spec['mode'] == 'application-execution':
                 argv += ['--env', 'HOME=/pi-client/state/private/home', '--env', 'TMPDIR=/pi-client/state/private/tmp']
             argv += [image['id'], '/opt/pi-application/runtime/application_client_service.py', '--port', '8081']

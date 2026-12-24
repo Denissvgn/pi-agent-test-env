@@ -10,6 +10,9 @@ UPSTREAM = '4b8214fc4971e06172938a1f1554ccff6647ee80'
 SHA256 = 'a424392ea9e982712eda600d3502269d59c18b8d13287c1022097b55daef7621'
 BASE_SHA256 = '514c38e72edc5363e87287ea87212211172c6c3251a974ca21ebfd05a56c7f5d'
 POLICIES = ('docker-default', 'chromium-userns')
+# Docker's built-in seccomp profile by name: without it a container gets the default of the daemon, which can be none.
+# Every container that the runner starts has this option, or the pinned Chromium profile in its place, never both.
+BUILTIN = '--security-opt=seccomp=builtin'
 
 
 class BrowserPolicySelectionError(ValueError):
@@ -74,7 +77,7 @@ def freeze(args, destination):
 def docker_options(args, workspace):
     selected = for_args(args)
     if selected['policy'] == 'docker-default':
-        return []
+        return [BUILTIN]
     receipt = getattr(args, 'frozen_browser_security', None)
     if receipt:
         if any(receipt.get(k) != v for k, v in selected.items()):

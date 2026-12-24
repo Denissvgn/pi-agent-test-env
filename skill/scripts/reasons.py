@@ -85,7 +85,10 @@ TABLE = (
            'Prior owned execution cannot be safely reconciled',
            ('Keep dependent execution stopped. Inspect the owner-only launch registry and confirm '
             'owned writer absence and sensitive cleanup before requesting recovery; do not delete '
-            'records or bypass the host lease.')),
+            'records or bypass the host lease. When `registry-recover` is refused as well because of a '
+            'run with an application helper, such as a native tool budget (after every such run up to '
+            'version 4.11.0), REGISTRY-RECOVERY.md, "When an application helper keeps the lease '
+            'blocked", has the checks and the way out.')),
     Reason('gateway-state-unusable', CONFIGURATION,
            'The private directory of the inference gateway cannot be made owner-only in gateway/ of the state directory.',
            ('Make gateway/ in the state directory yours with mode 0700 (`chmod 700 <directory>`) or set '
@@ -573,7 +576,9 @@ TABLE = (
            ('No key entered a container. Read network.proof in the run record, or run `doctor '
             '--egress-proof`, to see which probe reached what. If the network could not be created '
             '(network_create), check that Docker has its macvlan network driver; on Linux it '
-            'needs the kernel modules macvlan and dummy. Do not use endpoint-only on this '
+            'needs the kernel modules macvlan and dummy. When the message says that Docker reports '
+            'no seccomp support, the mode was refused before the proof: use an engine whose '
+            'kernel supports seccomp. Do not use endpoint-only on this '
             'Docker engine until the proof passes; update Docker, or choose another network mode '
             'knowing that it does not restrict destinations.')),
     Reason('egress-proof-unavailable', INFRASTRUCTURE,

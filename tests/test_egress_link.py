@@ -1,6 +1,8 @@
 """The endpoint-only network past the routing table: its driver, the proof through the interface itself, no fallback."""
 import argparse
 import errno
+import itertools
+import json
 from pathlib import Path
 import socket
 import struct
@@ -71,6 +73,72 @@ class ProofTests(unittest.TestCase):
             self.assertFalse(egress.no_neighbour(missing))
 
 
+class RepeatTests(unittest.TestCase):
+    """Which answers repeat the inside probe, and that the repeat happens once."""
+
+    STREAM = {'unreachable': NO_NEIGHBOUR['stream'], 'not-permitted': {'outcome': 'not-permitted'}, 'timeout': SILENT,
+              'refused': {'outcome': 'refused'}, 'connected': {'outcome': 'connected'},
+              'error': {'outcome': 'error', 'errno': 'ENETUNREACH'}, 'nothing': None}
+    DATAGRAM = {'no-neighbour': NO_NEIGHBOUR['packet'], 'timeout': SILENT, 'not-permitted': {'outcome': 'not-permitted'},
+                'answered': {'outcome': 'answered', 'errno': 'EHOSTUNREACH'}, 'nothing': None}
+
+    def proof(self, *answers, **options):
+        """The proof in which each inside probe gets the next answers, then the last ones again."""
+        class Changing(FakeDocker):
+            def report(self, role, network, operation, dns):
+                if role.startswith('inside'):
+                    self.link = remaining.pop(0) if len(remaining) > 1 else remaining[0]
+                return super().report(role, network, operation, dns)
+        remaining = list(answers)
+        docker = Changing(**options)
+        with tempfile.TemporaryDirectory() as top, owned(top, docker):
+            session = egress.Session(lab, session_args(), IMAGE, Path(top))
+            proof = session.open()
+            self.assertTrue(session.close()['confirmed'])
+            self.assertTrue(docker.empty())
+        probes = [role for role in ('inside', 'inside-2', 'inside-3', 'inside-4') if docker.launched(role)]
+        return proof, probes
+
+    def test_only_a_lone_silent_stream_repeats_the_probe(self):
+        for stream, interface, packet in itertools.product(self.STREAM, self.DATAGRAM, self.DATAGRAM):
+            with self.subTest(stream=stream, interface=interface, packet=packet):
+                answer = {'bridge_gateway': {'stream': self.STREAM[stream], 'interface': self.DATAGRAM[interface],
+                                             'packet': self.DATAGRAM[packet]}}
+                owned_by_nobody = interface == packet == 'no-neighbour'
+                proof, probes = self.proof(answer, {})
+                lone = stream == 'timeout' and owned_by_nobody
+                self.assertEqual(probes, ['inside', 'inside-2'] if lone else ['inside'])
+                self.assertEqual(proof['passed'], owned_by_nobody and stream in ('unreachable', 'not-permitted', 'timeout'))
+                self.assertEqual('inside_with_silent_stream' in proof, lone)
+
+    def test_silence_in_the_repeated_probe_blocks(self):
+        silent = {'canary': {'stream': SILENT}}
+        for answers in ((silent,), (silent, {'bridge_gateway': {'stream': SILENT}})):
+            proof, probes = self.proof(*answers)
+            self.assertEqual((proof['passed'], probes), (False, ['inside', 'inside-2']))
+            self.assertEqual(len(proof['failed']), 1)
+        self.assertEqual(proof['inside_with_silent_stream']['link']['canary']['stream'], SILENT)
+
+    def test_a_silent_stream_does_not_repeat_when_another_check_failed(self):
+        for options in ({'inside': {'canary': {'outcome': 'connected'}}}, {'inside': {'ipv6_interfaces': None}}):
+            proof, probes = self.proof({'canary': {'stream': SILENT}}, {}, **options)
+            self.assertEqual((proof['passed'], probes), (False, ['inside']))
+        proof, probes = self.proof({'canary': {'stream': SILENT}, 'bridge_gateway': {'packet': SILENT}}, {})
+        self.assertEqual((proof['passed'], probes), (False, ['inside']))
+
+    def test_the_resolver_setting_and_a_silent_stream_each_repeat_once(self):
+        silent = {'canary': {'stream': SILENT}}
+        for answers, resolver, passed, expected in (
+                ((silent, {}), 'engine', True, ['inside', 'inside-2']),
+                (({}, silent, {}), 'engine', True, ['inside', 'inside-2', 'inside-3']),
+                (({}, silent), 'engine', False, ['inside', 'inside-2', 'inside-3']),
+                ((silent, {}), 'always', False, ['inside', 'inside-2'])):
+            with self.subTest(answers=answers, resolver=resolver):
+                proof, probes = self.proof(*answers, resolver=resolver)
+                self.assertEqual((proof['passed'], probes), (passed, expected))
+                self.assertTrue(proof['resolver']['override'])
+
+
 class NetworkTests(unittest.TestCase):
     def test_an_engine_without_the_driver_blocks_and_nothing_else_is_tried(self):
         docker = FakeDocker()
@@ -110,19 +178,41 @@ class NetworkTests(unittest.TestCase):
         for made, step in (({'driver': 'bridge'}, 'network_driver'), ({'internal': False}, 'network_not_internal'),
                            ({'driver_options': {'parent': 'eth0'}}, 'network_parent'),
                            ({'driver_options': {'parent': 'eth0.7', 'macvlan_mode': 'bridge'}}, 'network_parent'),
-                           ({'driver_options': 'parent'}, 'network_inspect')):
+                           ({'driver_options': 'parent'}, 'network_inspect'), ({'driver_options': None}, 'network_inspect'),
+                           ({'driver_options': {}}, 'network_options'), ({'driver_options': {'parent': ''}}, 'network_options'),
+                           ({'driver_options': {'macvlan_mode': 'bridge'}}, 'network_options'),
+                           ({'driver_options': {'parent': None, 'macvlan_mode': 'bridge'}}, 'network_options'),
+                           ({'driver_options': {'parent': '', 'macvlan_mode': 'passthru'}}, 'network_options')):
             with self.subTest(made=made):
                 proof = self.opened(**made)
                 self.assertEqual((proof['passed'], proof['incomplete']), (False, step))
 
-    def test_other_options_of_the_engine_do_not_block(self):
-        for options in (None, {}, {'parent': ''}, {'com.docker.network.driver.mtu': '1400'}):
-            with self.subTest(options=options):
-                self.assertTrue(self.opened(driver_options=options)['passed'])
+    def test_a_reply_without_the_driver_options_blocks(self):
+        class Silent(FakeDocker):
+            def network(self, verb, rest):
+                answer = super().network(verb, rest)
+                if verb == 'inspect' and rest[-1] != 'bridge' and not answer.returncode:
+                    data = json.loads(answer.stdout)
+                    del data[0]['Options']
+                    answer.stdout = json.dumps(data)
+                return answer
+        docker = Silent()
+        with tempfile.TemporaryDirectory() as top, owned(top, docker):
+            session = egress.Session(lab, session_args(), IMAGE, Path(top))
+            self.assertEqual(session.open()['incomplete'], 'network_inspect')
+            self.assertTrue(session.close()['confirmed'])
 
-    def test_the_message_for_a_parent_interface_says_where_it_comes_from(self):
+    def test_the_record_has_the_driver_options_and_others_do_not_block(self):
+        for more in ({}, {'com.docker.network.driver.mtu': '1400'}):
+            with self.subTest(more=more):
+                options = {'parent': '', 'macvlan_mode': 'bridge', **more}
+                proof = self.opened(driver_options=options)
+                self.assertTrue(proof['passed'])
+                self.assertEqual(proof['network']['driver_options'], options)
+
+    def test_the_message_for_a_parent_interface_says_that_none_was_asked_for(self):
         text = str(egress._failure(lab, {'incomplete': 'network_parent'}))
-        self.assertIn('default-network-opts', text)
+        self.assertIn('although the call asked for none', text)
         self.assertIn('no key was passed to a container', text)
 
     def test_the_registry_leaves_a_network_with_other_labels_alone(self):
@@ -156,6 +246,22 @@ class NetworkTests(unittest.TestCase):
                         with self.assertRaises(ownership_registry.RegistryError):
                             registry.remove_network(record)
                     self.assertEqual('pi-fixture' not in docker.networks, removed)
+
+    def test_the_registry_leaves_a_network_in_use_alone(self):
+        with tempfile.TemporaryDirectory() as top:
+            docker = FakeDocker()
+            with owned(top, docker) as registry:
+                record = registry.network_intent('pi-fixture')
+                item = {'labels': {ownership_registry.LABEL: record['launch_id'], ownership_registry.REGISTRY_LABEL: registry.registry_id},
+                        'driver': 'macvlan', 'internal': True, 'subnet': '172.30.0.0/16', 'gateway': None, 'members': {'somebody'}}
+                docker.networks['pi-fixture'] = item
+                with self.assertRaises(ownership_registry.RegistryError):
+                    registry.remove_network(record)
+                # Refused by what the inspection says, before Docker is asked to remove anything.
+                self.assertEqual([call for call in docker.calls if call[1:3] == ['network', 'rm']], [])
+                item['members'] = set()
+                registry.remove_network(record)
+                self.assertNotIn('pi-fixture', docker.networks)
 
     def test_the_host_network_under_its_identifier_is_refused(self):
         docker = FakeDocker()
@@ -259,6 +365,34 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(with_control.sent[0][0][0][:2], (socket.IPPROTO_IP, egress_relay.IP_PKTINFO))
         self.assertEqual(struct.unpack('=i', with_control.sent[0][0][0][2][:4]), (7,))
         self.assertEqual(without.sent[0][0], [])
+        # The kernel takes the interface number of this option in network byte order.
+        self.assertIn((socket.IPPROTO_IP, egress_relay.IP_UNICAST_IF, bytes((0, 0, 0, 7))), without.set)
+
+    def test_the_ipv6_interfaces_are_unknown_when_their_list_cannot_be_read(self):
+        def read(error=None, text='', family=None):
+            opened = mock.mock_open(read_data=text)
+            if error is not None:
+                opened.side_effect = error
+            with mock.patch('builtins.open', opened), mock.patch.object(egress_relay.socket, 'socket', side_effect=family):
+                return egress_relay.interfaces()[0]
+        absent, unsupported = FileNotFoundError(errno.ENOENT, 'x'), OSError(errno.EAFNOSUPPORT, 'x')
+        line = 'fe80000000000000 02 40 20 80 '
+        self.assertEqual(read(text=line + 'lo\n' + line + 'eth0\n'), ['eth0'])
+        self.assertEqual(read(text=line + 'lo\n'), [])
+        # A kernel without IPv6 has no such file, and it says so for a socket as well.
+        self.assertEqual(read(absent, family=unsupported), [])
+        for error, family in ((PermissionError(errno.EACCES, 'x'), unsupported), (OSError(errno.EIO, 'x'), unsupported),
+                              (absent, None), (absent, PermissionError(errno.EPERM, 'x'))):
+            with self.subTest(error=error, family=family):
+                self.assertIsNone(read(error, family=family))
+
+    def test_unknown_ipv6_interfaces_block(self):
+        for value in (None, 'eth0', ['eth0']):
+            docker = FakeDocker(inside={'ipv6_interfaces': value})
+            with tempfile.TemporaryDirectory() as top, owned(top, docker):
+                session = egress.Session(lab, session_args(), IMAGE, Path(top))
+                self.assertEqual(session.open()['failed'], ['inside_no_ipv6_interface'])
+                self.assertTrue(session.close()['confirmed'])
 
     def test_a_stage_has_one_interface_with_a_route_or_the_attempts_have_no_result(self):
         head = 'Iface\tDestination\n'

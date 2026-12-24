@@ -307,8 +307,8 @@ With `endpoint-only` the runner creates, for each run, one Docker network with
 container from the run's image. The members of such a network reach each other; the engine
 host is not on it, and it leads nowhere else. For this Docker needs its `macvlan` driver,
 and on Linux the kernel modules `macvlan` and `dummy`. Where the network cannot be
-created, or Docker made it with another driver, with a parent interface (which a default
-of the Docker daemon can add) or not internal, the run is blocked with
+created, or Docker does not report it as internal, with that driver, without a parent
+interface and in `macvlan` mode `bridge`, the run is blocked with
 `egress-not-contained`; no other kind of network is used in its place. The relay is
 attached to that network and to the default bridge and runs `runtime/egress_relay.py`: it listens on one port of its
 address inside the internal network, accepts connections only from that network and
@@ -346,14 +346,19 @@ that cannot be completed, blocks the run with reason `egress-not-contained`; the
 results are recorded under `network.proof`. If the engine's resolver answers for an
 outside name on the internal network, or the control probe itself cannot resolve
 one, stage containers are started with a resolver setting that sends such queries
-to the relay, which has no resolver; the proof is repeated with that setting.
+to the relay, which has no resolver; the proof is repeated with that setting. If only a
+TCP attempt was silent while both UDP attempts show that nobody owns the address, the
+inside probe is repeated once; silence again blocks the run.
 `doctor --egress-proof` runs the proof alone, with no endpoint and no key, as the
 check `egress-containment`.
 
 The relay, the canary, the probes and the network are labelled, registered in the
 ownership registry and removed when the run ends, fails or is interrupted; absence
 is confirmed by a query for their label. What a killed supervisor leaves behind is
-reconciled at the next admission under the same host lock. A relay that exits
+reconciled at the next admission under the same host lock. If the supervising process
+of any run is killed outright, a running stage can go on using the model until its own
+time limit, and longer if a tool in the container interferes with that limit; run
+`cleanup` for that run at once. A relay that exits
 during a stage is recorded in that stage's process record, and no further agent or
 preflight stage is started.
 
@@ -436,6 +441,32 @@ The runner's PASS does not parse the reviewer's prose as approval. A reviewer ca
 find a defect while mechanical checks pass. The parent must inspect findings and
 report unresolved ones instead of automatically merging.
 
+## Seccomp profile of the containers
+
+Every container that the runner starts names Docker's built-in seccomp profile
+(`--security-opt=seccomp=builtin`); the browser policy below replaces it. Earlier
+versions, including 4.11.0, used the daemon's default, which is no filter on some
+installations, among them several versions of Docker Desktop before
+[4.42.0](https://docs.docker.com/desktop/release-notes/#4420). There a container had
+fewer kernel restrictions than intended, and no network mode controlled AF_VSOCK
+sockets. A profile that the daemon has of its own, also a stricter one, is not used by
+these containers. `doctor` shows in `docker-seccomp` what the daemon reports, and a run
+prints one note when that is not the built-in profile. Without seccomp support in the
+kernel the option has no effect: `doctor` warns, and `--network endpoint-only` is refused.
+The containers that BuildKit uses to build an image are BuildKit's own.
+
+On AMD64, Docker's built-in profile does not stop a 32-bit program from opening AF_VSOCK
+sockets, which no network mode of this tool controls. Use Docker Engine
+[29.8.0](https://docs.docker.com/engine/release-notes/29/#2980) or later with AppArmor or
+SELinux, or on Windows Docker Desktop
+[4.98.0](https://docs.docker.com/desktop/release-notes/#4980) with WSL 3.0.3 or later
+([CVE-2026-112917](https://www.cve.org/CVERecord?id=CVE-2026-112917)). `doctor` shows it in
+`docker-vsock`, and a run with `endpoint-only` prints a note; nothing is refused. The
+check reads the engine version and its security options. It does not see the WSL version,
+or an SELinux policy that is too old for the rule, see
+[Docker's page about seccomp](https://docs.docker.com/engine/security/seccomp/). The CVE
+names the LinuxKit backends of Docker Desktop as unaffected; the warning stays there.
+
 ## Explicit sandboxed browser policy
 
 `--browser-sandbox-policy chromium-userns` selects a pinned deny-by-default
@@ -444,7 +475,7 @@ USER/PID/NET clone/unshare operations and chroot inside its user namespace,
 without granting outer capabilities, host IPC/network namespaces, a writable
 root or an unconfined profile. This expands permitted kernel operations for every
 process in that container, including Bash, so it is an explicit security-policy
-choice. The default remains Docker's policy; failures never trigger automatic
+choice. The default remains Docker's built-in policy; failures never trigger automatic
 fallback. Profile hash and source are frozen/rechecked before dispatch.
 
 Chromium admission must observe Namespace, PID/network namespaces and seccomp-BPF

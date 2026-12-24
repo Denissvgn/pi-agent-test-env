@@ -43,7 +43,7 @@ CLASS_NAME=re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
 
 
 # The output state of the running command, shared with pi_lab (which reads and updates this object).
-OUTPUT = {'format': 'text', 'op': None, 'document': False, 'short_key': False, 'moved': None}
+OUTPUT = {'format': 'text', 'op': None, 'document': False, 'short_key': False, 'kernel_filters': False, 'moved': None}
 
 
 def reason_of(exc):
@@ -617,6 +617,15 @@ class Attempt:
                 print(json.dumps({'schema':2,'attempt_id':self.record['attempt_id'],
                                   'reason':'progress_view_unavailable','result_persisted':True}),file=sys.stderr)
         return copy.deepcopy(self.sealed)
+
+
+    def withdraw(self):
+        """Take back a seal of this process that nobody was told of: what had to follow it under the lease failed.
+
+        Both views go first, so that a disk that takes no new file keeps no result that says pass."""
+        with controls.lock(self.root):
+            for name in ('summary.json','result.json'):(self.root/name).unlink(missing_ok=True)
+        self.sealed=None;self.record['sealed']=False
 
 
 def fallback(record,phase,reason):

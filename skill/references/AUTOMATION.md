@@ -90,7 +90,7 @@ code.
 | 11 | The saved environment is not confirmed for this session. | Stop. A person confirms it. |
 | 12 | The saved environment is broken. | Stop and report `reason` and `detail`. |
 | 70 | Internal error of the runner. | Stop and report it. Do not change the model or options to get past it. |
-| 130 | A signal stopped `ensure-image`, `doctor`, `preflight`, `cleanup` or `leftovers`. | Stop. The document, where there is one, has `status` `INTERRUPTED`. |
+| 130 | A signal stopped `ensure-image`, `doctor`, `preflight`, `cleanup` or `leftovers`, or arrived when a `run` was already complete. | Stop. The document, where there is one, has `status` `INTERRUPTED`; the one of a complete `run` has its result and its own `exit_code`. |
 
 A run that is signalled during a stage exits 2, not 130: its `status` is `INTERRUPTED`, its `verdict` is `cancelled`
 with attribution `operator`, and the exit code of the stage process is `termination.process_exit_code` (130).
@@ -196,7 +196,9 @@ lease. Calls that must not run together must use the same lease file.
 
 ## After a killed supervisor
 
-A killed `run` can leave its containers and networks, and a run directory with or without a sealed result. The program
+A killed `run` can leave its containers and networks, and a run directory with or without a sealed result. A stage that
+was running can go on using the model until its own time limit, and longer if a tool in the container interferes with
+that limit, so do these steps at once. The program
 needs the results directory it passed to that call:
 
 1. `readlink RESULTS_DIR/latest` gives the run directory. If there is no `latest`, no run was admitted in that

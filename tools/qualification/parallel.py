@@ -314,7 +314,7 @@ class AuthorityOwner:
     def start(self):
         argv=['docker','run','--detach','--name',self.name,'--platform','linux/arm64','--label','org.pi-parallel-qualification.owned=1',
               '--read-only','--user',str(os.getuid())+':'+str(os.getgid()),'--cap-drop=ALL','--security-opt=no-new-privileges=true',
-              '--ipc=none','--cpus','.25','--memory','128m','--memory-swap','128m','--pids-limit','64','--network','bridge',
+              '--security-opt=seccomp=builtin','--ipc=none','--cpus','.25','--memory','128m','--memory-swap','128m','--pids-limit','64','--network','bridge',
               '--publish','127.0.0.1::8080','--env','PYTHONDONTWRITEBYTECODE=1','--entrypoint','python3',
               '--mount',f'type=bind,src={self.control},dst=/private,readonly',
               '--mount',f'type=bind,src={self.output},dst=/observations',

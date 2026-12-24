@@ -150,7 +150,8 @@ if args[:1] == ['info']:
         print('fake-daemon')
     else:
         print(json.dumps({{'ID': 'fake-daemon', 'ServerVersion': os.environ.get('FAKE_DOCKER_VERSION', '27.0.0'), 'OSType': 'linux', 'Architecture': arch,
-                          'NCPU': 8, 'MemTotal': 16 * 1024 ** 3, 'Warnings': []}}))
+                          'NCPU': 8, 'MemTotal': 16 * 1024 ** 3, 'Warnings': [],
+                          'SecurityOptions': ['name=seccomp,profile=builtin', 'name=cgroupns']}}))
 elif args[:2] == ['context', 'show']:
     print('default')
 elif args[:2] == ['context', 'inspect']:
