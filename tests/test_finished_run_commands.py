@@ -1,9 +1,10 @@
-"""Commands about a finished run leave the next run able to start.
+"""Commands about a finished run add nothing to a run directory that an owner proof covers.
 
 An owner proof records every file of a run directory, and a later run under the same lease refuses to start once one of
 them was added or changed. Real leases, registries, proofs and command lines; the only `docker` on PATH is a fixture.
 """
 import contextlib
+import fcntl
 import io
 import itertools
 import json
@@ -21,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_run_advice as advice
 import test_run_changes as changes
 import test_run_cleanup as cleanup_fixtures
+from test_controls import prepare
 import ownership_registry as registry
 import pi_lab as lab
 import run_store
@@ -145,6 +147,97 @@ class NextRunTests(FinishedRun):
                 self.assertEqual(self.left(), ['pi-lab-later'])
 
 
+@contextlib.contextmanager
+def held(lease):
+    """Another process of the tool holds the lease: a run that works, this one or a later one."""
+    with open(lease, 'a') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+class StageCommandTests(FinishedRun):
+    """`steer`, `extend-budget` and `patch-session` record their request in the run directory, so they ask first."""
+
+    def stage_commands(self, run, stage):
+        source = self.top / 'patch-source'
+        source.write_text('text')
+        words = ['--run', str(run), '--stage', stage]
+        return [['steer', *words, '--message', 'text'], ['extend-budget', *words, '--turns', '+1'],
+                ['patch-session', *words, '--file', str(source)]]
+
+    def refused(self, run, stage):
+        before = changes.tree(run)
+        for words in self.stage_commands(run, stage):
+            with self.subTest(command=words[0]):
+                code, out, err = self.command(*words)
+                self.assertEqual((code, err.split('. ')[0].splitlines()[0]), (
+                    2, 'BLOCKED [invalid-stage-control]: The run has ended, so none of its stages takes a command'), out)
+                self.assertEqual(changes.tree(run), before)
+
+    def test_a_covered_run_that_ended_without_a_result_takes_no_command(self):
+        self.unseal()
+        self.bind()
+        self.refused(self.run_dir, 'check-1-oracle')
+        with held(self.lease):  # a later run works under the same lease
+            self.refused(self.run_dir, 'check-1-oracle')
+        self.assertTrue(self.next_run_admitted())
+        self.assertEqual(self.cleanup('--yes')[0], 0)
+        self.refused(self.run_dir, 'check-1-oracle')
+        self.assertTrue(self.next_run_admitted())
+
+    def test_a_covered_run_without_a_stage_is_found_under_the_lease_of_the_command(self):
+        for sealed in (True, False):
+            with self.subTest(sealed=sealed):
+                self.setUp()
+                shutil.rmtree(self.run_dir / 'stages')
+                if not sealed:
+                    self.unseal()
+                self.bind()
+                with mock.patch.dict(os.environ, {'PI_LAB_LOCK_FILE': str(self.lease)}):
+                    self.refused(self.run_dir, 'check-1-oracle')
+                    self.assertTrue(self.next_run_admitted())
+                    if sealed:  # and when it cannot be told
+                        (Path(str(self.lease) + '.registry') / 'unknown').write_text('')
+                        self.refused(self.run_dir, 'check-1-oracle')
+
+    def working_run(self, readable):
+        """A run with a running agent stage and the record of its helper, for which there is no proof yet."""
+        run, stage = prepare(self.top, 'dev')
+        lease = Path(stage['admission_lock_file'])
+        lease.touch()
+        owner = registry.Registry(Path(str(lease) + '.registry'))
+        owner.write({'schema': 1, 'launch_id': str(uuid.uuid4()), 'generation': owner.generation, 'registry': owner.registry_id,
+                     'status': 'running', 'container': 'pi-application-fixture', 'image': cleanup_fixtures.IMAGE, 'mounts': [],
+                     'binding': {}, 'runroot': str(run), 'daemon': 'fixture-daemon', 'application_helper': True})
+        self.assertIs(run_store.proof_binds(run), True)
+        if not readable:
+            (owner.root / 'unknown').write_text('')
+            self.assertIsNone(run_store.proof_binds(run))
+        return run, lease
+
+    def test_a_working_run_with_a_helper_takes_commands_until_it_ends(self):
+        for readable in (True, False):
+            with self.subTest(registry_can_be_read=readable):
+                self.setUp()
+                run, lease = self.working_run(readable)
+                steer, extend, _ = self.stage_commands(run, 'dev')
+                with held(lease):
+                    for words in (steer, extend):
+                        code, out, err = self.command(*words)
+                        self.assertEqual((code, json.loads(out)['status']), (0, 'queued'), err)
+                self.refused(run, 'dev')
+
+    def test_a_run_without_a_helper_still_records_a_refused_command(self):
+        for sealed in (True, False):
+            with self.subTest(sealed=sealed):
+                self.setUp()
+                if not sealed:
+                    self.unseal()
+                code, _, err = self.command(*self.stage_commands(self.run_dir, 'check-1-oracle')[0])
+                self.assertEqual((code, 'The run has ended' in err), (2, False), err)
+                self.assertIn('"rejected"', (self.run_dir / 'interventions.jsonl').read_text())
+
+
 class ReceiptTests(FinishedRun):
     def receipt(self, path):
         """Cleanup in both forms: each says where the receipt is, and it is there with the same content."""
@@ -169,6 +262,32 @@ class ReceiptTests(FinishedRun):
         self.setUp()
         self.bind()
         self.receipt(self.beside)
+
+    def test_a_receipt_that_cannot_be_written_is_said_after_the_removal(self):
+        for covered, form in itertools.product((False, True), ('text', 'json')):
+            with self.subTest(covered=covered, form=form):
+                self.setUp()
+                if covered:
+                    self.bind()
+                path = self.beside if covered else self.inside
+                path.mkdir()
+                code, out, err = self.cleanup('--yes', *(['--json'] if form == 'json' else []))
+                self.assertEqual((code, self.left()), (2, []), err)
+                self.assertIn('output-invalid', err)
+                self.assertIn(str(path), err)
+                self.assertNotIn('internal', err.lower())
+                if form == 'json':
+                    document = json.loads(out)
+                    self.assertEqual((document['status'], document['receipt'], document['cleanup_confirmed']),
+                                     ('INCOMPLETE', None, True))
+                    self.assertEqual([row['name'] for row in document['removed']], ['pi-lab-left'])
+                    self.assertEqual(json.loads(err)['exit_code'], 2)
+                else:
+                    self.assertIn('Removed 1 by label, failed 0; absence confirmed.', out)
+                    self.assertIn('\nReceipt: not written\n', out)
+                path.rmdir()
+                self.assertEqual(self.cleanup('--yes')[0], 0)
+                self.assertTrue(path.is_file())
 
     def test_a_covered_run_without_a_stage(self):
         # No stage names the lease, so only the one that cleanup holds leads to the proof.

@@ -417,7 +417,7 @@ def _print(report, as_json):
         out.append('Run record: ' + report['finalization']['action']
                    + (f" ({report['finalization'].get('status') or report['finalization'].get('reason')})"
                       if len(report['finalization']) > 1 else ''))
-        out.append('Receipt: ' + printable(report['receipt']))
+        out.append('Receipt: ' + printable(report['receipt'] or 'not written'))
     print('\n'.join(map(printable_line, out)))
 
 
@@ -486,8 +486,18 @@ def cmd_cleanup(args):
         except KeyboardInterrupt:
             report.update(status='INTERRUPTED', exit_code=130)
         report['finished_at'] = controls.now()
-        controls.atomic(report['receipt'], report)
+        unwritten = None
+        try:
+            controls.atomic(report['receipt'], report)
+        except (OSError, controls.ControlError) as exc:
+            unwritten = CleanupError(f"The receipt cannot be written: {printable(report['receipt'])} ({type(exc).__name__})",
+                                     'output-invalid', 'Make that path writable, then repeat the command.')
+            report['receipt'] = None
+            if report['status'] == 'CLEANED':
+                report.update(status='INCOMPLETE', exit_code=2)
     _print(report, args.json)
+    if unwritten:
+        _lab().emit_failure(unwritten, outcome=report['status'], exit_code=report['exit_code'])
     return report['exit_code']
 
 
