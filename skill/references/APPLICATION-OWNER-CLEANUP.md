@@ -204,7 +204,11 @@ proof retain the existing recovery requirements.
 Normal host helpers record custody before dispatch, CID binding before private
 bootstrap, and actual helper cleanup. The final host close publishes the same
 versioned receipt only after the existing full stage cleanup gate succeeds, or
-for a completed helper-only lifecycle with no context tree. A retained clean
+for a completed helper-only lifecycle with no context tree. It does so also when the
+run failed or was interrupted. A run is sealed before its proof is published, so
+nothing is written to its directory afterwards. When the publication fails, the
+run is sealed again with the infrastructure reason `host-registry-unsafe`, so a pass
+becomes `FAIL` with exit 1, and the next admission refuses. A retained clean
 workspace is bound by identity and a bounded file inventory. Failed stage
 accounting cannot become a normal success proof. Unfinalized current custody
 continues to block admission; it cannot disappear through an all-released shortcut.

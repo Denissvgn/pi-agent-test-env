@@ -26,6 +26,7 @@ import outcomes
 import ownership_registry
 import resources
 import run_cleanup
+import run_store
 import stage_control as controls
 import test_results as suite
 
@@ -621,6 +622,40 @@ class SupervisorHintTests(FakeDockerCase):
         self.assertIs(view['supervisor_gone'], True)
         self.assertIn('--lock-file ' + shlex.quote(str(self.lease)), view['cleanup_command'])
         self.assertIn('Supervisor: gone. This run will not continue.\nClean up: ' + view['cleanup_command'] + '\n', text)
+
+    def nothing_left(self, attempt, why):
+        view, text = self.view(attempt)
+        self.assertEqual((view['supervisor_gone'], view['cleanup_command']), (True, None))
+        self.assertIn('Supervisor: gone. This run will not continue.\nClean up: nothing is left for `cleanup` to do. ', text)
+        self.assertIn(why, text)
+
+    def test_a_run_that_cleanup_cannot_seal_is_offered_it_only_while_a_managed_resource_is_left(self):
+        attempt = self.running()
+        run_id = attempt.record['run_id']
+        for covered, why in ((True, 'the record of its application helper allows no new file in it. Start a new run'),
+                             (None, 'it cannot be told whether it had an application helper')):
+            with self.subTest(covered=covered), mock.patch.object(run_store, 'proof_binds', return_value=covered):
+                self.docker(down=False, containers=[], networks=[])
+                self.nothing_left(attempt, why)
+                self.docker(networks=[resource('foreign', run_id, state=None, managed=False)])
+                self.nothing_left(attempt, why)
+                for left in ({'containers': [resource('a', run_id)]}, {'networks': [resource('n', run_id, state=None)]}):
+                    self.docker(**left)
+                    self.assertIsNotNone(self.view(attempt)[0]['cleanup_command'])
+                self.docker(down=True)
+                self.assertIsNotNone(self.view(attempt)[0]['cleanup_command'])
+
+    def test_a_run_that_cleanup_seals_is_offered_it_without_any_resource(self):
+        attempt = self.running()
+        self.docker()
+        self.assertIsNotNone(self.view(attempt)[0]['cleanup_command'])
+
+    def test_an_abandoned_run_of_an_experiment_names_the_command_that_finishes_it(self):
+        attempt = self.running()
+        record = controls.read(attempt.root / 'summary.json')
+        controls.atomic(attempt.root / 'summary.json', {**record, 'experiment_id': str(uuid.uuid4()), 'trial_id': str(uuid.uuid4())})
+        self.docker()
+        self.nothing_left(attempt, 'The run belongs to an experiment, whose `experiment-resume` finishes it.')
 
     def test_an_active_run_is_shown_as_before(self):
         attempt = self.running()

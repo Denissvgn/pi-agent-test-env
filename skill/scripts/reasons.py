@@ -85,7 +85,10 @@ TABLE = (
            'Prior owned execution cannot be safely reconciled',
            ('Keep dependent execution stopped. Inspect the owner-only launch registry and confirm '
             'owned writer absence and sensitive cleanup before requesting recovery; do not delete '
-            'records or bypass the host lease.')),
+            'records or bypass the host lease. When `registry-recover` is refused as well because of a '
+            'run with an application helper, such as a native tool budget (after every such run up to '
+            'version 4.11.0), REGISTRY-RECOVERY.md, "When an application helper keeps the lease '
+            'blocked", has the checks and the way out.')),
     Reason('gateway-state-unusable', CONFIGURATION,
            'The private directory of the inference gateway cannot be made owner-only in gateway/ of the state directory.',
            ('Make gateway/ in the state directory yours with mode 0700 (`chmod 700 <directory>`) or set '

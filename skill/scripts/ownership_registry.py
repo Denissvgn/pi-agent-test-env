@@ -725,6 +725,7 @@ class Registry:
         self.root=private_directory(path,create=create);self.command=command
         self.generation=str(uuid.uuid4());self.registry_id=hashlib.sha256(str(self.root).encode()).hexdigest()
         self.recover_sensitive=recover_sensitive;self.runroot=None;self.binding={};self.daemon=None
+        self.seal=None # seals the run of this lease: called with the error that ended it, or None, before a proof lists its files
         self._write_lock=threading.RLock()
 
     def _paths(self,observe=False):
@@ -985,9 +986,13 @@ class Registry:
         record['status']='released';self.write(record)
 
     @diagnostics.scoped('terminal_close')
-    def close(self):
+    def close(self,error=None):
+        """Release what this lease owns, then seal its run and publish the proof of its application helpers.
+
+        The proof lists every file of the run directory, so nothing is written there after it. A run without a
+        helper is sealed by its caller, after the lease. `error` is what ended the run early, if anything did."""
         import application_owner_cleanup
-        application_owner_cleanup.finalize_current(self)
+        proof=application_owner_cleanup.ready_for_proof(self)
         current=[r for r in self.load() if r['generation']==self.generation and r['status']!='released']
         for root in {r['runroot'] for r in current if r['runroot']}:
             for receipt in (Path(root)/'stages').glob('*/application-credentials.json'):
@@ -1000,6 +1005,21 @@ class Registry:
             # before the limit, and registry-compact reports the cause.
             try:self.compact()
             except RegistryError:pass
+        if proof:
+            if self.seal is not None:self.seal(error)
+            application_owner_cleanup.finalize_current(self)
+
+    def close_after(self,error):
+        """The work under this lease ended early with `error`: publish the proof that its application helpers need.
+
+        Without a helper nothing is done here: the next admission reconciles the records. A cleanup that is not
+        confirmed, or a worker's run that is not sealed and so perhaps not over, leaves the helper without a proof,
+        and the next admission refuses. `error` stays the first cause."""
+        import application_owner_cleanup
+        try:
+            helpers=application_owner_cleanup.unproven(self)
+            if helpers and (self.seal is not None or all((Path(r['runroot'])/'result.json').is_file() for r in helpers)):self.close(error)
+        except (OSError,ValueError,RuntimeError):pass
 
     def _owner_record(self,record):
         """Application-helper and owner-proof records are never compacted."""

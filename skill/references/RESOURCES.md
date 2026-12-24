@@ -247,7 +247,9 @@ Primary references:
 
 Registry-aware admission also reports `host-registry-unsafe` with bounded guidance
 when ownership, daemon identity, writer absence or sensitive/inference cleanup
-cannot be reconciled. Do not delete the registry or bypass its host lease.
+cannot be reconciled. Do not delete the registry or bypass its host lease. For the
+one case that needs a new lease, see "When an application helper keeps the lease
+blocked" in [REGISTRY-RECOVERY.md](REGISTRY-RECOVERY.md).
 
 Native host integrations that must preserve an already selected lease can use
 `resources.existing_admission_lock(path, expected_identity, wait_seconds=0,

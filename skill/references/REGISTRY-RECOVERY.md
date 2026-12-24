@@ -267,6 +267,45 @@ not seal an experiment attempt, which `experiment-resume` reconciles, or a
 `status` prints one line with the number of containers and networks that still
 carry the run's label, or `unknown` when Docker cannot be asked.
 
+## When an application helper keeps the lease blocked
+
+A run with a native tool budget or a compiled application uses an application helper. When
+such a run ends, the runner seals it and then publishes an owner proof, which lists every file
+of the run directory; the next operation starts only with that proof. After a killed supervisor,
+a cleanup that was not confirmed or a proof that could not be written, and after a change of
+the run directory, every operation under the lease ends with `host-registry-unsafe`. Versions up
+to 4.11.0 left the lease like that after every run with an application helper, also after one
+that passed.
+
+The proof has limits. None is published when the copy of the project in the run directory ends up
+with a symbolic or hard link, a file that the group or others can write, a file over 16 MiB, more than
+4,096 entries or more than 256 MiB. Such a run ends as `FAIL` with this reason and blocks the lease as well: run
+such a project without a tool budget, or under a lease of its own.
+
+Nothing repairs such a lease: `registry-recover` and `cleanup` are refused for the same reason, and
+`application-owner-recover` needs records that an ordinary run does not keep. Go on with a new lock file,
+after these steps. `LEASE` is the blocked lock file; `doctor` names it in its check `host-lock`.
+
+1. Run `registry-inspect --lock-file LEASE`. `host-admission-busy` means that an operation is still
+   going: wait for it. Go on only when the status is `BLOCKED` and the `phase` in
+   `infrastructure.registry_diagnostic` is `application_cleanup`. Note the `registry_id`.
+2. List the containers and networks of this lease that still exist, in the Docker context that the runs used:
+
+   ```bash
+   docker ps -a --filter label=org.pi-agent-test-env.registry=REGISTRY_ID
+   docker network ls --filter label=org.pi-agent-test-env.registry=REGISTRY_ID
+   ```
+
+   Remove each listed container with `docker rm -f NAME`, then each listed network with
+   `docker network rm NAME`, and list again. Go on only when both commands succeed and list nothing.
+3. Choose a new file outside every project, for example `operation-2.lock` beside `LEASE`, and set
+   `PI_LAB_LOCK_FILE` to its absolute path for every later call, or pass it as `--lock-file`. Everything
+   that shared `LEASE` has to change to the new file: two lock files do not exclude each other.
+4. Leave `LEASE`, `LEASE.registry` and `LEASE.registry.owner-proofs` as they are. The old runs stay readable.
+   `runs prune` keeps those with an application helper. Once nothing uses `LEASE` any more, you may delete their
+   directories yourself; do so for a run whose supervisor was killed, because it can still hold private files
+   of its helper.
+
 ## Choosing the next action
 
 - For filesystem errors, inspect the actual host access/storage condition for
@@ -290,7 +329,9 @@ Run-level preflight exceptions can leave physically absent records for the next
 admission because normal terminal close follows a successful context-body exit.
 Reconciliation intentionally revalidates those records. When pending records
 exist, older released ordinary application helpers may also require retained
-cleanup evidence. Changing this lifecycle requires a separate reviewed contract.
+cleanup evidence. A run with an application helper is closed normally however it
+ended, because the next admission needs its proof; without a confirmed cleanup no
+proof is published. Changing this lifecycle requires a separate reviewed contract.
 
 A later successful recovery does not change the old campaign's outcome or resume
 paused testing. After authorized environment recovery, use a fresh ordinary

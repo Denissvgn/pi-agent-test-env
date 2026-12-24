@@ -685,10 +685,15 @@ def _registry_admission(path, fd, *, before_registry=None, existing_identity=Non
     check()
     token=ownership_registry.CURRENT.set(registry)
     try:
-        yield registry
-        check()
+        # An interrupt is held while the lease closes: a run that is sealed without its proof would stop later runs.
         try:
-            with registry_diagnostics.phase('terminal_close'):registry.close()
+            yield registry
+            check()
+        except (Exception,KeyboardInterrupt) as exc:
+            with deferred_interrupts():registry.close_after(exc)
+            raise
+        try:
+            with deferred_interrupts(),registry_diagnostics.phase('terminal_close'):registry.close()
         except (ownership_registry.RegistryError,OSError,ValueError) as exc:
             code='host-registry-capacity' if type(exc) is ownership_registry.RegistryCapacityError else 'host-registry-unsafe'
             raise AdmissionError(code,str(exc),registry_error=exc) from None

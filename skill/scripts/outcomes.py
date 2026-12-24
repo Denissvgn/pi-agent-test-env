@@ -619,6 +619,15 @@ class Attempt:
         return copy.deepcopy(self.sealed)
 
 
+    def withdraw(self):
+        """Take back a seal of this process that nobody was told of: what had to follow it under the lease failed.
+
+        Both views go first, so that a disk that takes no new file keeps no result that says pass."""
+        with controls.lock(self.root):
+            for name in ('summary.json','result.json'):(self.root/name).unlink(missing_ok=True)
+        self.sealed=None;self.record['sealed']=False
+
+
 def fallback(record,phase,reason):
     result=copy.deepcopy(record)
     result.update(status='BLOCKED',exit_code=2,sealed=False,persistence='unavailable')
