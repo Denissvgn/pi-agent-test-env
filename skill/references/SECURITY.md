@@ -441,6 +441,32 @@ The runner's PASS does not parse the reviewer's prose as approval. A reviewer ca
 find a defect while mechanical checks pass. The parent must inspect findings and
 report unresolved ones instead of automatically merging.
 
+## Seccomp profile of the containers
+
+Every container that the runner starts names Docker's built-in seccomp profile
+(`--security-opt=seccomp=builtin`); the browser policy below replaces it. Earlier
+versions, including 4.11.0, used the daemon's default, which is no filter on some
+installations, among them Docker Desktop before
+[4.42.0](https://docs.docker.com/desktop/release-notes/#4420). There a container had
+fewer kernel restrictions than intended, and no network mode controlled AF_VSOCK
+sockets. A profile that the daemon has of its own, also a stricter one, is not used by
+these containers. `doctor` shows in `docker-seccomp` what the daemon reports, and a run
+prints one note when that is not the built-in profile. Without seccomp support in the
+kernel the option has no effect: `doctor` warns, and `--network endpoint-only` is refused.
+The containers that BuildKit uses to build an image are BuildKit's own.
+
+On AMD64, Docker's built-in profile does not stop a 32-bit program from opening AF_VSOCK
+sockets, which no network mode of this tool controls. Use Docker Engine
+[29.8.0](https://docs.docker.com/engine/release-notes/29/#2980) or later with AppArmor or
+SELinux, or on Windows Docker Desktop
+[4.98.0](https://docs.docker.com/desktop/release-notes/#4980) with WSL 3.0.3 or later
+([CVE-2026-112917](https://www.cve.org/CVERecord?id=CVE-2026-112917)). `doctor` shows it in
+`docker-vsock`, and a run with `endpoint-only` prints a note; nothing is refused. The
+check reads the engine version and its security options. It does not see the WSL version,
+or an SELinux policy that is too old for the rule, see
+[Docker's page about seccomp](https://docs.docker.com/engine/security/seccomp/). The CVE
+names the LinuxKit backends of Docker Desktop as unaffected; the warning stays there.
+
 ## Explicit sandboxed browser policy
 
 `--browser-sandbox-policy chromium-userns` selects a pinned deny-by-default
@@ -449,7 +475,7 @@ USER/PID/NET clone/unshare operations and chroot inside its user namespace,
 without granting outer capabilities, host IPC/network namespaces, a writable
 root or an unconfined profile. This expands permitted kernel operations for every
 process in that container, including Bash, so it is an explicit security-policy
-choice. The default remains Docker's policy; failures never trigger automatic
+choice. The default remains Docker's built-in policy; failures never trigger automatic
 fallback. Profile hash and source are frozen/rechecked before dispatch.
 
 Chromium admission must observe Namespace, PID/network namespaces and seccomp-BPF

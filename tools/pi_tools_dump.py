@@ -70,7 +70,7 @@ def docker(*argv, name=None, text='', timeout=60):
 def start(image, *options, arguments, text='', timeout):
     name = 'pi-tools-dump-' + uuid.uuid4().hex[:12]
     return docker('run', '--rm', '--init', '-i', '--name', name, '--network', 'none', '--read-only',
-                  '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+                  '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--security-opt=seccomp=builtin',
                   '--user', f'{os.getuid()}:{os.getgid()}', '--memory', '2g', '--pids-limit', '512',
                   '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m,mode=1777', *options, '--entrypoint', 'pi', image,
                   *arguments, name=name, text=text, timeout=timeout)

@@ -43,7 +43,7 @@ CLASS_NAME=re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
 
 
 # The output state of the running command, shared with pi_lab (which reads and updates this object).
-OUTPUT = {'format': 'text', 'op': None, 'document': False, 'short_key': False, 'moved': None}
+OUTPUT = {'format': 'text', 'op': None, 'document': False, 'short_key': False, 'kernel_filters': False, 'moved': None}
 
 
 def reason_of(exc):

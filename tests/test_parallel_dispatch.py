@@ -92,12 +92,24 @@ class PeerTests(unittest.TestCase):
         self.assertTrue(self.peer.handle({'op':'absent','launch_id':reply['record']['launch_id']})['confirmed'])
         with self.assertRaises(ParallelError):self.peer.handle(self.message)
 
+    def test_a_launch_names_the_built_in_seccomp_profile_exactly_once(self):
+        import browser_security
+        self.peer.validate_launch(self.argv)
+        plain=[value for value in self.argv if value!=browser_security.BUILTIN]
+        self.assertEqual(len(plain),len(self.argv)-1)
+        for extra in ([],[browser_security.BUILTIN]*2,['--security-opt=seccomp=unconfined'],['--security-opt','seccomp=unconfined'],
+                      [browser_security.BUILTIN,'--security-opt','seccomp=unconfined'],[browser_security.BUILTIN,'--security-opt=seccomp=unconfined']):
+            with self.subTest(extra=extra),self.assertRaises(ParallelError):self.peer.validate_launch(plain[:2]+extra+plain[2:])
+
     def test_selected_browser_launch_preserves_the_pinned_userns_policy(self):
         import browser_security,shutil
         self.metadata['execution']['browser_sandbox_policy']='chromium-userns'
         folder=self.run/'browser-security';folder.mkdir();path=folder/'seccomp.json'
         shutil.copyfile(browser_security.ROOT/'assets/security/chromium-userns.json',path)
-        argv=self.argv[:2]+['--security-opt','seccomp='+str(path)]+self.argv[2:]
+        plain=[value for value in self.argv if value!=browser_security.BUILTIN]
+        argv=plain[:2]+['--security-opt','seccomp='+str(path)]+plain[2:]
         self.peer.validate_launch(argv)
+        for other in (plain,self.argv,argv[:2]+[browser_security.BUILTIN]+argv[2:],argv[:2]+['--security-opt=seccomp=unconfined']+argv[2:]):
+            with self.assertRaises(ParallelError):self.peer.validate_launch(other)
         path.write_text('{}')
         with self.assertRaises(ValueError):self.peer.validate_launch(argv)

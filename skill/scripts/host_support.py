@@ -70,6 +70,70 @@ def engine_too_old_for_layers(text) -> bool:
     return version is not None and version != (0, 0, 0) and version < LAYERED_ENGINE
 
 
+# What `docker info` says about the seccomp profile that a container gets when its command names none.
+SECCOMP_BUILTIN, SECCOMP_UNCONFINED, SECCOMP_OWN, SECCOMP_NONE, SECCOMP_UNKNOWN = 'builtin', 'unconfined', 'own', 'none', 'unknown'
+SECCOMP_TEXT = {
+    SECCOMP_BUILTIN: "Docker's built-in seccomp profile is the default of the daemon, and every container of this runner names it",
+    SECCOMP_UNCONFINED: ("The Docker daemon gives containers no seccomp profile by default; the containers of this runner "
+                         "use Docker's built-in profile instead"),
+    SECCOMP_OWN: ("The Docker daemon has a seccomp profile of its own; the containers of this runner use Docker's built-in "
+                  "profile instead of it"),
+    SECCOMP_NONE: ("The Docker daemon reports no seccomp support, so containers run without a seccomp profile; "
+                   "--network endpoint-only is refused"),
+    SECCOMP_UNKNOWN: 'The Docker daemon does not say which seccomp profile it uses, so it is not known whether it supports seccomp',
+}
+# From here on Docker's AppArmor profile and SELinux policy also cover the 32-bit way to open an AF_VSOCK socket.
+VSOCK_ENGINE = (29, 8)
+VSOCK_UNSEEN = ('Not visible here: the WSL version (on Windows this needs Docker Desktop 4.98.0 and WSL 3.0.3 or later) and an '
+                'SELinux policy that is too old')
+
+
+def _security_options(info) -> list[str] | None:
+    """The security options of the daemon; it writes an empty list as null. None when the answer has another form."""
+    if not isinstance(info, dict) or 'SecurityOptions' not in info:
+        return None
+    options = info['SecurityOptions'] if info['SecurityOptions'] is not None else []
+    return options if isinstance(options, list) and all(isinstance(item, str) for item in options) else None
+
+
+def _security_option(options, name) -> str | None:
+    """What follows the name of one option: '' without a profile, None without the option."""
+    for item in options:
+        first, _, rest = item.partition(',')
+        if first == 'name=' + name:
+            return rest.removeprefix('profile=')
+    return None
+
+
+def seccomp_profile(info) -> str:
+    """One of the SECCOMP_ words. The path of a daemon's own profile is never part of the answer."""
+    options = _security_options(info)
+    if options is None:
+        return SECCOMP_UNKNOWN
+    profile = _security_option(options, 'seccomp')
+    if profile is None:
+        return SECCOMP_NONE
+    return {'': SECCOMP_UNKNOWN, 'builtin': SECCOMP_BUILTIN, 'unconfined': SECCOMP_UNCONFINED}.get(profile, SECCOMP_OWN)
+
+
+def vsock_gap(info, native_platform) -> str:
+    """Why 32-bit programs on this AMD64 daemon may open AF_VSOCK sockets, or '' when nothing says so."""
+    if native_platform != 'linux/amd64':
+        return ''
+    version = engine_version(info.get('ServerVersion'))
+    options = _security_options(info) or []
+    found = []
+    if version is None or version < VSOCK_ENGINE:
+        found.append('the version of this engine is not known' if version is None else 'this engine is older')
+    if _security_option(options, 'apparmor') not in ('', 'default') and _security_option(options, 'selinux') is None:
+        found.append("it reports neither Docker's AppArmor profile nor SELinux")
+    if not found:
+        return ''
+    return ("On AMD64 Docker's seccomp profile does not stop a 32-bit program from opening AF_VSOCK sockets, which no network "
+            f'mode controls. Docker Engine {".".join(map(str, VSOCK_ENGINE))}.0 or later with AppArmor or SELinux does; '
+            + ' and '.join(found))
+
+
 def podman_info(info) -> bool:
     """`docker info` was answered by Podman itself: the `docker` command is its shim.
 

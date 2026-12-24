@@ -264,6 +264,19 @@ def require_supported_platform(platform: str) -> None:
         raise LabError(f'This skill supports linux/arm64 and linux/amd64, found {platform}', 'platform-unsupported')
 
 
+def note_kernel_filters(args, info: dict) -> None:
+    """One line for each command about a daemon whose containers have another seccomp profile, or a known gap in it."""
+    if OUTPUT['kernel_filters']:
+        return
+    OUTPUT['kernel_filters'] = True
+    profile = host_support.seccomp_profile(info)
+    if profile not in (host_support.SECCOMP_BUILTIN, host_support.SECCOMP_UNKNOWN):
+        note('Note: ' + host_support.SECCOMP_TEXT[profile] + '.')
+    gap = host_support.vsock_gap(info, args.native_platform) if getattr(args, 'network', None) == egress.MODE else ''
+    if gap:
+        note(f'Note: {gap}. {host_support.VSOCK_UNSEEN}.')
+
+
 def require_host(args) -> dict:
     info = docker_info()
     unknown = require_engine(info)
@@ -287,6 +300,8 @@ def require_host(args) -> dict:
         args.platform = 'linux/' + (daemon_arch or host_machine)
     require_supported_platform(args.platform)
     args.native_platform = daemon_platform(info)
+    egress.require_seccomp(sys.modules[__name__], args, info)
+    note_kernel_filters(args, info)
     registry=ownership_registry.CURRENT.get()
     if registry is not None:registry.bind_daemon(info.get('ID'))
     try:
@@ -3848,6 +3863,8 @@ def cmd_doctor(args) -> int:
     if not docker_ok:
         add('docker-version', 'skip', 'Docker unavailable')
         add('platform-capabilities', 'skip', 'Docker unavailable')
+        add('docker-seccomp', 'skip', 'Docker unavailable')
+        add('docker-vsock', 'skip', 'Docker unavailable')
     else:
         if old_engine:
             add('docker-version', 'fail', old_engine, 'docker-too-old')
@@ -3856,6 +3873,14 @@ def cmd_doctor(args) -> int:
         else:
             add('docker-version', 'ok', f'{info["ServerVersion"]} is at least {host_support.MINIMUM_ENGINE_TEXT}')
         checks.append(_platform_check(daemon_platform(info)))
+        profile = host_support.seccomp_profile(info)
+        add('docker-seccomp', 'ok' if profile == host_support.SECCOMP_BUILTIN else 'warn', host_support.SECCOMP_TEXT[profile])
+        if daemon_platform(info) != 'linux/amd64':
+            add('docker-vsock', 'ok', 'Only AMD64 daemons need more than the seccomp profile to refuse AF_VSOCK sockets')
+        else:
+            gap = host_support.vsock_gap(info, daemon_platform(info))
+            add('docker-vsock', 'warn' if gap else 'ok', (gap or 'The version and the security options of this engine refuse '
+                'AF_VSOCK sockets to 32-bit programs as well') + '. ' + host_support.VSOCK_UNSEEN)
     if docker_ok:
         try:
             context = command(['docker', 'context', 'show']).stdout.strip()
@@ -4855,7 +4880,7 @@ def interruption() -> dict:
 
 @secret_store.diagnostic_scope()
 def cli(argv=None):
-    OUTPUT.update(format='text', op=None, command=(), document=False, short_key=False, moved=None)
+    OUTPUT.update(format='text', op=None, command=(), document=False, short_key=False, kernel_filters=False, moved=None)
     try:
         return main(argv)
     except KeyboardInterrupt:

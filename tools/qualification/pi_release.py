@@ -324,7 +324,8 @@ class Services:
         self.configure('settings', uuid.uuid4().hex)
         argv = ['docker', 'run', '--detach', '--name', self.name, '--platform', 'linux/arm64',
             '--label', 'org.pi-qualification.owned=true', '--network', self.network,
-            '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges:true', '--ipc=none',
+            '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges:true',
+            '--security-opt=seccomp=builtin', '--ipc=none',
             '--cpus', '.25', '--memory', '128m', '--memory-swap', '128m', '--pids-limit', '64',
             '--user', f'{os.getuid()}:{os.getgid()}', '--env', 'PYTHONDONTWRITEBYTECODE=1',
             '--publish', '127.0.0.1::8080', '--mount', f'type=bind,src={self.control_dir},dst=/private,readonly',

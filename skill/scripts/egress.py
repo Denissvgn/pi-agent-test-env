@@ -33,6 +33,8 @@ import time
 from urllib.parse import urlsplit, urlunsplit
 import uuid
 
+import browser_security
+import host_support
 import ownership_registry
 import reasons
 import stage_control as controls
@@ -150,6 +152,15 @@ def route(lab, endpoint):
         raise _blocker(lab, 'The endpoint route is https with an IP literal; endpoint-only needs a host name',
                        'egress-route-unsupported')
     return {'kind': 'ip-literal', 'scheme': url.scheme, 'host': host, 'port': port}
+
+
+def require_seccomp(lab, args, info):
+    """Refuse the mode, before anything is created, on a daemon whose kernel has no seccomp."""
+    if getattr(args, 'network', None) == MODE and host_support.seccomp_profile(info) == host_support.SECCOMP_NONE:
+        raise lab.LabError('The Docker daemon reports no seccomp support, so its containers run without Docker\'s seccomp '
+                           'profile; endpoint-only mode needs it', 'egress-not-contained',
+                           'Use a Docker engine whose kernel supports seccomp, or choose another network mode knowing '
+                           'that it does not restrict destinations.')
 
 
 def _stage_policy(args):
@@ -331,7 +342,7 @@ class Session:
         args = self.args
         argv = ['docker', *verb, '--name', name, '--init', '--platform', args.platform, *self._labels(role, record),
                 '--read-only', '--user', f'{args.uid}:{args.gid}', '--cap-drop=ALL',
-                '--security-opt=no-new-privileges=true', '--ipc=none', '--pids-limit', HELPER_PIDS,
+                '--security-opt=no-new-privileges=true', browser_security.BUILTIN, '--ipc=none', '--pids-limit', HELPER_PIDS,
                 '--memory', HELPER_MEMORY, '--memory-swap', HELPER_MEMORY, '--cpus', HELPER_CPUS,
                 '--network', network, '--workdir=/', '--entrypoint=python3',
                 '--mount', f'type=bind,src={self.helpers},dst=/opt/pi-lab,readonly,bind-recursive=disabled',
@@ -795,6 +806,8 @@ def doctor(lab, args):
     """The proof alone, with no endpoint and no key: the doctor check egress-containment."""
     from resources import admission_lock, requested_policy
     item = {'check': 'egress-containment', 'status': 'fail', 'detail': ''}
+    own_remedy = None
+    args = argparse.Namespace(**{**vars(args), 'network': MODE})  # the host is judged as for a run with this mode
     try:
         requested_policy(args)
         with admission_lock(args.lock_file, args.lock_wait_seconds) as registry:
@@ -821,6 +834,7 @@ def doctor(lab, args):
             return item
     except lab.LabError as exc:
         reason = exc.reason or 'egress-proof-unavailable'
+        own_remedy = exc.remedy if reason == 'egress-not-contained' else None  # refused before the proof, see require_seccomp
         item['detail'] = lab.lab_env.redacted(str(exc))[:1000]
-    item.update(reason=reason, remedy=REMEDIES.get(reason, REMEDIES['egress-not-contained']))
+    item.update(reason=reason, remedy=own_remedy or REMEDIES.get(reason, REMEDIES['egress-not-contained']))
     return item
