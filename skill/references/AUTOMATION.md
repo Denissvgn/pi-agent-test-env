@@ -200,8 +200,9 @@ needs the results directory it passed to that call:
 
 1. `readlink RESULTS_DIR/latest` gives the run directory. If there is no `latest`, no run was admitted in that
    directory: do step 2, then stop and report.
-2. `leftovers --results-dir RESULTS_DIR --json` lists the containers and networks that remain, as one `run_leftovers`
-   document. It changes nothing.
+2. `leftovers --results-dir RESULTS_DIR --lock-file LOCK_FILE --json` lists the containers and networks that remain, as
+   one `run_leftovers` document. It changes nothing. Pass the lock file the run was admitted under: before a run's first
+   stage, it is what tells a run that still works from a lost one.
 3. Before any `cleanup` with `--yes`, look for `RUN_DIR/result.json`. If it is there and its `infrastructure.reason` is
    not `controller_lost`, the run had finished: judge it as any other run, with its `exit_code` field as the exit code.
    In every other case the run is lost.
@@ -257,8 +258,8 @@ and `incomplete` (the step that could not run). A run whose proof did not pass i
 
 ## The change record
 
-`changes` in a `run_result` is the record of what the run wrote into its workspace; a run that stopped early can
-lack it. It has:
+`changes` in a `run_result` is the record of what the run wrote into its workspace. For a run that stopped early it is
+`null` or not there at all. When it is there, it has:
 
 - counts: `added`, `modified`, `deleted`, `mode_only`, `type_changed`, `links`;
 - `omitted`: up to 500 entries `{path, rule, kind}` that the hashes leave out, sorted by path, and `omitted_total`

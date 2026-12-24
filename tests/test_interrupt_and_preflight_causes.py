@@ -477,7 +477,11 @@ class Interrupt(Runner):
                 result['termination']['reason'])
 
     def test_a_late_interrupt_after_a_completed_agent_that_continues_is_an_assisted_pass(self):
-        self.assertEqual(self.late(0), (1, 'ASSISTED', 'pass_assisted', 'completed', 'completed'))
+        code, result = self.interrupted(agent='ended', exit_code=0)
+        # The outcome alone is also that of an interrupt that nothing followed: the stage has a second segment.
+        self.assertEqual(len(result['agents'][0]['process']['segments']), 2)
+        self.assertEqual((code, result['status'], result['verdict']['outcome'], result['verdict']['reason'],
+                          result['termination']['reason']), (1, 'ASSISTED', 'pass_assisted', 'completed', 'completed'))
 
     def test_a_late_interrupt_after_a_completed_agent_without_a_session_is_a_recovery_error(self):
         self.assertEqual(self.late(0, NO_SESSION='1'),

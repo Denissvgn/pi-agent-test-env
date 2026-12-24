@@ -222,6 +222,35 @@ def page_words(command, must, values):
     raise AssertionError(f'the page has no `{command}` line with {must}')
 
 
+def rule_of_step_3():
+    """Step 3 of "After a killed supervisor" as a function of the run directory: 'finished', 'lost', or None where the
+    step says neither.
+
+    It reads one sentence that names `controller_lost`, with or without a negation before it, and says finished or
+    lost, and one sentence for every other case. A step built another way has to be taught here."""
+    text = (SCRIPTS.parent / 'references' / 'AUTOMATION.md').read_text(encoding='utf-8')
+    part = text.split('## After a killed supervisor')[1].split('\n## ')[0]
+    step = re.search(r'(?ms)^3\. (.*?)(?=^\d\. |^$)', part).group(1)
+    sentences = re.split(r'(?<=\.)\s+', ' '.join(step.split()))
+
+    def concludes(sentence):
+        word = re.search(r'\b(finished|lost)\b', re.sub(r'`[^`]*`', ' ', sentence))
+        return word and word.group(1)
+
+    named = [sentence for sentence in sentences if f'`{LOST}`' in sentence]
+    assert len(named) == 1, f'step 3 names {LOST} in {len(named)} sentences'
+    negated = bool(re.search(rf'\b(?:not|other than|differs from)(?:\s+\w+){{0,2}}\s+`{LOST}`', named[0]))
+    rest = next((concludes(sentence) for sentence in sentences
+                 if re.search(r'(?i)\b(?:other case|other cases|otherwise|else)\b', sentence)), None)
+
+    def decide(run_dir):
+        result = run_dir / 'result.json'
+        holds = result.exists() and (json.loads(result.read_text())['infrastructure']['reason'] != LOST) == negated
+        return concludes(named[0]) if holds else rest
+
+    return decide
+
+
 def stand_in(harness, stage):
     """The process id of the sleeping stand-in of `stage`, once it has written it."""
     path = harness.state / (stage + '.started')
@@ -383,6 +412,15 @@ class AutomationFields(unittest.TestCase):
                                           '--plan', self.harness.plan, '--results-dir', afile, *self.harness.common())
         self.assertNotIn('verdict', document(unwritable))
         self.assertEqual(document(unwritable)['infrastructure']['reason'], 'evidence_destination_unavailable')
+
+    def test_an_early_stop_has_no_change_record_and_the_page_says_so(self):
+        refused = document(self.harness.run(network='host'))  # no verdict: the run sealed no record
+        self.assertNotIn('changes', refused)
+        stopped = document(self.harness.run('preflight_401'))  # a sealed record of a run without an agent
+        self.assertIn('changes', stopped)
+        self.assertIsNone(stopped['changes'])
+        text = (SCRIPTS.parent / 'references' / 'AUTOMATION.md').read_text(encoding='utf-8')
+        self.assertIn('`null`', text.split('## The change record')[1].split('\n\n- ')[0])
 
     def test_a_refused_command_line_prints_its_reason_on_stderr_in_json(self):
         result = self.harness.command('run', '--nope', '--format', 'json')
@@ -616,16 +654,17 @@ class KilledSupervisor(unittest.TestCase):
         return page_words('cleanup', ['--run', '--json'], self.values(run_dir))
 
     def follow_the_page(self):
-        """Steps 1 to 4: returns what step 3 makes of the run, its directory and the end of `cleanup --yes`."""
+        """Steps 1 to 4: returns what step 3 makes of the run, its directory and the end of `cleanup --yes`.
+
+        The rule of step 3 is read from the page."""
         run_dir = Path(os.path.realpath(self.results / 'latest'))
         listed = self.harness.command(*page_words('leftovers', ['--results-dir', '--json'], self.values(run_dir)))
         self.assertEqual(listed.returncode, 0, listed.stderr)
-        result = run_dir / 'result.json'
-        finished = result.exists() and json.loads(result.read_text())['infrastructure']['reason'] != LOST
+        decision = rule_of_step_3()(run_dir)
         preview = self.harness.command(*self.cleanup_line(run_dir))
         self.assertEqual(document(preview)['status'], 'DRY_RUN', preview.stdout)
         cleaned = self.harness.command(*self.cleanup_line(run_dir), '--yes')
-        return 'finished' if finished else 'lost', run_dir, cleaned
+        return decision, run_dir, cleaned
 
     def assert_lost_and_stays_lost(self, outcome, verdict):
         """The first pass and a second one call the run lost, although cleanup has written a verdict by then."""
@@ -635,9 +674,25 @@ class KilledSupervisor(unittest.TestCase):
         self.assertEqual((sealed['status'], sealed['verdict']['outcome']), (outcome, verdict))
         self.assertEqual(sealed['infrastructure']['reason'], LOST)
         self.assertEqual(self.follow_the_page()[0], 'lost')
-        page = (SCRIPTS.parent / 'references' / 'AUTOMATION.md').read_text(encoding='utf-8')
-        section = page.split('## After a killed supervisor')[1].split('\n## ')[0]
-        self.assertIn('`' + LOST + '`', section)
+
+    def test_the_listing_of_step_2_keeps_a_run_that_has_no_stage_yet_as_active(self):
+        before = set(os.listdir(self.results))
+        run = self.harness.start(*self.run_arguments(), env={'WRAP_MODE': 'probe_sleep'})
+        pid = None
+        try:
+            pid = stand_in(self.harness, 'probe')
+            run_dir = self.results / wait_for(lambda: new_directory(self.results, before), 'the run directory')
+            (self.harness.state / 'leftover').write_text(json.loads((run_dir / 'identity.json').read_text())['run_id'])
+            listed = document(self.harness.command(*page_words('leftovers', ['--results-dir', '--json'],
+                                                               self.values(run_dir))))
+            self.assertIsNone(run.poll())
+            self.assertEqual((listed['leftovers'], listed['active_resources']), ([], 1))
+        finally:
+            run.kill()
+            run.wait(timeout=30)
+            if pid:
+                os.kill(pid, signal.SIGKILL)
+            run.communicate(timeout=60)
 
     def test_a_run_killed_in_preflight_is_lost_although_cleanup_writes_an_endpoint_error(self):
         self.kill_in('preflight')
