@@ -422,6 +422,78 @@ class AutomationFields(unittest.TestCase):
         text = (SCRIPTS.parent / 'references' / 'AUTOMATION.md').read_text(encoding='utf-8')
         self.assertIn('`null`', text.split('## The change record')[1].split('\n\n- ')[0])
 
+    def page(self):
+        return (SCRIPTS.parent / 'references' / 'AUTOMATION.md').read_text(encoding='utf-8')
+
+    def test_a_missing_key_ends_with_3_while_the_record_says_2_as_the_page_says(self):
+        for arguments in (['run', '--project', self.harness.root / 'project', '--plan', self.harness.plan], ['smoke']):
+            with self.subTest(command=arguments[0]):
+                result = self.harness.command(*arguments, '--format', 'json', '--results-dir', self.harness.results,
+                                              *self.harness.common(), env={'TEST_FIELDS_API_KEY': ''})
+                record = document(result)
+                self.assertEqual((result.returncode, record['exit_code'], record['verdict']['exit_code']), (3, 2, 2))
+        said = [part for part in re.split(r'(?<=\.)\s+', ' '.join(self.page().split()))
+                if 'missing key' in part.lower() and '`exit_code`' in part]
+        self.assertEqual(len(said), 1)
+        for word in ('`run`', '`smoke`', ' 3 ', ' 2'):
+            self.assertIn(word, said[0])
+
+    def test_doctor_with_a_busy_lease_has_a_reason_and_no_checks_as_the_page_says(self):
+        harness = own_harness(self)
+        hold_lease(self, harness)
+        result = harness.command('doctor', '--format', 'json', '--probe-image', '--skip-network', *harness.common())
+        report = document(result)
+        self.assertEqual((result.returncode, report['reason']), (2, 'host-admission-busy'))
+        self.assertTrue(report['remedy'])
+        self.assertNotIn('checks', report)
+        row = next(line for line in self.page().splitlines() if line.startswith('| `doctor_report`'))
+        for word in ('`--probe-image`', '`reason`', 'no `checks`'):
+            self.assertIn(word, row)
+
+    def test_a_preflight_sets_no_latest_link_as_step_1_says(self):
+        for mode in ('', 'preflight_sleep'):
+            with self.subTest(killed=bool(mode)):
+                harness = own_harness(self)
+                line = ['preflight', '--format', 'json', '--results-dir', harness.results, *harness.common()]
+                if not mode:
+                    self.assertEqual(harness.command(*line).returncode, 0)
+                else:
+                    preflight = harness.start(*line, env={'WRAP_MODE': mode})
+                    pid = None
+                    try:
+                        pid = stand_in(harness, 'preflight')
+                    finally:
+                        preflight.kill()
+                        preflight.wait(timeout=30)
+                        if pid:
+                            os.kill(pid, signal.SIGKILL)
+                        preflight.communicate(timeout=60)
+                self.assertTrue(os.listdir(harness.results))
+                self.assertFalse(os.path.lexists(harness.results / 'latest'))
+        step = re.search(r'(?ms)^1\. (.*?)(?=^\d\. )', self.page().split('## After a killed supervisor')[1]).group(1)
+        said = [part for part in re.split(r'(?<=\.)\s+', ' '.join(step.split())) if '`preflight`' in part]
+        self.assertTrue(said)
+        self.assertRegex(said[0], r'(?i)\b(?:never|no|not)\b[^.]*`latest`|`latest`[^.]*\b(?:never|no|not)\b')
+
+    def test_each_cause_of_a_missing_verdict_that_the_page_names_gives_none(self):
+        harness = own_harness(self)
+        bad = harness.root / 'bad.json'
+        bad.write_text('{not json')
+        causes = {'command line': ['--nope'], 'option value': ['--max-turns', '0'], 'plan': ['--plan', bad],
+                  'project': ['--project', harness.root / 'nowhere'], 'endpoint': ['--endpoint', bad],
+                  'environment': ['--environment', bad], 'resources': ['--resources', bad],
+                  'agent profile': ['--agent-profile', bad], 'root': ['--uid', '0'],
+                  'network mode': ['--network', 'host'], 'evidence directory': ['--results-dir', bad]}
+        part = ' '.join(self.page().split('## When a field is missing')[1].split('\n- ')[1].split())
+        for cause, extra in causes.items():
+            with self.subTest(cause=cause):
+                # The later option of a pair wins, so each case changes one thing of a run that would pass.
+                result = harness.command('run', '--format', 'json', '--project', harness.root / 'project', '--plan',
+                                         harness.plan, '--results-dir', harness.results, *harness.common(), *extra)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertNotIn('verdict', document(result))
+                self.assertRegex(part, rf'\b{cause}\b')
+
     def test_a_refused_command_line_prints_its_reason_on_stderr_in_json(self):
         result = self.harness.command('run', '--nope', '--format', 'json')
         self.assertEqual(result.returncode, 2)
@@ -737,6 +809,16 @@ class KilledSupervisor(unittest.TestCase):
         self.assertFalse((self.harness.state / 'leftover').exists())
         self.assertEqual((run_dir / 'result.json').read_bytes(), sealed)
         self.assertEqual(json.loads(sealed)['verdict']['outcome'], 'pass')
+
+    def test_without_docker_a_run_after_a_lost_one_names_the_registry_and_the_page_says_so(self):
+        self.kill_in('agent')
+        nothing = self.harness.root / 'no-docker'
+        nothing.mkdir()
+        blocked = document(self.harness.command(*self.run_arguments(), env={'PATH': str(nothing)}))
+        self.assertEqual(blocked['infrastructure']['reason'], 'host-registry-unsafe')
+        page = (SCRIPTS.parent / 'references' / 'AUTOMATION.md').read_text(encoding='utf-8')
+        row = next(line for line in page.splitlines() if line.startswith('| Host lease and runner state'))
+        self.assertRegex(row.strip('| ').split('|')[-1], r'`host-registry-unsafe`[^.]*\bDocker\b')
 
     def test_cleanup_ends_as_the_table_of_the_page_says(self):
         run_dir = self.kill_in('agent')

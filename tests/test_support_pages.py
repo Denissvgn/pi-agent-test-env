@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -22,6 +23,7 @@ for _path in (ROOT / 'scripts', ROOT / 'runtime'):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+import cli_defaults  # noqa: E402
 from diagnostics import LabError  # noqa: E402
 import host_support  # noqa: E402
 import pi_lab as lab  # noqa: E402
@@ -202,9 +204,55 @@ class SupportPage(unittest.TestCase):
         self.assertEqual(set(re.findall(r'\d+\.\d+\.\d+', earlier.group(1))), set(release_contracts.RELEASES[:-1]))
         self.assertIn('no removal is scheduled', text)
 
-    def test_the_tier_with_a_real_model_names_the_qualified_release(self):
-        row = next(row for row in table_rows(read(self.PAGE)) if row[0] == 'Qualified with a real model')
-        self.assertEqual(re.findall(r'Pi (\d+\.\d+\.\d+)', row[2]), [qualified_release()])
+    def test_the_platform_rows_are_those_of_the_campaign(self):
+        campaign = next(row for row in table_rows(read(ROOT / 'QUALIFICATION.md')) if row[0].startswith('Stable scope'))
+        architecture = re.search(r'native (\w+)', campaign[0]).group(1).lower()
+        other = ({'arm64', 'amd64'} - {architecture}).pop()
+        rows = {row[0]: row for row in table_rows(read(self.PAGE))}
+        for tier, platform in (('Qualified with a real model', architecture), ('Verified in CI with a scripted model', other)):
+            with self.subTest(tier=tier):
+                self.assertEqual(set(re.findall(r'linux/(\w+)', rows[tier][1])), {platform})
+        self.assertEqual(re.findall(r'Pi (\d+\.\d+\.\d+)', rows['Qualified with a real model'][2]), [qualified_release()])
+
+    def test_only_the_newest_reviewed_release_is_said_to_be_not_yet_qualified(self):
+        sentences = re.split(r'(?<=\.)\s+', self.text())
+        for index, sentence in enumerate(sentences):
+            if re.search(r'(?i)\bnot (?:yet )?qualified\b(?! again)', sentence):
+                # A sentence that names no release speaks of the one before it.
+                named = re.findall(r'\d+\.\d+\.\d+', sentence) or re.findall(r'\d+\.\d+\.\d+', sentences[index - 1])
+                with self.subTest(sentence=sentence):
+                    self.assertEqual(set(named), {release_contracts.RELEASES[-1]})
+
+    def test_the_advice_on_the_default_image_is_there_and_says_what_the_commands_do(self):
+        older = qualified_release()
+        part = read(self.PAGE).split('\n## Pi releases\n')[1].split('\n## ')[0]
+        commands = ''.join(re.findall(r'(?ms)^```bash\n(.*?)^```', part))
+        self.assertRegex(commands, rf'pi_lab\.py" quickstart [^\n]*--pi-version {re.escape(older)}\b')
+        self.assertRegex(commands, rf'(?m)^export PI_LAB_IMAGE=pi-agent-tests:core-{re.escape(older)}$')
+        advice = re.split(r'(?<=\.)\s+', squash(re.sub(r'(?ms)^```.*?^```', '', part)))
+
+        def said(*words):
+            found = [sentence for sentence in advice if all(word in sentence for word in words)]
+            self.assertTrue(found, words)
+            return found
+
+        for sentence in said('saves the image', 'delegate'):
+            self.assertNotRegex(sentence, r'(?i)\b(?:not|never)\b')
+        for sentence in said('Without --pi-version'):
+            self.assertIn('newest', sentence)
+            self.assertNotRegex(sentence, r'(?i)\b(?:saved|qualified|earlier|not|never)\b')
+        # A variable is above a saved default in the code, so the page has to say that and not the reverse.
+        with tempfile.TemporaryDirectory() as folder:
+            saved = Path(folder) / 'defaults.json'
+            saved.write_text('{"schema": 1, "image": "from-the-file:1"}')
+            saved.chmod(0o600)
+            variables = {'HOME': folder, 'PI_LAB_CONFIG_DIR': folder, 'PI_LAB_IMAGE': 'from-the-variable:1'}
+            with mock.patch.dict(os.environ, variables, clear=True):
+                outcome = cli_defaults.resolve(lab, ['image'], {'image': lab.DEFAULT_IMAGE}, {})
+        self.assertEqual(outcome.values['image'], 'from-the-variable:1')
+        for sentence in said('variable', 'saved default'):
+            self.assertRegex(sentence, r'(?i)\b(?:above|over|before)\b')
+            self.assertNotRegex(sentence, r'(?i)\b(?:below|under|not|never)\b')
 
     def test_the_names_and_commands_of_the_page_are_those_of_the_qualified_release(self):
         named = re.findall(r'(?:--pi-version |pi-agent-tests:core-)(\d+\.\d+\.\d+)', read(self.PAGE))

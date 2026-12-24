@@ -244,6 +244,31 @@ class AutomationPage(unittest.TestCase):
     def test_the_preflight_reasons_are_the_codes_a_preflight_can_read_from_its_container(self):
         listed = [name for row in table(self.text, 'reason') for name in ticks(row[0])]
         self.assertEqual(sorted(listed), sorted(lab.PREFLIGHT_REASONS))
+        # The row for any other reason tells what to do by attribution, and has nothing for `endpoint`.
+        self.assertLessEqual({reason.code for reason in reasons.TABLE if reason.attribution == reasons.ENDPOINT}, set(listed))
+
+    def test_a_stopped_agent_is_said_to_have_the_outcome_the_code_gives(self):
+        record = outcomes.initial()  # stopped by an interrupt, and no session to continue it from
+        record['infrastructure'].update(status='ready', phase='agents')
+        record['invocation'].update(status='invalid', attempted_stages=1)
+        record['termination'].update(reason='interrupted', process_exit_code=1)
+        record['agents'] = [{'name': 'dev', 'logs': 'agent-1-dev', 'process': {
+            'exit_code': 1, 'started': True, 'cleanup_confirmed': True, 'termination_reason': 'interrupted',
+            'interrupts_applied': ['command'], 'recovery_error': 'ControlError', 'evidence': {'completion_verified': False}}}]
+        record['status'], record['exit_code'] = outcomes.status(record)
+        outcome = outcomes.verdict(record)['outcome']
+        named = [part for part in clauses(self.text, '.') if 'stopped the agent' in part and 'continuation' in part]
+        self.assertTrue(named)
+        for part in named:
+            self.assertIn(f'`{outcome}`', part)
+            self.assertNotIn('infrastructure_fault', part)
+
+    def test_the_rule_for_json_names_the_commands_of_a_run_that_take_the_format_option(self):
+        rule = next(part for part in self.text.split('\n- ') if '`--format json`' in part)
+        options = command_options()
+        for command in ('diff', 'apply', 'report'):
+            with self.subTest(command=command):
+                self.assertEqual(f'`{command}`' in rule, '--format' in options[(command,)])
 
     def test_the_verdict_fields_list_the_attributions_phases_and_schema_of_the_code(self):
         fields = {clean(row[0]): row[1] for row in table(self.text, 'Field')}

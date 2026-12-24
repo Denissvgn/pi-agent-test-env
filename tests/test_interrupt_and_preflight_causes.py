@@ -548,7 +548,8 @@ class WithoutSavedEnvironment(ExperimentFixture):
 
     def setUp(self):
         super().setUp()
-        patch = mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': str(self.root / 'config'), 'HOME': str(self.root)})
+        patch = mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': str(self.root / 'config'), 'HOME': str(self.root),
+                                             'PI_LAB_CONFIG_DIR': str(self.root / 'config' / 'lab')})
         patch.start()
         self.addCleanup(patch.stop)
 

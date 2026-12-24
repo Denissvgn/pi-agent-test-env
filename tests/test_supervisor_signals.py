@@ -441,6 +441,29 @@ class InterruptPathTests(unittest.TestCase):
         self.assertNotIn(signal.SIGINT, signal.pthread_sigmask(signal.SIG_BLOCK, set()))
 
 
+# Starts an entry point as `python3 script` does, and ignores every SIGINT after the first one that reached the
+# handler the entry point installed. A test has to repeat SIGINT until that handler is there; a repeat that arrives
+# after it is a second interrupt, which ends a process that is already closing by the signal itself.
+FIRST_INTERRUPT_ONLY = '''import os, runpy, signal, sys
+install = signal.signal
+def install_once(number, handler):
+    if number == signal.SIGINT and callable(handler):
+        def first(received, frame):
+            install(signal.SIGINT, signal.SIG_IGN)
+            handler(received, frame)
+        return install(number, first)
+    return install(number, handler)
+signal.signal = install_once
+sys.argv = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(sys.argv[0]))
+runpy.run_path(sys.argv[0], run_name='__main__')
+'''
+
+
+def entry_point(script, *arguments):
+    return [sys.executable, '-B', '-c', FIRST_INTERRUPT_ONLY, str(script), *arguments]
+
+
 class IgnoredSigintEntryPointTests(unittest.TestCase):
     def interrupt_until_exit(self, process, timeout=60):
         # The entry point installs its handler only after its imports, so
@@ -466,8 +489,8 @@ class IgnoredSigintEntryPointTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             # Reading the key from a pipe that is never written blocks until
             # interrupted. (load_plan rejects a FIFO, so a plan cannot block.)
-            process = subprocess.Popen([sys.executable, '-B', str(SCRIPTS / 'pi_lab.py'),
-                                        'secrets', 'set', '--stdin', '--secrets-dir', str(Path(td) / 'store')],
+            process = subprocess.Popen(entry_point(SCRIPTS / 'pi_lab.py', 'secrets', 'set', '--stdin',
+                                                   '--secrets-dir', str(Path(td) / 'store')),
                                        preexec_fn=ignore_sigint, stdin=subprocess.PIPE,
                                        env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'},
                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -483,8 +506,8 @@ class IgnoredSigintEntryPointTests(unittest.TestCase):
         parent, child = socket.socketpair()
         with tempfile.TemporaryFile() as lease, parent:
             try:
-                process = subprocess.Popen([sys.executable, '-B', str(SCRIPTS / 'parallel_worker.py'),
-                                            str(child.fileno()), str(lease.fileno())],
+                process = subprocess.Popen(entry_point(SCRIPTS / 'parallel_worker.py',
+                                                       str(child.fileno()), str(lease.fileno())),
                                            pass_fds=(child.fileno(), lease.fileno()), preexec_fn=ignore_sigint,
                                            env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'},
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
