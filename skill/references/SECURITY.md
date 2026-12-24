@@ -355,7 +355,10 @@ check `egress-containment`.
 The relay, the canary, the probes and the network are labelled, registered in the
 ownership registry and removed when the run ends, fails or is interrupted; absence
 is confirmed by a query for their label. What a killed supervisor leaves behind is
-reconciled at the next admission under the same host lock. A relay that exits
+reconciled at the next admission under the same host lock. If the supervising process
+of any run is killed outright, a running stage can go on using the model until its own
+time limit, and longer if a tool in the container interferes with that limit; run
+`cleanup` for that run at once. A relay that exits
 during a stage is recorded in that stage's process record, and no further agent or
 preflight stage is started.
 
