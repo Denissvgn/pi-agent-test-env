@@ -26,7 +26,7 @@ flowchart TB
 ```
 
 The reviewer can only read. Your project stays as it is until you apply the change. The copy leaves out `.git`, dependency folders
-and typical key files such as `.env` and `*.pem`, but it is [no secret scan](skill/references/PROJECTS.md#snapshots-git-and-secrets). Every container has CPU, memory and time limits; your model server is not limited by them.
+and typical key files such as `.env` and `*.pem`, but this is [no secret scan](skill/references/PROJECTS.md#snapshots-git-and-secrets). Every container has CPU, memory and time limits; your model server is not limited by them.
 
 Read the [security rules](skill/references/SECURITY.md) before the first run, above all [what the agent's container can reach](skill/references/SECURITY.md#credentials-and-network): by default it has normal network access and can read the model key.
 
@@ -61,7 +61,7 @@ python3 skill/scripts/pi_lab.py quickstart --base-url http://host.docker.interna
 
 `host.docker.internal` is your machine, seen from a container. The command asks you to confirm the server and the model.
 Then it gets the image, tests whether the model can use tools, and lets it write a small Python function. The steps with the
-model can be silent for minutes: the tool test may take up to 10, the demo up to 35, and the first image build comes on top. A pass
+model can be silent for minutes: the tool test may take up to 10 minutes, the demo up to 35, and the first image build comes on top. A pass
 ends like this (`...` marks what is left out):
 
 ```text
@@ -104,7 +104,7 @@ python3 skill/scripts/pi_lab.py apply --project /path/to/your/project
 | Outcome | Exit code | Meaning |
 |---|---|---|
 | `PASS` | 0 | The agents finished on their own and your test command passed |
-| `FAIL`, `ASSISTED`, `RECOVERED` | 1 | The test or an agent failed; or someone stepped into the run (`ASSISTED`), or an interrupted agent was continued (`RECOVERED`) |
+| `FAIL`, `ASSISTED`, `RECOVERED` | 1 | The test or an agent failed; or someone stepped into the run (`ASSISTED`), or an agent went on after an interruption or a failed attempt (`RECOVERED`) |
 | `BLOCKED`, `INTERRUPTED` | 2 | The run could not start, or it was stopped |
 
 `PASS` is not an approval. Read the diff, and the reviewer's findings in `agent-2-reviewer/final.txt` of the run directory. `apply` refuses, among [other cases](skill/references/EVALUATION-CONTRACT.md#showing-and-applying-a-change), when the run did not pass or the project changed since the run.
@@ -124,7 +124,7 @@ python3 skill/scripts/pi_lab.py doctor
 | `missing-secret`, exit code 3 | Store the key with the command in the `Remedy:` line (it ends with `secrets set PI_API_KEY`); the input is hidden. For a server without a key, add `--no-auth` to `quickstart`. |
 | `endpoint-unreachable`, `base-url-loopback` | Use `host.docker.internal`, not `localhost`. On Linux the server must also listen on [an address that containers reach](skill/references/MODEL-SERVERS.md#from-a-container-to-the-server). `doctor` asks from your machine only; `preflight` asks from a container. |
 | `model-not-found`, `context-unknown`, or several models are listed | Name one of the listed models with `--model`. If the server does not tell its context size, [save it yourself](skill/references/TROUBLESHOOTING.md#context-window-too-small), then run `quickstart` without options. |
-| `missing-session`, `environment-needs-session` (exit code 2), `environment-needs-confirmation` (11) | This terminal does not know that you confirmed the server. Run the `export` line again. If you have none, because the quickstart did not pass, run `quickstart` without options: it asks you again, and prints the line when it passes. |
+| `missing-session`, `environment-needs-session`, `environment-needs-confirmation` (exit code 2, or 11 from `delegate` and `quickstart`) | This terminal does not know that you confirmed the server. Run the `export` line again. If you have none, because the quickstart did not pass, run `quickstart` without options: it asks you again, and prints the line when it passes. |
 | `FAIL` in `smoke`, the demo or your task | In `smoke`, the model made no proper tool calls: turn them on in the server or take [another model](skill/references/TROUBLESHOOTING.md#the-model-makes-no-tool-calls). Otherwise read the logs in `check-1-acceptance/` of the run directory. |
 
 All codes: [Troubleshooting guide](skill/references/TROUBLESHOOTING.md).
