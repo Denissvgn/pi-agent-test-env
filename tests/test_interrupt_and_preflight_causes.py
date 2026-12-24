@@ -575,7 +575,8 @@ signal.alarm(60)  # no handler: the default action ends a hung child
 sys.path.insert(0, sys.argv[1])
 import experiments, pi_lab, resources
 def wait(*arguments, **options):
-    open(sys.argv[2], 'w').write('ready')
+    with open(sys.argv[2], 'w') as marker:  # closed before the signal: one that arrives while Python closes a
+        marker.write('ready')               # forgotten file is dropped
     time.sleep(50)
 experiments.validate = wait
 resources.install_interrupt_handlers()
@@ -594,7 +595,7 @@ sys.exit(pi_lab.cli(sys.argv[3:]))
                                  env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
         try:
             deadline = time.monotonic() + 40
-            while not ready.exists():
+            while not (ready.exists() and ready.read_text() == 'ready'):
                 self.assertIsNone(child.poll(), 'the command ended before it waited')
                 self.assertLess(time.monotonic(), deadline, 'the command did not start')
                 time.sleep(.05)

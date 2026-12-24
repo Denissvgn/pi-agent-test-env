@@ -250,9 +250,9 @@ class TimeTests(unittest.TestCase):
     def measure(self, text):
         rule, best = make_filter(), None
         for _ in range(3):
-            started = time.monotonic()
+            started = time.process_time()  # processor time: waiting for a processor is not the filter's time
             rule.text(text)
-            best = min(best or 1e9, time.monotonic() - started)
+            best = min(best or 1e9, time.process_time() - started)
         return best
 
     def test_four_times_the_text_takes_far_less_than_sixteen_times_as_long(self):
