@@ -92,6 +92,8 @@ Tests/specifications in `protected_paths` are hashed before and after; changes f
 the run. More rigorous workflows should keep acceptance oracles and input data
 outside the writable project too, because final hashing does not prevent all
 adversarial temporary edits or runtime test manipulation.
+A protected path counts as changed when an agent made it, or a directory above it,
+unreadable; the checks still run.
 
 A command exiting 0 is necessary but not automatically a meaningful test.
 `verify-unittest.py` rejects zero discovered tests. For other frameworks, explicitly

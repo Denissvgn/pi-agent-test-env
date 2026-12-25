@@ -1,0 +1,3 @@
+kind: fixed
+
+An agent that makes a file or directory under a protected path unreadable no longer ends the run with `internal-error` before the checks start. `protected-after.json` records the path as `unreadable:PermissionError`, the protected inputs count as changed, and the checks run. The same holds for a directory below a protected path that cannot be listed or entered, and for a parent directory of one: the checks work on a copy without its contents, which passed as unchanged before. With `--in-place`, a file under a protected path that cannot be read before the first agent starts, in a directory such as `node_modules`, stops the run with `project-unreadable` instead of `internal-error`.
