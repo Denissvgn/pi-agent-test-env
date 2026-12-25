@@ -291,7 +291,9 @@ class PlanningTests(unittest.TestCase):
             project, _ = fixtures.prepare(root/'fixture', 'smoke', 'nonce')
             code = (root/'fixture/check.py').read_text().replace('/opt/pi-scorer/expected.json', str(root/'fixture/expected.json'))
             script = root/'check.py'; script.write_text(code)
-            env = {**os.environ, 'PI_LAB_RUN_ID':'run', 'PI_LAB_ATTEMPT_ID':'attempt', 'PYTHONDONTWRITEBYTECODE':'1'}
+            # The generated check refuses to run with keys; the calling shell may hold some.
+            env = {k:v for k,v in os.environ.items() if not k.startswith('PI_APP_') and k not in ('PI_API_KEY','PI_LAB_API_KEY')}
+            env.update({'PI_LAB_RUN_ID':'run', 'PI_LAB_ATTEMPT_ID':'attempt', 'PYTHONDONTWRITEBYTECODE':'1'})
             (project/'proof.json').write_text(json.dumps({'nonce':'nonce','sum':356}))
             good = subprocess.run([sys.executable,str(script)],cwd=project,env=env,capture_output=True,text=True,timeout=120)
             self.assertEqual(good.returncode,0,good.stderr)

@@ -318,7 +318,9 @@ is required; a default is never guessed, because a check that passes without
 testing anything gives false confidence. `--check` replaces the default, may be
 repeated and is split into arguments as a shell would quote them. It is never run
 through a shell, and a string with a pipe, redirect, list, substitution or subshell
-is refused. The check runs in the image, and the core image has no `pytest`: a check that
+is refused. So is an unquoted wildcard, `~` or `#` comment and a variable outside single
+quotes: a shell would replace or drop them. Put such an argument in single quotes to pass
+it on literally, or put the command in a script. The check runs in the image, and the core image has no `pytest`: a check that
 calls it needs [a project image](#a-project-image-on-an-admitted-image) that installs it.
 
 Protected paths are every `--protect` path, the `tests/`, `test/` and `spec/`
@@ -367,6 +369,12 @@ passed: a passing check is limited evidence.
 
 `required_paths` are exact project-relative paths that must exist before execution.
 `protected_paths` are files/directories whose initial/final hashes must match.
+The built-in prompt names them, with the targets of links below them that the runner
+recorded (none with `--in-place`). It tells an agent with write access that it may update
+other existing tests when the task changes the behavior they describe, so protect every
+test that an agent must not touch. At most 50 names or 4,000 characters are listed; when
+there are more, the prompt says that names are missing and to assume that an existing test
+is protected.
 An agent/check `cwd` is relative to `/workspace`, defaults to `.`, and must already
 exist. It is a convenience, not a subdirectory sandbox; a read-write agent still
 has access to the whole project mount.

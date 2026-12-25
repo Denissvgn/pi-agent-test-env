@@ -47,6 +47,7 @@ channel=Channel(socket.socket(fileno=int(sys.argv[2])));bootstrap=channel.receiv
 root=bootstrap['experiment'];metadata,matrix=experiments.verify(root,lab)
 cell=next(c for c in matrix['cells'] if c['trial_id']==bootstrap['intent']['trial_id'])
 unread=sys.argv[3]=='unread-cancel' and cell['variant']!='baseline'
+sealed=os.path.join(root,os.pardir,'candidate-sealed')
 args=experiments.trial_args(root,metadata,cell,lab,None)
 args._parallel_session=RemoteAdmission(channel,bootstrap,lambda argv:None)
 def body(args,attempt,smoke):
@@ -54,6 +55,10 @@ def body(args,attempt,smoke):
  workspace=attempt.root/'workspace';lab.snapshot(__import__('pathlib').Path(args.project),workspace,[],10)
  (workspace/'private.txt').write_text(record['trial_id']);record['workspace']=str(workspace)
  attempt.persist();time.sleep(.2)
+ if sys.argv[3]=='unread-cancel' and not unread:
+  # The owner cancels the candidate once this trial has failed: hold it until the candidate is sealed.
+  limit=time.monotonic()+120
+  while not os.path.exists(sealed) and time.monotonic()<limit:time.sleep(.02)
  if not unread:args._parallel_session.check_cancel()
  record['infrastructure'].update(status='ready',phase='agents')
  record['invocation'].update(status='verified',attempted_stages=1)
@@ -63,7 +68,8 @@ def body(args,attempt,smoke):
  if sys.argv[3] in ('failure','unread-cancel') and cell['variant']=='baseline':record['invocation']['status']='invalid'
 with mock.patch.object(lab,'_execute_suite',side_effect=body):code=lab.run_suite(args,initial_record=bootstrap['intent']['initial_record'])
 # Past its last cancel check, exit with the owner's cancel still unread.
-if unread:select.select([channel.sock],[],[],30)
+if unread:
+ open(sealed,'w').close();select.select([channel.sock],[],[],30)
 channel.sock.close();os.close(int(sys.argv[4]));sys.exit(code)
 '''
 
