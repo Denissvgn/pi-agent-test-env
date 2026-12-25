@@ -1871,6 +1871,14 @@ def tree_hashes(root: Path, include_ignored: bool = False, omitted: list | None 
         if omitted is not None:
             omitted.append({'path': rel, 'rule': rule, 'kind': kind})
     def entry(p, rel):
+        if omitted is not None:
+            try:
+                p.lstat()
+            except PermissionError as exc:  # the directory can be listed but not entered
+                note(rel, 'unreadable:' + type(exc).__name__, 'unknown')
+                return
+            except OSError:
+                pass
         if p.is_symlink():
             result[rel] = 'symlink:' + os.readlink(p)
         elif p.is_file():
@@ -2067,19 +2075,41 @@ def effective_protected(runroot: Path, declared: list[str]) -> list[str]:
     return list(declared) + [row['path'] for row in controls.read(path)['added']]
 
 
-def protected_hashes(workspace: Path, paths: list[str]) -> dict:
+def protected_hashes(workspace: Path, paths: list[str], record_unreadable: bool = False) -> dict:
+    """The hashes below each protected path.
+
+    What cannot be read stops the run while no agent has started: it could not be compared later. With
+    `record_unreadable`, for a workspace that agents or checks have used, 'unreadable:ERROR' stands in
+    place of the hash instead, so the path differs from its first record and the checks still run."""
     result={}
+    def unreadable(path,rule):
+        if not record_unreadable:
+            raise LabError('Protected path cannot be read: '+printable(path),'project-unreadable',WHOLE_PROJECT_REMEDY)
+        return rule
     for name in paths:
         current=workspace
         for part in Path(name).parts:
             current=current/part
+            relative=current.relative_to(workspace).as_posix()
+            try:
+                current.lstat()
+            except PermissionError as exc:
+                result[name]={'.':unreadable(relative,'unreadable:'+type(exc).__name__)}
+                break
+            except OSError:
+                pass  # missing: tree_hashes() answers with no entries
             if current.is_symlink():
                 # Under the stopped-writer lease, do not hash through an ancestor
                 # link into host files. Record the mutation itself instead.
-                result[name]={'linked_component':current.relative_to(workspace).as_posix(),
+                result[name]={'linked_component':relative,
                               'link_target_digest':hashlib.sha256(os.readlink(current).encode()).hexdigest()}
                 break
-        else:result[name]=tree_hashes(workspace/name,include_ignored=True)
+        else:
+            omitted=[]
+            result[name]=tree_hashes(workspace/name,include_ignored=True,omitted=omitted)
+            for row in omitted:
+                if row['rule'].startswith('unreadable:'):
+                    result[name][row['path']]=unreadable((Path(name)/row['path']).as_posix(),row['rule'])
     return result
 
 
@@ -2938,7 +2968,7 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
         summary['scoring'].update(status='skipped',reason=reason,results=skipped(reason));return
     expected=controls.read(runroot/'protected-before.json')
     protected=effective_protected(runroot,plan['protected_paths'])
-    current=protected_hashes(workspace,protected)
+    current=protected_hashes(workspace,protected,record_unreadable=True)
     summary['protected_paths_unchanged']=current==expected
     summary['protected_inputs']['status']='unchanged' if current==expected else 'changed'
     save(runroot/'protected-after.json',current)
@@ -2954,7 +2984,7 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
         copy_root=runroot/('score-subject-'+str(index))
         try:
             snapshot(frozen,copy_root,[],args.max_project_mb,score_copy=True,include=getattr(args,'include',None))
-            protected_before=protected_hashes(copy_root,protected)
+            protected_before=protected_hashes(copy_root,protected,record_unreadable=True)
             subject=copy_root/check.get('cwd','.')
             runnable=subject.resolve().is_relative_to(copy_root.resolve()) and subject.resolve().is_dir()
         except BaseException:
@@ -2996,7 +3026,7 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
             process={'exit_code':2,'cleanup_confirmed':False}
         output=(runroot/label/'stdout.jsonl').read_text(errors='replace') if (runroot/label/'stdout.jsonl').exists() else ''
         result=scoring.evaluate(check.get('scorer'),receipts.get(index),process,output,summary['run_id'],summary['attempt_id'])
-        if process.get('cleanup_confirmed') is True and protected_hashes(copy_root,protected)!=protected_before:
+        if process.get('cleanup_confirmed') is True and protected_hashes(copy_root,protected,record_unreadable=True)!=protected_before:
             result.update(status='error',reason='acceptance_inputs_changed',task_status='unknown',score=None,test_counts=None)
         result['command_sha256']=hashlib.sha256(json.dumps(check['argv']).encode()).hexdigest()
         result['post_cancellation']=post_cancel
