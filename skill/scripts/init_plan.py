@@ -86,11 +86,12 @@ def split_check(text: str) -> list[str]:
     arguments = []
     word = None  # None between words; '' is an empty quoted argument
     quote = None
-    bracket = False
+    bracket = None  # where an unquoted [ of this word stands
     index = 0
     while index < len(text):
         char = text[index]
-        after = text[index + 1:index + 2]
+        # A shell drops a line continuation before it looks at what follows the $.
+        after = (re.sub(r'\A(?:\\\n)+', '', text[index + 1:]) if char == '$' else text[index + 1:])[:1]
         index += 1
         if quote == "'":
             if char == "'":
@@ -121,13 +122,14 @@ def split_check(text: str) -> list[str]:
         elif char in ' \t':
             if word is not None:
                 arguments.append(word)
-            word, bracket = None, False
-        elif char in '*?' or char == ']' and bracket:
+            word, bracket = None, None
+        elif char in '*?' or char == ']' and bracket is not None and text[bracket + 1:index - 1] not in ('', '!', '^'):
             raise _expansion_error(text, 'a wildcard')
         elif word is None and char in '~#':
             raise _expansion_error(text, 'a home directory (~)' if char == '~' else 'a comment (#)')
         else:
-            bracket = bracket or char == '['
+            if char == '[' and bracket is None:
+                bracket = index - 1
             word = (word or '') + char
     if quote:
         raise _invalid_check(text, 'No closing quotation')

@@ -214,7 +214,7 @@ class InitPlanTests(unittest.TestCase):
     def test_arguments_are_those_a_posix_shell_passes(self):
         for text in (r'echo "a\$b"', r'echo "\$(x)"', r'echo "a\`b" "a\"b" "a\\b" "a\nb"', r'echo \$HOME \*.py \~ \#x',
                      """echo '$HOME' '*.py' '~' '#x' '`x`'""", 'echo "*.py" "~" "#x" "[ab]"', 'echo "a$" a$ "$ b" $',
-                     """echo '' "" a''b x"y z"w""", 'echo a#b a~b [ -f x ]', 'echo a\\\nb "c\\\nd"', 'echo "a\nb"',
+                     """echo '' "" a''b x"y z"w""", 'echo a#b a~b [ -f x ] [] .items[].name a] [!]', 'echo a\\\nb "c\\\nd"', 'echo "a\nb"',
                      "echo\ta  b ", r"echo 'a\b' a\ b \\"):
             with self.subTest(text=text):
                 printed = subprocess.run(['/bin/sh', '-c', 'echo() { for a in "$@"; do printf "%s\\0" "$a"; done; }\n' + text],
@@ -223,12 +223,17 @@ class InitPlanTests(unittest.TestCase):
 
     def test_what_a_shell_would_replace_or_drop_is_refused(self):
         for text in ('echo $HOME', 'echo "$HOME"', 'echo a${HOME}b', 'echo "$1"', 'echo $?', 'echo $$', "echo $'a'",
-                     'echo $"a"', 'ls *.py', 'ls a?', 'ls [ab].py', 'ls a"b"*', 'ls ~/x', '~/bin/check', 'pytest # all'):
+                     'echo $"a"', 'ls *.py', 'ls a?', 'ls [ab].py', 'ls a"b"*', 'ls []a]', 'ls [[a]',
+                     'echo $\\\nHOME', 'echo "$\\\n\\\nHOME"', 'ls ~/x', '~/bin/check', 'pytest # all'):
             with self.subTest(text=text):
                 with self.assertRaises(pi_lab.LabError) as caught:
                     init_plan.split_check(text)
                 self.assertEqual(caught.exception.reason, 'check-shell-syntax')
                 self.assertIn('single quotes', str(caught.exception))
+        for text in ('echo $\\\n(id)', 'echo "$\\\n(id)"'):
+            with self.subTest(text=text), self.assertRaises(pi_lab.LabError) as caught:
+                init_plan.split_check(text)
+            self.assertEqual(caught.exception.reason, 'check-shell-syntax')
 
     def test_task_must_not_be_empty_and_project_must_exist(self):
         code, _, _ = run('--project', str(FIXTURES / 'go'), '--task', '  ', '--output', str(self.output))

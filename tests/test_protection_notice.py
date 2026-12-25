@@ -19,7 +19,7 @@ MAY_UPDATE = 'existing tests when the task changes the behavior they describe'
 class ProtectionNoticeTests(unittest.TestCase):
     def test_paths_are_named_and_other_tests_may_change(self):
         text = worker.protection_notice(['tests', 'TASK.md', 'tests'], 'rw')
-        self.assertIn('anything below them: "tests", "TASK.md". ', text)
+        self.assertIn('anything below them or the targets of links there: "tests", "TASK.md". ', text)
         self.assertIn('You may update other ' + MAY_UPDATE, text)
         self.assertIn('Do not modify the acceptance criteria.', text)
 
@@ -51,13 +51,19 @@ class ProtectionNoticeTests(unittest.TestCase):
             self.assertNotIn('You may update', text)
             self.assertLess(len(text), worker.PROTECTED_CHARACTERS + 1000)
 
+    def test_a_first_name_that_does_not_fit_leaves_a_whole_sentence(self):
+        text = worker.protection_notice(['a' * worker.PROTECTED_CHARACTERS], 'rw')
+        self.assertTrue(text.startswith('This project has protected paths that you must not modify, '))
+        self.assertIn('Assume that an existing test is protected too', text)
+        self.assertNotIn('You may update', text)
+
     def test_an_unknown_list_keeps_the_general_rule(self):
         for value in (None, 'tests', [1]):
             text = worker.protection_notice(value, 'rw')
             self.assertEqual(text, 'Do not modify protected tests or acceptance criteria. ')
 
     def test_the_agent_prompt_takes_the_paths_from_the_stage_record(self):
-        for protected, expected in ((['tests'], 'below them: "tests". '), ([], 'no protected paths')):
+        for protected, expected in ((['tests'], 'links there: "tests". '), ([], 'no protected paths')):
             with self.subTest(protected=protected), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 (root / 'inbox').mkdir(), (root / 'outbox').mkdir()

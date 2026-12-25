@@ -369,9 +369,12 @@ passed: a passing check is limited evidence.
 
 `required_paths` are exact project-relative paths that must exist before execution.
 `protected_paths` are files/directories whose initial/final hashes must match.
-The built-in prompt names them to every agent, with the targets of links below them (the
-first 50 at most), and says that other existing tests may be updated when the task changes
-the behavior they describe. Protect every test that an agent must not touch.
+The built-in prompt names them, with the targets of links below them that the runner
+recorded (none with `--in-place`). It tells an agent with write access that it may update
+other existing tests when the task changes the behavior they describe, so protect every
+test that an agent must not touch. At most 50 names or 4,000 characters are listed; when
+there are more, the prompt says how many are missing and to assume that an existing test
+is protected.
 An agent/check `cwd` is relative to `/workspace`, defaults to `.`, and must already
 exist. It is a convenience, not a subdirectory sandbox; a read-write agent still
 has access to the whole project mount.

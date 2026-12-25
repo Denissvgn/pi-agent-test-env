@@ -646,11 +646,15 @@ def protection_notice(protected, access: str) -> str:
         names.append(quoted)
         size += len(quoted)
     rest = len(dict.fromkeys(protected)) - len(names)
-    text = 'Do not modify these protected paths of the project or anything below them: ' + ', '.join(names)
+    text = ('Do not modify these protected paths of the project, anything below them or the targets of links there: '
+            + ', '.join(names))
     if rest:
         # The rest cannot be named, so nothing here may call the other tests free to change.
-        return text + (f' and {rest} more that are not listed here. Before you change an existing test, assume '
-                       'that it is protected unless the task says otherwise. ') + criteria
+        if not names:
+            text = 'This project has protected paths that you must not modify, but their names are too long to list'
+        else:
+            text += f' and {rest} more that are not listed here'
+        return text + '. Assume that an existing test is protected too unless the task says otherwise. ' + criteria
     return text + '. ' + others.format('other') + criteria
 
 
