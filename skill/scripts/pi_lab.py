@@ -1870,12 +1870,13 @@ def tree_hashes(root: Path, include_ignored: bool = False, omitted: list | None 
     def note(rel, rule, kind):
         if omitted is not None:
             omitted.append({'path': rel, 'rule': rule, 'kind': kind})
-    def entry(p, rel):
+    def entry(p, rel, listed=False):
         if omitted is not None:
             try:
                 p.lstat()
             except PermissionError as exc:  # the directory can be listed but not entered
-                note(rel, 'unreadable:' + type(exc).__name__, 'unknown')
+                if not listed:  # the walk reports a directory by itself
+                    note(rel, 'unreadable:' + type(exc).__name__, 'unknown')
                 return
             except OSError:
                 pass
@@ -1915,7 +1916,7 @@ def tree_hashes(root: Path, include_ignored: bool = False, omitted: list | None 
         for name in list(dirs) + sorted(files):
             p = Path(base) / name
             if include_ignored or name not in EXCLUDES:
-                entry(p, p.relative_to(root).as_posix())
+                entry(p, p.relative_to(root).as_posix(), name in dirs)
     return result
 
 
@@ -2089,12 +2090,15 @@ def protected_hashes(workspace: Path, paths: list[str], record_unreadable: bool 
     for name in paths:
         current=workspace
         for part in Path(name).parts:
-            current=current/part
+            parent,current=current,current/part
             relative=current.relative_to(workspace).as_posix()
             try:
+                # A parent that can be entered but not listed still gives the file to a reader who knows its
+                # name, while the copy for the checks leaves the whole directory out.
+                os.scandir(parent).close()
                 current.lstat()
             except PermissionError as exc:
-                result[name]={'.':unreadable(relative,'unreadable:'+type(exc).__name__)}
+                result[name]={'.':unreadable(parent.relative_to(workspace).as_posix(),'unreadable:'+type(exc).__name__)}
                 break
             except OSError:
                 pass  # missing: tree_hashes() answers with no entries
