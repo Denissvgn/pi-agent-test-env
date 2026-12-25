@@ -381,7 +381,8 @@ would lead, which is why those are refused by what Docker reports about the netw
 it cannot show what a member of the network receives without answering. It is
 not a guarantee against defects of the engine or the kernel, and the engine host and
 daemon are trusted.
-The mode is refused with reason `feature-conflict` for experiment commands,
+A serial experiment with direct endpoints (schema 1) can select the mode as `execution.network`; each trial then
+starts and proves its own network. The mode is refused with reason `feature-conflict` for
 `--inference-env` and indexed or parallel execution, compiled application plans and
 native tool budgets, which manage their own networks.
 

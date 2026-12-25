@@ -222,6 +222,8 @@ def install_harness(base: Path, target_dir: Path, harness: str) -> list[dict]:
     if not (source / 'SKILL.md').is_file():
         raise ValueError('Skill source must contain SKILL.md')
     root = target_dir.resolve(strict=True)
+    if is_inside(root, source):
+        raise ValueError(f'The target directory is inside the skill itself, which would link the skill into its own folder: {root}')
     outcomes = []
     for parent in tuple(HARNESS_PATHS) if harness == 'all' else (harness,):
         relative = f'{HARNESS_PATHS[parent]}/{SKILL_NAME}'

@@ -88,7 +88,7 @@ class ConsumerTests(TestCase):
                 self.assertEqual(result['decision'], 'extension_required')
 
     def test_provider_inventory_rejects_unapproved_files_symlinks_and_changed_bytes(self):
-        provider = self.root/'provider'; shutil.copytree(ROOT/'skill', provider, ignore=shutil.ignore_patterns('__pycache__'))
+        provider = self.root/'provider'; shutil.copytree(ROOT/'skill', provider, ignore=shutil.ignore_patterns('__pycache__', '.claude', '.agents'))
         value = actual_policy(self.root, provider_root=provider)
         approved = policy.compile_policy(value, trusted_policy_sha256=policy.digest(value), selection=selection(value))
         consumer.provider_inventory(approved)
@@ -133,7 +133,7 @@ class ConsumerTests(TestCase):
 
     def test_mutable_provider_filesystem_stops_before_provider_import(self):
         from tools.qualification import application_owner_consumer_worker as worker
-        provider = self.root/'provider'; shutil.copytree(ROOT/'skill', provider, ignore=shutil.ignore_patterns('__pycache__'))
+        provider = self.root/'provider'; shutil.copytree(ROOT/'skill', provider, ignore=shutil.ignore_patterns('__pycache__', '.claude', '.agents'))
         if os.statvfs(provider).f_flag & os.ST_RDONLY:self.skipTest('Requires a writable temporary filesystem')
         value = actual_policy(self.root, provider_root=provider)
         approved = policy.compile_policy(value, trusted_policy_sha256=policy.digest(value), selection=selection(value))

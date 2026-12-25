@@ -145,8 +145,10 @@ python3 SKILL_DIR/scripts/pi_lab.py experiment-report --experiment EXPERIMENT
   [application](examples/application-baseline/README.md) or [integration](examples/integration-baseline/README.md)
   example and follow its configure commands. Never guess an image digest.
 - A changed project, runner or configuration needs a new experiment. Never pick the best attempt or change a
-  scorer after you see results: the first attempt stays the primary one.
+  scorer after you see results: the first attempt stays primary, unless it was blocked before its agent started.
+- Under `bridge`, agents can find public solutions online: see [EXPERIMENTS.md](references/EXPERIMENTS.md).
 - Trials keep their run folders in `EXPERIMENT/runs/`: give one to `status --run`, which does not find them itself.
+- `experiment-run` exits 2 with `paused_by` when the server is down or the lease busy: then use `experiment-resume`.
 - Exit 0 of `experiment-run` means collection ended, failed trials included. Read `comparison.json`,
   `trials.jsonl` and the linked results. Rates count every planned trial; report missing, retried and assisted ones
   apart. A tiny sample shows no improvement.

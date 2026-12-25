@@ -779,7 +779,7 @@ class RefusalTests(unittest.TestCase):
                     self.blocked(argv, 'feature-conflict')
 
     def test_private_execution_kinds_and_native_budgets_conflict(self):
-        for name in ('_indexed_session', '_parallel_session', '_experiment_root', '_indexed_plan_selection'):
+        for name in ('_indexed_session', '_parallel_session', '_indexed_plan_selection'):
             with self.subTest(owner=name), self.assertRaises(lab.LabError) as caught:
                 egress.admit(lab, session_args(**{name: object()}), endpoint())
             self.assertEqual(caught.exception.reason, 'feature-conflict')
@@ -789,10 +789,20 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(caught.exception.reason, 'feature-conflict')
         self.assertEqual(egress.admit(lab, session_args(), endpoint(), {'agents': [{'name': 'dev'}]})['mode'], egress.MODE)
 
-    def test_experiment_definitions_cannot_select_the_mode_or_the_host_network(self):
+    def test_only_serial_experiments_without_native_budgets_select_the_mode_and_none_the_host_network(self):
+        self.assertIsNone(egress.experiment_network(lab, egress.MODE, 1))
         with self.assertRaises(lab.LabError) as caught:
-            egress.experiment_network(lab, egress.MODE)
+            egress.experiment_network(lab, egress.MODE, 2)
         self.assertEqual(caught.exception.reason, 'feature-conflict')
+        egress.experiment_stages(lab, egress.MODE, {'agents': [{'name': 'dev'}]})
+        egress.experiment_stages(lab, 'bridge', {'agents': [{'name': 'dev', 'max_tool_calls': 5}]})
+        with self.assertRaises(lab.LabError) as caught:
+            egress.experiment_stages(lab, egress.MODE, {'agents': [{'name': 'dev', 'max_tool_calls': 5}]})
+        self.assertEqual(caught.exception.reason, 'feature-conflict')
+        # A trial is a plain run with a frozen network: admitted, unless it is also one of the kinds with own networks.
+        self.assertEqual(egress.admit(lab, session_args(_experiment_root='/tmp/e'), endpoint())['mode'], egress.MODE)
+        with self.assertRaises(lab.LabError):
+            egress.admit(lab, session_args(_experiment_root='/tmp/e', compiled_plan='p'), endpoint())
         with self.assertRaises(lab.LabError) as caught:
             egress.experiment_network(lab, 'host')
         self.assertEqual(caught.exception.reason, 'network-mode-refused')
@@ -801,12 +811,14 @@ class RefusalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             top = Path(td)
             lab.save(top / 'resources.json', {})
-            definition = {'schema': 1, 'name': 'e', 'baseline': 'a', 'repetitions': 1, 'cases': [], 'variants': [],
+            definition = {'schema': 2, 'name': 'e', 'baseline': 'a', 'repetitions': 1, 'cases': [], 'variants': [], 'concurrency': {},
                           'budgets': {}, 'policies': {},
                           'execution': {'image': IMAGE, 'platform': 'linux/arm64', 'resources': 'resources.json',
                                         'network': egress.MODE}}
             lab.save(top / 'experiment.json', definition)
-            with mock.patch.object(experiments, 'budget', return_value={}), self.assertRaises(lab.LabError) as caught:
+            with mock.patch.object(experiments, 'budget', return_value={}), \
+                    mock.patch.object(experiments.parallel_contract, 'validate', return_value={}), \
+                    self.assertRaises(lab.LabError) as caught:
                 experiments.validate(top / 'experiment.json', lab)
             self.assertEqual(caught.exception.reason, 'feature-conflict')
 

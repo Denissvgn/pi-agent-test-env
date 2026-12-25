@@ -158,7 +158,7 @@ def _collect_indexed(root,metadata,matrix,work,lab,registry,pool,session,cohort,
         return parallel_engine.collect(root,metadata,matrix,work,lab,registry,pool,session,private,factory,cleanup)
 
 
-def execute(root,lab,session=None,resume=False,retry_trial=None):
+def execute(root,lab,session=None,resume=False,retry_trial=None,lock_wait_seconds=0):
     if type(resume) is not bool:raise ParallelError('Application resume must be explicit')
     root=Path(root).absolute()
     descriptor=application_preparation._directory(root);os.close(descriptor)
@@ -175,7 +175,7 @@ def execute(root,lab,session=None,resume=False,retry_trial=None):
         if any(experiments.attempt_intents(root,cell) for cell in matrix['cells']) and not resume:
             raise ParallelError('Existing application attempts require explicit resume')
         work,halted=_work(root,metadata,matrix,previous,resume,retry_trial,before_reconcile=resume)
-        if not work and not resume:return {'schema':schema,'status':'halted' if halted else 'completed','planned':len(matrix['cells']),'completed_this_call':0,'exit_code':1 if halted else 0}
+        if not work and not resume:return {'schema':schema,'status':'halted' if halted else 'completed','planned':len(matrix['cells']),'completed_this_call':0,**experiments.call_counts(),'exit_code':1 if halted else 0}
         if any(cell.get('compiled_plan')!=cell.get('plan') for cell in work):raise ParallelError('Application dispatch must use exact final IR artifact')
         private=application_experiments.admit_work(root,metadata,work,lab,session)
         if type(private) is not dict or set(private)!={'authorities_by_trial','keys','redaction_values'}:raise ParallelError('Private application admission unavailable')
@@ -199,14 +199,14 @@ def execute(root,lab,session=None,resume=False,retry_trial=None):
             refs.update(spec['endpoint']['api_key_env'] for spec in specs.values())
             nonce=next(format(number,'064x') for number in range(1025) if format(number,'064x') not in corpus)
             _bounded([*corpus,nonce])  # One same-size delegated token per trial.
-        with resources.admission_lock(args.lock_file,args.lock_wait_seconds) as registry:
+        with resources.admission_lock(args.lock_file,lock_wait_seconds) as registry:
             registry.command=lambda argv:lab.command(argv,timeout=15,required=False)
             if schema==3:registry.binding={**registry.binding,'indexed_host_generation':2}
             _pending_helpers(registry)
             if resume:
                 experiments.reconcile(root,metadata,matrix,lab,cleanup=_recovery(registry,metadata))
                 work,halted=_work(root,metadata,matrix,experiments.controller_state(root),True,retry_trial)
-                if not work:return {'schema':schema,'status':'halted' if halted else 'completed','planned':len(matrix['cells']),'completed_this_call':0,'exit_code':1 if halted else 0}
+                if not work:return {'schema':schema,'status':'halted' if halted else 'completed','planned':len(matrix['cells']),'completed_this_call':0,**experiments.call_counts(),'exit_code':1 if halted else 0}
                 if set(cell['trial_id'] for cell in work)!=set(specs):raise ParallelError('Reconciled work changed; explicit fresh admission required')
             cohort=ApplicationCohort(root,metadata,matrix,work,lab,args,registry,authorities_by_trial=specs,
                 redaction_values=corpus,per_trial_redaction={trial:[] for trial in specs})

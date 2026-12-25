@@ -26,7 +26,7 @@ sys.path.insert(0, str(TOOLS))
 import release_files  # noqa: E402  (tools/release_files.py)
 
 ENV = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}
-IGNORED = shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store')
+IGNORED = shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store', '.claude', '.agents')
 
 
 def run(script: str, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:

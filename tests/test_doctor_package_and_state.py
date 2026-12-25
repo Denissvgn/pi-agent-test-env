@@ -367,7 +367,7 @@ class PackageDoctorTests(unittest.TestCase):
     def extracted_package(self) -> Path:
         """A release archive built by the exporter from a copy whose manifest is regenerated, then extracted."""
         source = self.temp / 'source/pi-agent-test-env'
-        shutil.copytree(SKILL, source, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store'))
+        shutil.copytree(SKILL, source, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store', '.claude', '.agents'))
         export_skill.update_manifest(source)
         archive = export_skill.build_universal_zip(source, self.temp / 'pi-agent-test-env.zip')
         with zipfile.ZipFile(archive) as zf:
@@ -416,7 +416,7 @@ class PackageDoctorTests(unittest.TestCase):
         """A copy shaped like this project's checkout (skill/ with .git and tools/check_package.py beside it), made here: the
         repository around the tests may be an export without .git, which is no checkout."""
         root = self.temp / 'checkout'
-        shutil.copytree(SKILL, root / 'skill', ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store'))
+        shutil.copytree(SKILL, root / 'skill', ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store', '.claude', '.agents'))
         (root / '.git').mkdir()
         (root / 'tools').mkdir()
         (root / 'tools/check_package.py').write_text('')
