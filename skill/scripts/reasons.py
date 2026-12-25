@@ -635,7 +635,8 @@ TABLE = (
     Reason('check-shell-syntax', CONFIGURATION,
            'A --check value needs a shell, which checks never use.',
            ('Pass one program and its arguments, or repeat --check for several commands; put pipes '
-            'and redirects in a script.')),
+            'and redirects in a script, and variables and wildcards in single quotes to pass them on '
+            'literally.')),
     Reason('output-exists', CONFIGURATION,
            'The output file already exists and is not overwritten.',
            'Choose another --output or remove the existing file.'),

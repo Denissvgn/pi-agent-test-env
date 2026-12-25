@@ -619,6 +619,41 @@ def get_capabilities_manifest(task: dict,cwd: str) -> str:
             '==========================================\n\n')
 
 
+PROTECTED_NAMES = 50
+PROTECTED_CHARACTERS = 4000
+
+
+def protection_notice(protected, access: str) -> str:
+    """Tell the agent which paths are protected, and that other tests are not.
+
+    Without the list an agent can take every existing test for a protected one and leave tests that
+    contradict the task failing. `protected` is the stage's list: the declared paths, then the targets
+    of links below them. None means that the stage record does not say. Names are quoted, since a
+    project can hold any file name, and the list is bounded, since there can be thousands of targets.
+    """
+    criteria = 'Do not modify the acceptance criteria. '
+    if type(protected) is not list or not all(type(name) is str for name in protected):
+        return 'Do not modify protected tests or acceptance criteria. '
+    others = ('' if access == 'ro' else
+              'You may update {} existing tests when the task changes the behavior they describe. ')
+    if not protected:
+        return 'This plan has no protected paths. ' + others.format('the') + criteria
+    names, size = [], 0
+    for name in dict.fromkeys(protected):
+        quoted = json.dumps(name, ensure_ascii=not name.isprintable())
+        if len(names) == PROTECTED_NAMES or size + len(quoted) > PROTECTED_CHARACTERS:
+            break
+        names.append(quoted)
+        size += len(quoted)
+    rest = len(dict.fromkeys(protected)) - len(names)
+    text = 'Do not modify these protected paths of the project or anything below them: ' + ', '.join(names)
+    if rest:
+        # The rest cannot be named, so nothing here may call the other tests free to change.
+        return text + (f' and {rest} more that are not listed here. Before you change an existing test, assume '
+                       'that it is protected unless the task says otherwise. ') + criteria
+    return text + '. ' + others.format('other') + criteria
+
+
 def control_dirs() -> tuple[Path, Path]:
     # Never discover controls through a child-writable project alias.
     base = Path('/opt/pi-control')
@@ -817,7 +852,9 @@ def agent(config, task):
         'model endpoint. Do not weaken container or browser isolation. Use real available tools and '
         'run the required tests; do not mock the model, fabricate traces, or call an unrun test passed. '
         'If blocked, describe the exact command, exit status and missing prerequisite. '
-        'Do not modify protected tests or acceptance criteria. Final answer: changes, executed tests, '
+        + protection_notice(directive_context().get('protected_paths'),
+                            os.environ.get('PI_LAB_STAGE_ACCESS', task.get('access', 'unknown'))) +
+        'Final answer: changes, executed tests, '
         'results, and unresolved limitations.\n\n' + task['prompt']
     )
 

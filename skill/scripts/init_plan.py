@@ -28,6 +28,9 @@ DEFAULT_CHECKS = {
 PYTHON_CHECK = ['python3', '/opt/pi-lab/verify-unittest.py', '--start-dir', 'tests']
 AGENT_FIELDS = ('tools', 'require_tools', 'access', 'timeout_seconds', 'max_turns', 'max_total_tokens')
 SHELL_OPERATORS = '|&;<>()'
+# What makes a $ more than a literal dollar sign; $'...' and $"..." only count outside quotes.
+VARIABLE = r'[A-Za-z0-9_{@*#?$!-]'
+VARIABLE_UNQUOTED = r'[A-Za-z0-9_{@*#?$!\'"-]'
 
 
 def register(subparsers):
@@ -74,31 +77,62 @@ def default_check(project: Path, kind: str):
 
 
 def split_check(text: str) -> list[str]:
-    """Split a check into arguments as a shell would quote them, without a shell."""
+    """Split a check into the arguments a POSIX shell would pass, without a shell.
+
+    What a shell would replace (a variable, a wildcard, a leading ~) or drop (a comment) is refused
+    unless it is quoted: passed on literally, the check could test something other than intended."""
     if not isinstance(text, str) or not text.strip():
         raise LabError('--check needs a command', 'check-invalid')
+    arguments = []
+    word = None  # None between words; '' is an empty quoted argument
     quote = None
+    bracket = False
     index = 0
     while index < len(text):
         char = text[index]
+        after = text[index + 1:index + 2]
+        index += 1
         if quote == "'":
-            quote = None if char == "'" else quote
-        elif char == '\\':
-            index += 1
-        elif quote == '"':
-            if char == '"':
+            if char == "'":
                 quote = None
-            elif char == '`' or text.startswith('$(', index):
-                raise _shell_error(text)
+            else:
+                word += char
+        elif char == '\\':
+            if not after:
+                raise _invalid_check(text, 'No escaped character')
+            index += 1
+            if after == '\n':
+                continue  # a line continuation: both characters go
+            # Between double quotes a backslash only escapes these; before others it is kept.
+            word = (word or '') + (char if quote and after not in '$`"\\' else '') + after
+        elif quote and char == '"':
+            quote = None
+        elif char == '`' or char == '$' and after == '(':
+            raise _shell_error(text)
+        elif char == '$' and re.match(VARIABLE if quote else VARIABLE_UNQUOTED, after):
+            raise _expansion_error(text, 'a variable')
+        elif quote:
+            word += char
         elif char in '\'"':
             quote = char
-        elif char in SHELL_OPERATORS or char in '`\n\r' or text.startswith('$(', index):
+            word = word or ''
+        elif char in SHELL_OPERATORS or char in '\n\r':
             raise _shell_error(text)
-        index += 1
-    try:
-        arguments = shlex.split(text)
-    except ValueError as exc:
-        raise LabError(f'--check {text!r} is not a valid command: {exc}', 'check-invalid') from None
+        elif char in ' \t':
+            if word is not None:
+                arguments.append(word)
+            word, bracket = None, False
+        elif char in '*?' or char == ']' and bracket:
+            raise _expansion_error(text, 'a wildcard')
+        elif word is None and char in '~#':
+            raise _expansion_error(text, 'a home directory (~)' if char == '~' else 'a comment (#)')
+        else:
+            bracket = bracket or char == '['
+            word = (word or '') + char
+    if quote:
+        raise _invalid_check(text, 'No closing quotation')
+    if word is not None:
+        arguments.append(word)
     if not arguments:
         raise LabError('--check needs a command', 'check-invalid')
     if re.match(r'[A-Za-z_][A-Za-z0-9_]*=', arguments[0]):
@@ -107,10 +141,20 @@ def split_check(text: str) -> list[str]:
     return arguments
 
 
+def _invalid_check(text, why):
+    return LabError(f'--check {text!r} is not a valid command: {why}', 'check-invalid')
+
+
 def _shell_error(text):
     return LabError(f'--check {text!r} contains a shell operator (a pipe, redirect, list, substitution or '
                     'subshell); checks are never run through a shell. Pass one program and its arguments, '
                     'or repeat --check for several commands', 'check-shell-syntax')
+
+
+def _expansion_error(text, what):
+    return LabError(f'--check {text!r} contains {what} that only a shell would process; checks are never run '
+                    'through a shell. Put the argument in single quotes to pass it on literally, or put the '
+                    'command in a script', 'check-shell-syntax')
 
 
 def read_task(args, project: Path):
