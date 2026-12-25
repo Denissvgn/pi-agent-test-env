@@ -123,7 +123,7 @@ def split_check(text: str) -> list[str]:
             if word is not None:
                 arguments.append(word)
             word, bracket = None, None
-        elif char in '*?' or char == ']' and bracket is not None and text[bracket + 1:index - 1] not in ('', '!', '^'):
+        elif char in '*?' or char == ']' and bracket is not None and text[bracket + 1:index - 1] not in ('', '!'):
             raise _expansion_error(text, 'a wildcard')
         elif word is None and char in '~#':
             raise _expansion_error(text, 'a home directory (~)' if char == '~' else 'a comment (#)')

@@ -373,7 +373,7 @@ The built-in prompt names them, with the targets of links below them that the ru
 recorded (none with `--in-place`). It tells an agent with write access that it may update
 other existing tests when the task changes the behavior they describe, so protect every
 test that an agent must not touch. At most 50 names or 4,000 characters are listed; when
-there are more, the prompt says how many are missing and to assume that an existing test
+there are more, the prompt says that names are missing and to assume that an existing test
 is protected.
 An agent/check `cwd` is relative to `/workspace`, defaults to `.`, and must already
 exist. It is a convenience, not a subdirectory sandbox; a read-write agent still

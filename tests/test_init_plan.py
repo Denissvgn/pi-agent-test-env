@@ -223,7 +223,7 @@ class InitPlanTests(unittest.TestCase):
 
     def test_what_a_shell_would_replace_or_drop_is_refused(self):
         for text in ('echo $HOME', 'echo "$HOME"', 'echo a${HOME}b', 'echo "$1"', 'echo $?', 'echo $$', "echo $'a'",
-                     'echo $"a"', 'ls *.py', 'ls a?', 'ls [ab].py', 'ls a"b"*', 'ls []a]', 'ls [[a]',
+                     'echo $"a"', 'ls *.py', 'ls a?', 'ls [ab].py', 'ls a"b"*', 'ls []a]', 'ls [[a]', 'ls [^]',
                      'echo $\\\nHOME', 'echo "$\\\n\\\nHOME"', 'ls ~/x', '~/bin/check', 'pytest # all'):
             with self.subTest(text=text):
                 with self.assertRaises(pi_lab.LabError) as caught:
