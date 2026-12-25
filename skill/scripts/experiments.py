@@ -176,6 +176,7 @@ def validate(path,lab,endpoint_path=None,catalog=None,*,secrets_dir=None,recorde
                                '`env discover`, let the user choose a model, and `env save`.')
         selected=input_path(base,variant['endpoint']) if variant.get('endpoint') else Path(endpoint_path or lab_env.endpoint_path())
         templates=[];endpoint=lab.load_endpoint(selected,recorded=recorded_endpoints,templates=templates)
+        egress.experiment_endpoint(lab,execution['network'],endpoint)
         suffix=variant.get('prompt_suffix','')
         if not isinstance(suffix,str) or len(suffix.encode())>8192:raise ExperimentError('Variant prompt_suffix must be at most 8 KiB')
         profile=agent_profiles.load(input_path(base,variant['agent_profile'])) if variant.get('agent_profile') else agent_profiles.builtin()
@@ -578,7 +579,7 @@ def sealed_result(root,intent):
 
 
 # A trial that ends for one of these before its agent started says nothing about the trial, and the next one would end the same way.
-PAUSE_REASONS=('endpoint-unreachable','host-admission-busy')
+PAUSE_REASONS=('endpoint-unreachable','endpoint-error','host-admission-busy')
 
 
 def blocked_before_agent(result):
@@ -606,6 +607,8 @@ def cleanup_known(root,intent,result):
         proof=read_json(recovery)
         if proof.get('run_id')==intent['run_id'] and proof.get('attempt_id')==intent['attempt_id'] and proof.get('cleanup_confirmed') is True:return True
     if result['termination']['reason']=='cleanup_error':return False
+    # The relay and network of endpoint-only mode; recovery removes them through the registry of the host lease.
+    if ((result.get('network') or {}).get('cleanup') or {}).get('confirmed') is False:return False
     if result.get('infrastructure',{}).get('phase')=='image' and result['infrastructure']['status']=='failed':return False
     run=Path(root)/'runs'/intent['run_id']
     for path in (run/'image-probes').glob('*.json'):

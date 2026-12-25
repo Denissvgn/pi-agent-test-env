@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+from pathlib import Path
 import unittest
 from unittest import mock
 
@@ -81,7 +82,8 @@ class OutageTests(ControlledFixture):
         failed = {'status': 'FAIL', 'invocation': {'status': 'invalid', 'attempted_stages': 1}, 'agents': []}
         launched = {**blocked, 'invocation': {'status': 'not_started', 'attempted_stages': 1}}
         passed = {'status': 'PASS', 'invocation': {'status': 'verified', 'attempted_stages': 1}, 'agents': [{}]}
-        for results, wanted in (([], 0), ([failed, passed], 0), ([launched, passed], 0), ([blocked, failed, passed], 1),
+        interrupted = {**blocked, 'status': 'INTERRUPTED'}
+        for results, wanted in (([], 0), ([interrupted, passed], 0), ([failed, passed], 0), ([launched, passed], 0), ([blocked, failed, passed], 1),
                                 ([blocked, blocked, passed], 2), ([blocked, blocked], 0), ([blocked, None], 1), ([None, passed], 0)):
             with self.subTest(results=results):
                 self.assertEqual(experiments.primary_index(results), wanted)
@@ -128,6 +130,66 @@ class OutageTests(ControlledFixture):
         with self.assertRaises(lab.LabError) as caught:
             self.validate()
         self.assertEqual(caught.exception.reason, 'feature-conflict')
+
+    def test_an_endpoint_that_cannot_be_relayed_is_refused_at_validation(self):
+        self.definition['execution']['network'] = 'endpoint-only'
+        for base in ('http://127.0.0.1:1/v1', 'http://localhost:1/v1', 'https://192.0.2.1/v1'):
+            self.write('endpoint.json', {**self.endpoint, 'base_url': base})
+            with self.subTest(base=base), self.assertRaises(lab.LabError) as caught:
+                self.validate(self.definition)
+            self.assertEqual(caught.exception.reason, 'egress-route-unsupported')
+
+    def test_an_unconfirmed_relay_removal_blocks_until_the_recovery(self):
+        self.prepare()
+        root = self.root / 'prepared'
+        base = self.controlled_runner([])
+        def run(args, initial_record):
+            initial_record['network'] = {'mode': 'endpoint-only', 'cleanup': {'confirmed': False}}
+            return base(args, initial_record)
+        result = experiments.execute(root, lab, runner=run)
+        self.assertEqual((result['status'], result['completed_this_call'], result['exit_code']), ('blocked', 1, 2))
+        cleanup = mock.Mock(return_value=[{'cleanup': 'synthetic_confirmed'}])
+        resumed = experiments.execute(root, lab, resume=True, runner=self.runner([]), cleanup=cleanup)
+        cleanup.assert_called_once()
+        self.assertEqual((resumed['status'], resumed['completed_this_call']), ('completed', 3))
+
+    def test_a_failure_after_the_agent_started_does_not_pause(self):
+        self.prepare()
+        base = self.controlled_runner([])
+        def run(args, initial_record):
+            initial_record['infrastructure']['reason'] = 'endpoint-unreachable'
+            return base(args, initial_record)
+        self.assertEqual(experiments.execute(self.root / 'prepared', lab, runner=run)['completed_this_call'], 4)
+
+    def test_the_image_check_and_the_recovery_wait_for_the_lease(self):
+        self.prepare()
+        root = self.root / 'prepared'
+        class Asked(Exception):
+            pass
+        with mock.patch.object(experiments.platform, 'machine', return_value='arm64'), \
+                mock.patch.object(experiments.resources, 'admission_lock', side_effect=Asked) as lock:
+            with self.assertRaises(Asked):
+                experiments.execute(root, lab, lock_wait_seconds=13)
+            self.assertEqual(lock.call_args.args[1], 13)
+            metadata, matrix = experiments.verify(root, lab)
+            experiments.reserve_attempt(root, metadata, matrix['cells'][0])
+            with self.assertRaises(Asked):
+                experiments.reconcile(root, metadata, matrix, lab, None, 14)
+            self.assertEqual(lock.call_args.args[1], 14)
+
+    def test_every_parallel_executor_waits_for_the_lease(self):
+        import ast
+        for name in ('parallel_execution', 'indexed_parallel', 'application_parallel_execution'):
+            tree = ast.parse((Path(experiments.__file__).parent / (name + '.py')).read_text())
+            waits = [ast.unparse(node.args[1]) for node in ast.walk(tree)
+                     if isinstance(node, ast.Call) and ast.unparse(node.func) == 'resources.admission_lock']
+            self.assertEqual(waits, ['lock_wait_seconds'], name)
+
+    def test_call_counts(self):
+        blocked = {'status': 'BLOCKED', 'invocation': {'status': 'not_started', 'attempted_stages': 0}, 'agents': []}
+        started = {'status': 'BLOCKED', 'invocation': {'status': 'invalid', 'attempted_stages': 1}, 'agents': []}
+        self.assertEqual(experiments.call_counts([blocked, started, {'status': 'PASS'}]),
+                         {'passed_this_call': 1, 'blocked_this_call': 2, 'agent_not_started_this_call': 1})
 
 
 class ComparisonTests(unittest.TestCase):

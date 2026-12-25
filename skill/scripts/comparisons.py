@@ -96,7 +96,7 @@ def summarize_group(rows,expected):
             'assisted_primaries':sum(bool(r and r.get('assistance',{}).get('status')=='assisted') for _,r,_ in primary),
             'retries':sum(max(0,len(row['attempts'])-1) for row in rows),'attempts':len(all_attempts)}
     replaced=sum(bool(row['attempts']) and row['primary_attempt_id']!=row['attempts'][0]['attempt_id'] for row in rows)
-    if replaced:counts['blocked_attempts_replaced']=replaced # Only then, so that every other report keeps its bytes.
+    if replaced:counts['blocked_attempts_replaced']=replaced # Only then, so that the counts of every other report stay as they were.
     counts['not_started']=counts['planned']-counts['started'];counts['incomplete']=counts['started']-counts['completed']
     counts['unscorable']=counts['planned']-counts['scorable'];counts['completed_unscorable']=counts['completed']-counts['scorable']
     counts['ineligible']=counts['planned']-counts['eligible']

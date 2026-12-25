@@ -137,8 +137,14 @@ def experiment_network(lab, value, schema=1):
         raise _blocker(lab, 'Experiment commands cannot use the host network', 'network-mode-refused')
 
 
+def experiment_endpoint(lab, value, endpoint):
+    """Refuse at validation an endpoint that no trial could reach through the relay."""
+    if value == MODE:
+        route(lab, endpoint)
+
+
 def experiment_stages(lab, value, plan):
-    """Refuse at validation what every trial of the frozen matrix would be refused for."""
+    """Refuse at validation native tool budgets, which every trial would be refused for."""
     if value == MODE and any(NATIVE_BUDGET_FIELDS & set(task) for task in plan['agents']):
         raise _blocker(lab, 'An experiment with native tool budgets cannot use the endpoint-only network mode',
                        'feature-conflict')

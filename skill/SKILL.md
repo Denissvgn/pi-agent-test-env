@@ -148,7 +148,7 @@ python3 SKILL_DIR/scripts/pi_lab.py experiment-report --experiment EXPERIMENT
   scorer after you see results: the first attempt stays primary, unless it was blocked before its agent started.
 - Under `bridge`, agents can find public solutions online: see [EXPERIMENTS.md](references/EXPERIMENTS.md).
 - Trials keep their run folders in `EXPERIMENT/runs/`: give one to `status --run`, which does not find them itself.
-- `experiment-run` exits 2 with `paused_by` when the server is down or the lease busy: then use `experiment-resume`.
+- `experiment-run` exits 2 with `paused_by` on an outage or a busy lease: use `experiment-resume --retry-trial UUID`.
 - Exit 0 of `experiment-run` means collection ended, failed trials included. Read `comparison.json`,
   `trials.jsonl` and the linked results. Rates count every planned trial; report missing, retried and assisted ones
   apart. A tiny sample shows no improvement.

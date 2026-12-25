@@ -794,6 +794,8 @@ class RefusalTests(unittest.TestCase):
         with self.assertRaises(lab.LabError) as caught:
             egress.experiment_network(lab, egress.MODE, 2)
         self.assertEqual(caught.exception.reason, 'feature-conflict')
+        with self.assertRaises(lab.LabError):
+            egress.experiment_network(lab, egress.MODE, 3)
         egress.experiment_stages(lab, egress.MODE, {'agents': [{'name': 'dev'}]})
         egress.experiment_stages(lab, 'bridge', {'agents': [{'name': 'dev', 'max_tool_calls': 5}]})
         with self.assertRaises(lab.LabError) as caught:

@@ -118,10 +118,11 @@ trials of this call: `passed_this_call`, `blocked_this_call` and `agent_not_star
 blocked ones without any agent output.
 
 A serial collection pauses when a trial is blocked before its agent started because the model
-endpoint cannot be reached (`endpoint-unreachable`) or because another operation holds the host
+endpoint cannot be reached (`endpoint-unreachable`), answers with an HTTP error (`endpoint-error`), or because another operation holds the host
 lease (`host-admission-busy`), also under `continue`: the later trials would fail the same way. It returns
 `blocked`/2 and names the reason in `paused_by`; the remaining cells stay pending for
-`experiment-resume`. Retry the blocked trial with `--retry-trial`. Parallel collections do not pause.
+`experiment-resume`. The blocked trial is not repeated by itself: retry it with
+`--retry-trial TRIAL_UUID`, which needs `max_attempts` above 1, so set 2 or 3 in the definition. Parallel collections do not pause.
 
 `experiment-run` and `experiment-resume` accept `--lock-wait-seconds N` (0 to 3600, default 0). A
 serial experiment takes the host lease separately for the image check and for each trial, and waits up to N
