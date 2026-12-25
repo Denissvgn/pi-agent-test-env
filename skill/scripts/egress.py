@@ -89,11 +89,16 @@ def _host_mode(value):
     return value == 'host' or (isinstance(value, str) and value.startswith('container:'))
 
 
-def _self_managed(args):
+def _own_networks(args):
     """Execution kinds that create and own their networks."""
     return bool(getattr(args, 'inference_env', None) or getattr(args, '_indexed_plan_selection', False)
                 or getattr(args, '_indexed_session', None) or getattr(args, '_parallel_session', None)
-                or getattr(args, 'compiled_plan', None) or getattr(args, '_experiment_root', None))
+                or getattr(args, 'compiled_plan', None))
+
+
+def _self_managed(args):
+    """Those kinds and every trial of an experiment, whose network name is frozen."""
+    return _own_networks(args) or bool(getattr(args, '_experiment_root', None))
 
 
 def _indexed_plan(args):
@@ -118,17 +123,31 @@ def validate_request(lab, args):
     if not isinstance(mode, str) or re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', mode) is None:
         raise _blocker(lab, '--network must be none, bridge, endpoint-only or a Docker network name',
                        'network-mode-refused')
-    if mode == MODE and (_self_managed(args) or _indexed_plan(args)):
-        raise _blocker(lab, '--network endpoint-only cannot be combined with experiment commands, --inference-env, '
+    if mode == MODE and (_own_networks(args) or _indexed_plan(args)):
+        raise _blocker(lab, '--network endpoint-only cannot be combined with --inference-env, '
                             'indexed or parallel execution or a compiled application plan', 'feature-conflict')
 
 
-def experiment_network(lab, value):
-    """Experiment definitions freeze a network name; they cannot select these modes."""
-    if value == MODE:
-        raise _blocker(lab, 'Experiment commands cannot use the endpoint-only network mode', 'feature-conflict')
+def experiment_network(lab, value, schema=1):
+    """Experiment definitions freeze a network name. Only serial direct trials (schema 1) are plain runs."""
+    if value == MODE and schema != 1:
+        raise _blocker(lab, 'Only a serial experiment with direct endpoints (schema 1) can use the endpoint-only '
+                            'network mode', 'feature-conflict')
     if _host_mode(value):
         raise _blocker(lab, 'Experiment commands cannot use the host network', 'network-mode-refused')
+
+
+def experiment_endpoint(lab, value, endpoint):
+    """Refuse at validation an endpoint that no trial could reach through the relay."""
+    if value == MODE:
+        route(lab, endpoint)
+
+
+def experiment_stages(lab, value, plan):
+    """Refuse at validation native tool budgets, which every trial would be refused for."""
+    if value == MODE and any(NATIVE_BUDGET_FIELDS & set(task) for task in plan['agents']):
+        raise _blocker(lab, 'An experiment with native tool budgets cannot use the endpoint-only network mode',
+                       'feature-conflict')
 
 
 def route(lab, endpoint):

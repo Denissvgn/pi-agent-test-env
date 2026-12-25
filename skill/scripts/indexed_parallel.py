@@ -43,7 +43,7 @@ class RemoteSession:
     def release_segment(self):self.remote.call('indexed-release',cleanup=True)
 
 
-def execute(root,lab,session=None,resume=False,retry_trial=None):
+def execute(root,lab,session=None,resume=False,retry_trial=None,lock_wait_seconds=0):
     root=Path(root).resolve()
     with experiments.controller_lock(root):
         metadata,matrix=experiments.verify(root,lab);previous=experiments.controller_state(root)
@@ -51,7 +51,7 @@ def execute(root,lab,session=None,resume=False,retry_trial=None):
         if (metadata['runner_content_sha256']!=provenance.execution({}, {},lab.ROOT)['runner_content_sha256']
             or metadata['prepared_root']!=str(root.resolve()) or metadata['release_contracts']!=release_contracts.snapshot()):raise IndexedError('environment-configuration-changed')
         args=experiments.trial_args(root,metadata,matrix['cells'][0],lab,session);args._indexed_bindings=None
-        with resources.admission_lock(args.lock_file,args.lock_wait_seconds) as registry:
+        with resources.admission_lock(args.lock_file,lock_wait_seconds) as registry:
             registry.command=lambda argv:lab.command(argv,timeout=15,required=False)
             registry.binding={'indexed_host_generation':2}
             if resume:
@@ -66,7 +66,7 @@ def execute(root,lab,session=None,resume=False,retry_trial=None):
                 attempts=experiments.attempt_intents(root,cell)
                 if not attempts or len(attempts)>=metadata['policies']['max_attempts'] or experiments.sealed_result(root,attempts[-1])['status']=='PASS':raise IndexedError('selection-conflict')
                 work.insert(0,cell)
-            if not work:return {'schema':3,'status':'halted' if halted else 'completed','exit_code':1 if halted else 0,'completed_this_call':0,'planned':len(matrix['cells'])}
+            if not work:return {'schema':3,'status':'halted' if halted else 'completed','exit_code':1 if halted else 0,'completed_this_call':0,**experiments.call_counts(),'planned':len(matrix['cells'])}
             catalog=Catalog(lab.normalize_endpoint,metadata['catalog_root'],metadata['credential_store'])
             catalog.outside(lab.ROOT,root,*[root/c['source'] for c in work])
             bindings={c['trial_id']:experiments.read_json(root/c['inference_bindings']) for c in work}

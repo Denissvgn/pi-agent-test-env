@@ -38,9 +38,11 @@ values. Names are display labels. The containment relationships are:
 - `experiment_id` → `trial_id`: one intended case/variant/repetition cell, including
   cells never executed. Store `case_id`, `variant_id`, zero-based `repetition` and
   the immutable `configuration_digest` in the matrix.
-- `trial_id` → `attempt_id`: `attempt_index` starts at 1. The first attempt is
-  primary; an explicitly authorized fresh retry has `retry_of_attempt_id`, index
-  2 or higher and a new snapshot/session. It never replaces attempt 1. Standalone
+- `trial_id` → `attempt_id`: `attempt_index` starts at 1. An
+  explicitly authorized fresh retry has `retry_of_attempt_id`, index 2 or higher and a new
+  snapshot/session. The primary attempt is the first one that was not blocked before its agent
+  started, or attempt 1 if all were; read `primary_attempt_id` instead of assuming index 1. No
+  other retry replaces it. Standalone
   schema-1 execution has null experiment/trial fields, not fabricated trial data.
   Authorizing a fresh retry alone does not mark it assisted; changed prompts,
   steering, patches or budget changes do. A configuration change requires a new

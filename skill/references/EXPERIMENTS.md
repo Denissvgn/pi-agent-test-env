@@ -48,10 +48,21 @@ JSON supplies image capability probes; `network` defaults to bridge. Image trust
 and actual architecture/limits remain execution checks, not schema claims. There
 is no image build or alternate model/server fallback in an experiment.
 
+**Agents have internet access under `bridge`.** An agent can find a public repository, download
+the merged fix and pass the hidden tests with it; the trial then scores like any other pass, and only
+its trace shows the lookup. If a task or its solution is public, set `"network": "endpoint-only"`
+in `execution`: agent containers then reach only the model endpoint. This is available for serial
+experiments with direct endpoints (schema 1) without native tool budgets, is
+[experimental](EXPERIMENTAL.md), and starts and proves its own network for every trial; read
+[SECURITY.md](SECURITY.md#network-modes-and-endpoint-only) first. Schema 2 and 3 and application
+experiments accept only `bridge`: for those, use tasks without a public solution or read the traces.
+
 `policies` requires `primary_attempt: first`, `assistance: exclude`,
 `on_failure: continue|stop`, and `max_attempts: 1..3`. Automatic retry and best-result
-selection are unsupported. A successful authorized retry cannot replace the
-primary result or its planned denominator. Preparation alone does not collect a baseline. Explicit retry and resume
+selection are unsupported. The primary result of a trial is its first attempt that was not blocked
+before its agent started. An attempt with `invocation.status: not_started` has no agent output, so
+replacing it selects nothing by result; if every attempt was blocked that way, the first one stays
+primary. No other retry replaces the primary result, and the planned denominator never changes. Preparation alone does not collect a baseline. Explicit retry and resume
 semantics are described below; comparisons remain a separate reporting step.
 
 The output directory must be new and outside all case projects. It contains
@@ -102,7 +113,20 @@ planned cells after known cleanup. `stop` halts at the first non-clean outcome,
 retaining all remaining cells as planned. Uncertain cleanup blocks collection
 regardless of policy. Cancellation stops collection and launches no later trial.
 Collection exit 0 means the matrix finished, not that every trial passed; per-trial
-statuses, scoring and comparison denominators remain independent.
+statuses, scoring and comparison denominators remain independent. The printed summary counts the
+trials of this call: `passed_this_call`, `blocked_this_call` and `agent_not_started_this_call`, the
+blocked ones without any agent output.
+
+A serial collection pauses when a trial is blocked before its agent started because the model
+endpoint cannot be reached (`endpoint-unreachable`), answers with an HTTP error (`endpoint-error`), or because another operation holds the host
+lease (`host-admission-busy`), also under `continue`: the later trials would fail the same way. It returns
+`blocked`/2 and names the reason in `paused_by`; the remaining cells stay pending for
+`experiment-resume`. The blocked trial is not repeated by itself: retry it with
+`--retry-trial TRIAL_UUID`, which needs `max_attempts` above 1, so set 2 or 3 in the definition. Parallel collections do not pause.
+
+`experiment-run` and `experiment-resume` accept `--lock-wait-seconds N` (0 to 3600, default 0). A
+serial experiment takes the host lease separately for the image check and for each trial, and waits up to N
+seconds each time, so another operation can run between two trials. A parallel experiment takes it once.
 
 After reconciliation and cleanup verification, stop policy is reconstructed from
 all validated sealed attempts. Any outcome other than PASS permanently halts
@@ -148,7 +172,7 @@ roles; neither bypasses the other.
 
 `experiment-export --experiment OUT` writes deterministic `trials.jsonl`, ordered
 by the fixed matrix and attempt index. Every planned cell appears, even without an
-attempt/result. Primary attempt remains index 1; retries link to the previous
+attempt/result. `primary_attempt_id` names the primary attempt; retries link to the previous
 attempt and retain new run/attempt IDs. Same unchanged records produce identical
 bytes/hash. Reports are derived from these retained records, not overwritten
 "latest" results. The exported rows dispatch by schema/document type and retain
@@ -182,7 +206,9 @@ Different case oracles are not averaged together. Score spread uses observed min
 max and sample standard deviation; tiny samples imply no significance. Measured
 usage categories and agent end-to-end intervals show observed/missing counts;
 inference seconds stay unknown. Assisted and retry cohorts are separate and can
-overlap; neither changes primary denominators or replaces a failed primary.
+overlap; neither changes primary denominators or replaces a failed primary. A retry that
+became primary because the attempts before it were blocked before their agent started is not in the retry
+cohort; `blocked_attempts_replaced`, present only when there are any, counts such trials, and every attempt stays listed.
 
 Preparation records the runner content identity and expected normalized plan
 hashes. Execution/resume refuse changed runner content or a moved execution

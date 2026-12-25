@@ -83,7 +83,7 @@ def registry_cleanup(registry,metadata):
     return cleanup_abandoned
 
 
-def execute(root,lab,session=None,resume=False,retry_trial=None):
+def execute(root,lab,session=None,resume=False,retry_trial=None,lock_wait_seconds=0):
     root=Path(root).resolve()
     with experiments.controller_lock(root):
         metadata,matrix=experiments.verify(root,lab);previous=experiments.controller_state(root)
@@ -99,7 +99,7 @@ def execute(root,lab,session=None,resume=False,retry_trial=None):
                 approved=lab.load_endpoint(lab_env.require_ready(session))
                 if lab_env.fingerprint_of(approved)!=lab_env.fingerprint_of(lab.load_endpoint(root/cell['endpoint'])):
                     raise parallel_contract.ParallelError('Confirmed model environment differs from frozen inputs')
-        with resources.admission_lock(args.lock_file,args.lock_wait_seconds) as registry:
+        with resources.admission_lock(args.lock_file,lock_wait_seconds) as registry:
             registry.command=lambda argv:lab.command(argv,timeout=15,required=False)
             import parallel_native_budget
             cohort=parallel_native_budget.NativeCohort(root,metadata,matrix,matrix['cells'],lab,args,registry)
@@ -118,7 +118,7 @@ def execute(root,lab,session=None,resume=False,retry_trial=None):
                 if not attempts or len(attempts)>=metadata['policies']['max_attempts'] or experiments.sealed_result(root,attempts[-1])['status']=='PASS':
                     raise parallel_contract.ParallelError('Retry requires failed primary and remaining frozen attempts')
                 work.insert(0,cell)
-            if not work:return {'schema':2,'status':'halted' if halted else 'completed','planned':len(matrix['cells']),'completed_this_call':0,'exit_code':1 if halted else 0}
+            if not work:return {'schema':2,'status':'halted' if halted else 'completed','planned':len(matrix['cells']),'completed_this_call':0,**experiments.call_counts(),'exit_code':1 if halted else 0}
             endpoint=lab.load_endpoint(root/work[0]['endpoint']);upstream_key=lab.endpoint_secret(endpoint,args)
             credentials,authorities=app_admission(root,work,lab,args,endpoint,upstream_key)
             # Cohort reads only frozen inputs. Restrict queue pairing to cells

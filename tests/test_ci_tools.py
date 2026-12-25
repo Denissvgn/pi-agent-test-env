@@ -19,7 +19,7 @@ class CiToolsTests(unittest.TestCase):
     def test_stale_manifest_option(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / 'skill'
-            shutil.copytree(ROOT / 'skill', source)
+            shutil.copytree(ROOT / 'skill', source, ignore=shutil.ignore_patterns('.claude', '.agents'))
             with (source / 'MANIFEST.sha256').open('a') as stream:
                 stream.write('0' * 64 + '  stale\n')
             command = [sys.executable, str(ROOT / 'tools/check_package.py'), '--source', str(source)]

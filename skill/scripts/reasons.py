@@ -598,10 +598,10 @@ TABLE = (
             'the container itself.')),
     Reason('feature-conflict', CONFIGURATION,
            'Endpoint-only mode was combined with a feature that manages its own networks.',
-           ('Use --network endpoint-only only with a plain run, smoke or preflight and an explicit '
-            'or saved endpoint. Experiment commands, --inference-env and indexed or parallel '
-            'execution, compiled application plans and native tool budgets manage their own '
-            'networks: keep --network bridge for them.')),
+           ('Use --network endpoint-only only with a plain run, smoke, preflight or a serial '
+            'schema-1 experiment and an explicit or saved endpoint. --inference-env and indexed or '
+            'parallel execution, compiled application plans and native tool budgets manage their '
+            'own networks: keep --network bridge for them.')),
     Reason('network-mode-refused', CONFIGURATION,
            'The selected Docker network mode is not allowed.',
            ('Use --network none, bridge, endpoint-only or the name of an existing user-defined '

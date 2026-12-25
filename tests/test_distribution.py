@@ -63,6 +63,14 @@ class InstallerTests(unittest.TestCase):
                 else:
                     dest.unlink()
 
+    def test_a_target_inside_the_skill_is_refused_and_nothing_is_written(self):
+        (self.source / 'references').mkdir()
+        (self.root / 'alias').symlink_to(self.source)
+        for target in (self.source, self.source / 'references', self.root / 'alias'):
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, 'inside the skill itself'):
+                exporter.install_harness(self.source, target, 'all')
+        self.assertEqual(sorted(p.name for p in self.source.rglob('*')), ['SKILL.md', 'references', 'skill.json'])
+
     def test_relative_correct_link(self):
         self.destination().symlink_to('../../../source')
         self.assertEqual(exporter.install_harness(self.source, self.project, 'codex')[0]['status'], 'already-correct')

@@ -45,7 +45,7 @@ def collect(root,metadata,matrix,work,lab,registry,pool,session,inference,networ
     state={'schema':2,'status':'running','active_attempts':{},'started_at':controls.now(),'controller_generation':registry.generation}
     controls.atomic(root/'state.json',state)
     experiments.directory(root,'runs');experiments.directory(root,'logs')
-    active={};queued=list(work);completed=0;deadline=clock()+contract['collection_timeout_seconds'];cancel_started=None
+    active={};queued=list(work);results=[];deadline=clock()+contract['collection_timeout_seconds'];cancel_started=None
     for cell in work:
         authorities=inference.get('authorities',{}).get(cell['trial_id'],[])
         pool.request(cell['trial_id'],{'credential_authorities':authorities},inference['worker_resources'],contract['queue_wait_seconds'])
@@ -130,7 +130,7 @@ def collect(root,metadata,matrix,work,lab,registry,pool,session,inference,networ
                     if not release_trial(item,identity,physical,known,network_cleanup,pool):stop('blocked')
                     else:
                         for record in item['peer'].records:registry.release(record,True)
-                    completed+=1
+                    results.append(result)
                     if result['status']=='INTERRUPTED':stop('interrupted')
                     elif result['status']!='PASS' and metadata['policies']['on_failure']=='stop':stop('halted')
                 except (ParallelError,ValueError,OSError):
@@ -184,7 +184,7 @@ def collect(root,metadata,matrix,work,lab,registry,pool,session,inference,networ
                         known=experiments.cleanup_known(root,item['intent'],result)
                         if release_trial(item,identity,physical,known,network_cleanup,pool):
                             for record in item['peer'].records:registry.release(record,True)
-                        completed+=1;state['active_attempts'].pop(item['intent']['attempt_id'],None)
+                        results.append(result);state['active_attempts'].pop(item['intent']['attempt_id'],None)
                     except (ValueError,OSError):
                         retain_uncertain_dependents(item['peer'],pool);state['status']='blocked'
                     finally:item['output'].close();item['channel'].sock.close();del active[identity]
@@ -211,4 +211,4 @@ def collect(root,metadata,matrix,work,lab,registry,pool,session,inference,networ
     if not stopped:state['status']='completed'
     persist()
     return {'schema':2,'experiment_id':metadata['experiment_id'],'status':state['status'],'planned':len(matrix['cells']),
-            'completed_this_call':completed,'exit_code':exit_code}
+            'completed_this_call':len(results),**experiments.call_counts(results),'exit_code':exit_code}

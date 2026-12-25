@@ -96,7 +96,7 @@ class EngineTests(ExperimentFixture):
         return result
     def test_processes_keep_snapshots_output_and_active_map_separate(self):
         root,metadata,matrix=self.setup_parallel();result=self.collect(root,metadata,matrix)
-        self.assertEqual(result['status'],'completed');self.assertEqual(result['completed_this_call'],4)
+        self.assertEqual(result['status'],'completed');self.assertEqual((result['completed_this_call'],result['passed_this_call']),(4,4))
         self.assertEqual(experiments.controller_state(root)['active_attempts'],{})
         paths=[]
         for cell in matrix['cells']:

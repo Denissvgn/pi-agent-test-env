@@ -335,7 +335,8 @@ class ArchiveTests(unittest.TestCase):
         base = Path(temporary.name).resolve()
         # As the release does: the manifest is regenerated for the tree that is archived, never the checkout's.
         source = base / 'source' / 'pi-agent-test-env'
-        shutil.copytree(SKILL, source, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store'))
+        # An installation into this folder leaves a link to the skill inside itself; a copy may not follow it.
+        shutil.copytree(SKILL, source, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store', '.claude', '.agents'))
         export_skill.update_manifest(source)
         archive = export_skill.build_universal_zip(source, base / 'pi-agent-test-env.zip')
         with zipfile.ZipFile(archive) as zf:

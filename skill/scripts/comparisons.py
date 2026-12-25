@@ -68,7 +68,7 @@ def assessment(record,expected,configuration_digest):
 def summarize_group(rows,expected):
     primary=[];all_attempts=[];details=[]
     for row in rows:
-        attempts=row['attempts'];record=attempts[0]['result'] if attempts else None
+        attempts=row['attempts'];record=next((x['result'] for x in attempts if x['attempt_id']==row['primary_attempt_id']),None)
         a=assessment(record,expected[row['trial_id']],row['configuration_digest'])
         primary.append((row,record,a));all_attempts.extend((row,attempt) for attempt in attempts)
         details.append({'trial_id':row['trial_id'],'repetition':row['repetition'],'primary_attempt_id':row['primary_attempt_id'],
@@ -95,14 +95,16 @@ def summarize_group(rows,expected):
             'controller_lost':sum(bool(r and r.get('controller_interruption',{}).get('kind')=='controller_lost') for _,r,_ in primary),
             'assisted_primaries':sum(bool(r and r.get('assistance',{}).get('status')=='assisted') for _,r,_ in primary),
             'retries':sum(max(0,len(row['attempts'])-1) for row in rows),'attempts':len(all_attempts)}
+    replaced=sum(bool(row['attempts']) and row['primary_attempt_id']!=row['attempts'][0]['attempt_id'] for row in rows)
+    if replaced:counts['blocked_attempts_replaced']=replaced # Only then, so that the counts of every other report stay as they were.
     counts['not_started']=counts['planned']-counts['started'];counts['incomplete']=counts['started']-counts['completed']
     counts['unscorable']=counts['planned']-counts['scorable'];counts['completed_unscorable']=counts['completed']-counts['scorable']
     counts['ineligible']=counts['planned']-counts['eligible']
     usage={name:stats([r.get('measurement',{}).get('usage',{}).get('categories',{}).get(name,{}).get('reported') if r else None for _,r,_ in primary]) for name in ('input','output','cache_read','cache_write','total')}
     timings=stats([r.get('measurement',{}).get('agent_process_seconds') if r else None for _,r,_ in primary])
     cohorts={}
-    for name,predicate in [('retries',lambda x:x['attempt_index']>1),('assisted',lambda x:bool(x['result'] and x['result'].get('assistance',{}).get('status')=='assisted'))]:
-        members=[(row,attempt) for row,attempt in all_attempts if predicate(attempt)]
+    for name,predicate in [('retries',lambda row,x:x['attempt_index']>1 and x['attempt_id']!=row['primary_attempt_id']),('assisted',lambda row,x:bool(x['result'] and x['result'].get('assistance',{}).get('status')=='assisted'))]:
+        members=[(row,attempt) for row,attempt in all_attempts if predicate(row,attempt)]
         measurements=[(row,attempt,assessment(attempt['result'],expected[row['trial_id']],row['configuration_digest'])) for row,attempt in members]
         cohorts[name]={'attempts':len(members),'scorable':sum(a['scorable'] for _,_,a in measurements),'artifact_correct':sum(a['artifact_correct'] for _,_,a in measurements),
                        'scores':stats([x['result']['task_result']['score'] if a['scorable'] else None for _,x,a in measurements]),
@@ -143,8 +145,10 @@ def comparison(metadata,rows,expected):
                           'score_differences':stats([x['candidate_minus_baseline'] for x in members]),'members':members})
         cases.append({'case':case,'baseline':metadata['baseline'],'variants':variants,'pairs':pairs})
     totals={key:sum(group['counts'][key] for case in cases for group in case['variants'].values()) for key in ('planned','started','completed','scorable','artifact_correct','eligible','successful','blocked','cancelled','controller_lost','unscorable','retries','attempts','not_started','incomplete','completed_unscorable')}
+    replaced=sum(group['counts'].get('blocked_attempts_replaced',0) for case in cases for group in case['variants'].values())
+    if replaced:totals['blocked_attempts_replaced']=replaced
     return {'schema':1,'document_type':'experiment_comparison','experiment_id':metadata['experiment_id'],'name':metadata['name'],
-            'primary_policy':'first; retries never replace it','evidence_scope':'contains_synthetic_fixtures' if any(a.get('result',{}).get('fixture_origin') for row in rows for a in row['attempts'] if a.get('result')) else 'recorded_attempts; live qualification requires matching receipts','scope':metadata.get('profile','builtin-only'),'counts_totals':totals,'cases':cases,
+            'primary_policy':'first attempt that was not blocked before its agent started; no other retry replaces it','evidence_scope':'contains_synthetic_fixtures' if any(a.get('result',{}).get('fixture_origin') for row in rows for a in row['attempts'] if a.get('result')) else 'recorded_attempts; live qualification requires matching receipts','scope':metadata.get('profile','builtin-only'),'counts_totals':totals,'cases':cases,
             'relationships':['planned = started + not_started','started = completed + incomplete','planned = scorable + unscorable',
                              'completed = scorable + completed_unscorable','successful <= eligible <= scorable <= completed <= started <= planned',
                              'blocked/cancelled/assisted are subsets of terminal primaries, not additive partitions'],
@@ -154,7 +158,7 @@ def comparison(metadata,rows,expected):
 
 
 def markdown(report):
-    lines=[f"# {report['name']} application comparison",'',f"Experiment: `{report['experiment_id']}`. Primary selection: first attempt.",'',
+    lines=[f"# {report['name']} application comparison",'',f"Experiment: `{report['experiment_id']}`. Primary selection: first attempt that was not blocked before its agent started.",'',
            f"Evidence scope: {report['evidence_scope']}.",'',
            'Counts describe primary trials. Artifact success is diagnostic; verified autonomous success has its own planned denominator.','']
     for case in report['cases']:

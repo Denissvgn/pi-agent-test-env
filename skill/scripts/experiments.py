@@ -133,7 +133,7 @@ def validate(path,lab,endpoint_path=None,catalog=None,*,secrets_dir=None,recorde
     execution.setdefault('network','bridge')
     if not isinstance(execution['network'],str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',execution['network']):raise ExperimentError('Invalid Docker network name')
     import egress
-    egress.experiment_network(lab,execution['network'])
+    egress.experiment_network(lab,execution['network'],value['schema'])
     policies=copy.deepcopy(value['policies'])
     object_fields(policies,('primary_attempt','assistance','on_failure','max_attempts'),('primary_attempt','assistance','on_failure','max_attempts'))
     if policies['primary_attempt']!='first' or policies['assistance']!='exclude' or policies['on_failure'] not in ('continue','stop') or type(policies['max_attempts']) is not int or not 1<=policies['max_attempts']<=3:
@@ -161,6 +161,7 @@ def validate(path,lab,endpoint_path=None,catalog=None,*,secrets_dir=None,recorde
             for stage in plan[section]:
                 if stage['network']!='none':raise ExperimentError('Application MVP setup/scorers require network none')
                 stage['timeout_seconds']=min(stage['timeout_seconds'],limits['timeout_seconds'])
+        egress.experiment_stages(lab,execution['network'],plan)
         lab.check_project_contract(project,plan)
         cases.append({'name':name,'project':str(project),'plan':plan,'budgets':limits,'scorer':scorer_identity(plan)})
     variants=[];seen=set()
@@ -175,6 +176,7 @@ def validate(path,lab,endpoint_path=None,catalog=None,*,secrets_dir=None,recorde
                                '`env discover`, let the user choose a model, and `env save`.')
         selected=input_path(base,variant['endpoint']) if variant.get('endpoint') else Path(endpoint_path or lab_env.endpoint_path())
         templates=[];endpoint=lab.load_endpoint(selected,recorded=recorded_endpoints,templates=templates)
+        egress.experiment_endpoint(lab,execution['network'],endpoint)
         suffix=variant.get('prompt_suffix','')
         if not isinstance(suffix,str) or len(suffix.encode())>8192:raise ExperimentError('Variant prompt_suffix must be at most 8 KiB')
         profile=agent_profiles.load(input_path(base,variant['agent_profile'])) if variant.get('agent_profile') else agent_profiles.builtin()
@@ -416,7 +418,11 @@ def add_parser(sub):
     resume = sub.add_parser('experiment-resume', help='Reconcile attempts and run pending trials')
     resume.add_argument('--experiment', required=True, help='Resume the experiment in this directory (required)')
     resume.add_argument('--session', help='Use this session for environment confirmation (default: PI_LAB_SESSION)')
-    resume.add_argument('--retry-trial', help='Retry this eligible trial UUID and keep its first attempt primary (default: no retry)')
+    resume.add_argument('--retry-trial', help='Retry this eligible trial UUID; its first attempt stays primary unless that was blocked before an agent started (default: no retry)')
+    for p in (run, resume):
+        p.add_argument('--lock-wait-seconds', type=int, default=0,
+                       help='Wait this many seconds for the lease, 0 to 3600; a serial experiment waits before each trial '
+                            '(default: %(default)s, fail if busy)')
     export = sub.add_parser('experiment-export', help='Export the trial ledger as JSONL')
     export.add_argument('--experiment', required=True, help='Export trials from the experiment in this directory (required)')
     export.add_argument('--public', action='store_true',
@@ -427,7 +433,7 @@ def add_parser(sub):
 
 def command(args,lab):
     if args.op in ('experiment-run','experiment-resume'):
-        result=execute(args.experiment,lab,args.session,resume=args.op=='experiment-resume',retry_trial=getattr(args,'retry_trial',None));print(json.dumps(result,indent=2));return result['exit_code']
+        result=execute(args.experiment,lab,args.session,resume=args.op=='experiment-resume',retry_trial=getattr(args,'retry_trial',None),lock_wait_seconds=args.lock_wait_seconds);print(json.dumps(result,indent=2));return result['exit_code']
     if args.op=='experiment-report':
         import comparisons
         root=Path(args.experiment);rows=ledger_rows(root,lab);metadata=read_json(root/'experiment.json')
@@ -456,6 +462,7 @@ def command(args,lab):
 # One controller per experiment, independent of the global per-runtime admission lock.
 import contextlib
 import fcntl
+import functools
 import platform
 import outcomes
 
@@ -571,12 +578,37 @@ def sealed_result(root,intent):
     return value
 
 
+# A trial that ends for one of these before its agent started says nothing about the trial, and the next one would end the same way.
+PAUSE_REASONS=('endpoint-unreachable','endpoint-error','host-admission-busy')
+
+
+def blocked_before_agent(result):
+    """A sealed attempt that ended before any agent stage was launched, so there is no agent output to choose by."""
+    if not isinstance(result,dict) or result.get('status')!='BLOCKED':return False
+    invocation=result.get('invocation') or {}
+    return invocation.get('status')=='not_started' and not invocation.get('attempted_stages') and not result.get('agents')
+
+
+def primary_index(results):
+    """The first attempt that was not blocked before its agent started, or the first one if all were. Scores play no part."""
+    return next((index for index,result in enumerate(results) if not blocked_before_agent(result)),0)
+
+
+def call_counts(results=()):
+    """What became of the trials of one call, for its printed summary."""
+    results=list(results)
+    return {'passed_this_call':sum(r['status']=='PASS' for r in results),'blocked_this_call':sum(r['status']=='BLOCKED' for r in results),
+            'agent_not_started_this_call':sum(blocked_before_agent(r) for r in results)}
+
+
 def cleanup_known(root,intent,result):
     recovery=Path(root)/'runs'/intent['run_id']/'cleanup-recovery.json'
     if recovery.exists():
         proof=read_json(recovery)
         if proof.get('run_id')==intent['run_id'] and proof.get('attempt_id')==intent['attempt_id'] and proof.get('cleanup_confirmed') is True:return True
     if result['termination']['reason']=='cleanup_error':return False
+    # The relay and network of endpoint-only mode; recovery removes them through the registry of the host lease.
+    if ((result.get('network') or {}).get('cleanup') or {}).get('confirmed') is False:return False
     if result.get('infrastructure',{}).get('phase')=='image' and result['infrastructure']['status']=='failed':return False
     run=Path(root)/'runs'/intent['run_id']
     for path in (run/'image-probes').glob('*.json'):
@@ -614,7 +646,7 @@ def stop_from_history(root,metadata,matrix,previous_state):
     return stop and nonpass
 
 
-def execute(root,lab,session=None,runner=None,resume=False,retry_trial=None,cleanup=None):
+def execute(root,lab,session=None,runner=None,resume=False,retry_trial=None,cleanup=None,lock_wait_seconds=0):
     root=Path(root).absolute()
     verify(root,lab) # Reject linked/invalid destinations before writing a controller lease.
     root=root.resolve()
@@ -622,15 +654,15 @@ def execute(root,lab,session=None,runner=None,resume=False,retry_trial=None,clea
     if metadata.get('document_type')=='application_experiment' and (metadata['schema']==2 or metadata.get('mode')=='parallel'):
         if runner is not None or cleanup is not None:raise ExperimentError('Application parallel execution does not accept a serial runtime bypass')
         import application_parallel_execution
-        return application_parallel_execution.execute(root,lab,session,resume,retry_trial)
+        return application_parallel_execution.execute(root,lab,session,resume,retry_trial,lock_wait_seconds)
     if metadata['schema']==3 and metadata.get('mode')=='parallel':
         if runner is not None or cleanup is not None:raise ExperimentError('Indexed parallel does not accept a runtime bypass')
         import indexed_parallel
-        return indexed_parallel.execute(root,lab,session,resume,retry_trial)
+        return indexed_parallel.execute(root,lab,session,resume,retry_trial,lock_wait_seconds)
     if read_json(root/'experiment.json')['schema']==2:
         if runner is not None or cleanup is not None:raise ExperimentError('Parallel executor does not accept a serial runner or cleanup bypass')
         import parallel_execution
-        return parallel_execution.execute(root,lab,session,resume,retry_trial)
+        return parallel_execution.execute(root,lab,session,resume,retry_trial,lock_wait_seconds)
     with controller_lock(root):
         metadata,matrix=verify(root,lab)
         existing=any(attempt_intents(root,cell) for cell in matrix['cells'])
@@ -640,7 +672,7 @@ def execute(root,lab,session=None,runner=None,resume=False,retry_trial=None,clea
             raise ExperimentError('Frozen Pi release contracts are missing or changed; prepare a new experiment')
         if metadata.get('prepared_root')!=str(root):raise ExperimentError('Experiment execution directory moved; prepare a new experiment')
         previous_state=controller_state(root)
-        if resume:reconcile(root,metadata,matrix,lab,cleanup)
+        if resume:reconcile(root,metadata,matrix,lab,cleanup,lock_wait_seconds)
         halted=stop_from_history(root,metadata,matrix,previous_state)
         pending=[cell for cell in matrix['cells'] if not attempt_intents(root,cell)]
         selected=None
@@ -666,6 +698,7 @@ def execute(root,lab,session=None,runner=None,resume=False,retry_trial=None,clea
                     if lab_env.fingerprint_of(approved)!=lab_env.fingerprint_of(frozen):raise ExperimentError('Confirmed saved environment differs from frozen configuration; prepare a new experiment')
             if work:
                 admission_args = trial_args(root, metadata, work[0], lab, session)
+                admission_args.lock_wait_seconds = lock_wait_seconds
                 with resources.admission_lock(admission_args.lock_file, admission_args.lock_wait_seconds):
                     lab.require_host(admission_args)
                     image = lab.probe_image(admission_args, metadata['execution']['image'])
@@ -684,14 +717,14 @@ def execute(root,lab,session=None,runner=None,resume=False,retry_trial=None,clea
         directory(root,'runs');directory(root,'logs')
         state={'schema':1,'status':'running','active_attempt_id':None,'started_at':controls.now()}
         controls.atomic(root/'state.json',state)
-        completed=0;exit_code=0
+        results=[];exit_code=0;paused=None
         try:
             for cell in work:
                 verify(root,lab)
                 previous=attempt_intents(root,cell)
                 intent,path=reserve_attempt(root,metadata,cell,len(previous)+1,previous[-1]['attempt_id'] if previous else None)
                 state['active_attempt_id']=intent['attempt_id'];controls.atomic(root/'state.json',state)
-                args=trial_args(root,metadata,cell,lab,session)
+                args=trial_args(root,metadata,cell,lab,session);args.lock_wait_seconds=lock_wait_seconds
                 if indexed_authorities:args._indexed_redaction_keys=indexed_authorities['keys']
                 if metadata.get('document_type')=='application_experiment' and indexed_authorities:
                     args._application_parent_values=indexed_authorities['redaction_values']
@@ -701,10 +734,13 @@ def execute(root,lab,session=None,runner=None,resume=False,retry_trial=None,clea
                 if result is None:raise ExperimentStateError('Attempt result unavailable; later cells retained, no new runtime admitted')
                 relative='runs/'+intent['run_id']+'/result.json'
                 intent.update(status='finalized',result=relative,result_sha256=hashlib.sha256((root/relative).read_bytes()).hexdigest())
-                controls.atomic(path,intent);completed+=1;state['active_attempt_id']=None;controls.atomic(root/'state.json',state)
+                controls.atomic(path,intent);results.append(result);state['active_attempt_id']=None;controls.atomic(root/'state.json',state)
                 if not cleanup_known(root,intent,result):state['status']='blocked';exit_code=2;break
                 if result['status']=='INTERRUPTED':state['status']='interrupted';exit_code=2;break
                 if result['status']!='PASS' and metadata['policies']['on_failure']=='stop':state['status']='halted';exit_code=1;break
+                if blocked_before_agent(result) and result['infrastructure'].get('reason') in PAUSE_REASONS:
+                    # The remaining cells keep their first attempt for experiment-resume.
+                    paused=result['infrastructure']['reason'];state['status']='blocked';exit_code=2;break
             else:state['status']='halted' if halted else 'completed'
             if halted and state['status']=='halted':exit_code=1
         except KeyboardInterrupt:
@@ -714,10 +750,10 @@ def execute(root,lab,session=None,runner=None,resume=False,retry_trial=None,clea
             raise
         controls.atomic(root/'state.json',state)
         return {'schema':1,'experiment_id':metadata['experiment_id'],'status':state['status'],'planned':len(matrix['cells']),
-                'completed_this_call':completed,'exit_code':exit_code}
+                'completed_this_call':len(results),**call_counts(results),**({'paused_by':paused} if paused else {}),'exit_code':exit_code}
 
 
-def cleanup_owned(root,intent,metadata,lab):
+def cleanup_owned(root,intent,metadata,lab,lock_wait_seconds=0):
     """Stop only independently matched parent-registered containers, under the host admission lease."""
     run=Path(root)/'runs'/intent['run_id'];owned=[]
     for path in (run/'stages').glob('*/descriptor.json'):
@@ -737,7 +773,7 @@ def cleanup_owned(root,intent,metadata,lab):
         progress=read_json(run/'summary.json') if (run/'summary.json').exists() else intent['initial_record']
         if progress.get('probe_receipt_contract')!=1:raise ExperimentStateError('Unregistered legacy runtime ownership cannot be proven; no cleanup or new trial admitted')
     observations=[]
-    with resources.admission_lock(lab.default_lock_file(),0):
+    with resources.admission_lock(lab.default_lock_file(),lock_wait_seconds):
         for item in owned:
             name=item['container']
             if not re.fullmatch(r'pi-lab-(?:probe-)?[a-f0-9]{10,12}',name):raise ExperimentStateError('Unsafe abandoned container name')
@@ -760,8 +796,8 @@ def cleanup_owned(root,intent,metadata,lab):
     return observations
 
 
-def reconcile(root,metadata,matrix,lab,cleanup=None):
-    cleanup=cleanup or cleanup_owned
+def reconcile(root,metadata,matrix,lab,cleanup=None,lock_wait_seconds=0):
+    cleanup=cleanup or functools.partial(cleanup_owned,lock_wait_seconds=lock_wait_seconds)
     controller_state=read_json(Path(root)/'state.json')
     for cell in matrix['cells']:
         for intent in attempt_intents(root,cell):
@@ -811,13 +847,13 @@ def reconcile(root,metadata,matrix,lab,cleanup=None):
 def ledger_rows(root,lab):
     metadata,matrix=verify(root,lab);rows=[]
     for cell in matrix['cells']:
-        intents=attempt_intents(root,cell)
+        intents=attempt_intents(root,cell);results=[sealed_result(root,intent) for intent in intents]
         rows.append({'schema':1,'document_type':'trial_record','experiment_id':metadata['experiment_id'],**cell,
-                     'primary_attempt_id':intents[0]['attempt_id'] if intents else None,
+                     'primary_attempt_id':intents[primary_index(results)]['attempt_id'] if intents else None,
                      'attempts':[{'attempt_id':intent['attempt_id'],'attempt_index':intent['attempt_index'],'retry_of_attempt_id':intent['retry_of_attempt_id'],
                                   'status':intent['status'],'result_path':'runs/'+intent['run_id']+'/result.json',
                                   'evidence_path':'runs/'+intent['run_id']+'/result.json' if (Path(root)/'runs'/intent['run_id']/'result.json').exists() else 'attempts/'+cell['trial_id']+'/'+f"{intent['attempt_index']:04d}-"+intent['attempt_id']+'.json',
-                                  'result':sealed_result(root,intent)} for intent in intents]})
+                                  'result':result} for intent,result in zip(intents,results)]})
     return rows
 
 
