@@ -1534,12 +1534,14 @@ def copy_record(report: dict, patterns: list[str]) -> dict:
 def report_copy(copied: dict, report: dict, includes: list[str], summary: dict | None = None) -> dict:
     """Tell the user what a project copy left out, and record it when a run record is given.
 
-    One stderr line with the counts, then one line for each `--include` pattern that matched no skipped
-    path. Every caller that copies a project for a user goes through here, so none loses the report."""
+    One stderr line with the counts, unless there is nothing to count, then one line for each
+    `--include` pattern that matched no skipped path. Every caller that copies a project
+    for a user goes through here, so none loses the report."""
     if summary is not None:
         summary['copy'] = copied
         copied.update(copy_record(report, includes))
-    note(snapshot_line(report))
+    if any(report['classes'].values()) or report['links_copied'] or report['included'] or report['refused']:
+        note(snapshot_line(report))
     for index, pattern in enumerate(includes):
         if index not in report['matched']:
             note(f"--include '{printable(pattern)}': no skipped path matches it; "

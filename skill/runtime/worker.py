@@ -582,6 +582,17 @@ def norm_arch_str(value: str) -> str:
     return {'aarch64': 'arm64', 'arm64': 'arm64', 'x86_64': 'amd64', 'amd64': 'amd64'}.get(value, value)
 
 
+def without_bash(task: dict) -> bool:
+    """True for a stage that cannot start a command. A task without a tool list counts as one with bash."""
+    return 'tools' in task and 'bash' not in task['tools']
+
+
+def file_tool_locations(task: dict,access: str) -> list:
+    """Where write and edit may put a file when there is no bash: nothing else of the container is of use then."""
+    if not {'write','edit'} & set(task['tools']):return []
+    return (['/workspace'] if access=='rw' else [])+([os.environ['TMPDIR']] if os.environ.get('TMPDIR') else [])
+
+
 def capability_facts(task: dict,cwd: str) -> dict:
     access=os.environ.get('PI_LAB_STAGE_ACCESS',task.get('access','unknown'))
     network=os.environ.get('PI_LAB_NETWORK_MODE','unknown')
@@ -594,7 +605,7 @@ def capability_facts(task: dict,cwd: str) -> dict:
     tools=[name for name in ('node','npm','python3','git','bash','rg') if shutil.which(name)]
     try:browser=chromium_path()
     except RuntimeError:browser=None
-    return {'schema':1,'configured_platform':os.environ.get('CONTAINER_ARCH'),
+    facts={'schema':1,'configured_platform':os.environ.get('CONTAINER_ARCH'),
             'observed_architecture':norm_arch_str(platform.machine()),'host_platform':os.environ.get('HOST_ARCH'),
             'cwd':cwd,'workspace':{'path':'/workspace','access':access},
             'configured_root_read_only':root_setting=='1' if root_setting is not None else None,
@@ -605,10 +616,19 @@ def capability_facts(task: dict,cwd: str) -> dict:
             'available_commands':tools,'chromium_path':browser,'pi_tools':list(task.get('tools',[])),
             'package_installation_policy':'disallowed_in_agent',
             'bash_guard':'additional pattern filter; not a shell parser or general confinement proof'}
+    if without_bash(task):
+        writable=file_tool_locations(task,access)
+        facts.update(writable_locations=writable,available_commands=[],chromium_path=None,bash_guard=None)
+        if os.environ.get('TMPDIR') not in writable:facts['temporary_directory']=None
+    return facts
 
 
 def get_capabilities_manifest(task: dict,cwd: str) -> str:
     facts=capability_facts(task,cwd)
+    if without_bash(task):
+        return ('=== ENVIRONMENT CAPABILITIES MANIFEST ===\n'+json.dumps(facts,indent=2)+'\n'
+                'pi_tools is the complete list of tools of this stage. No command can be started here.\n'
+                '==========================================\n\n')
     return ('=== ENVIRONMENT CAPABILITIES MANIFEST ===\n'+json.dumps(facts,indent=2)+'\n'
             'The configured OS/mount boundary permits only the listed writable locations. '
             'The project access mode applies to the whole mount; cwd is not a subtree sandbox. '
@@ -617,6 +637,22 @@ def get_capabilities_manifest(task: dict,cwd: str) -> str:
             'Use existing toolchains and $TMPDIR; report missing requirements. '
             'Do not install packages, invoke Docker/other agents or change the selected endpoint.\n'
             '==========================================\n\n')
+
+
+def reading_rules(task: dict,cwd: str,protection: str) -> str:
+    """The built-in rules for a stage without bash.
+
+    The rules for the other stages ask for tests and exact commands. A stage that cannot run one then
+    spends its turns on looking for a way, or reports a test that nobody ran.
+    """
+    writable=file_tool_locations(task,os.environ.get('PI_LAB_STAGE_ACCESS',task.get('access','unknown')))
+    return (f'Work only on the task below. The project root is /workspace; your starting directory is {cwd}. '
+            f'Your only tools are {", ".join(task["tools"])}. You cannot run commands or tests in this stage. That is intended: '
+            'do not look for a way to run them, and judge by reading. '
+            + (f'You can write files only below {" and ".join(writable)}. ' if writable else '')
+            + 'Never report a command or a test as run. ' + protection +
+            'As soon as you have read what the task needs, do the task and finish with your final answer: what you found or changed, '
+            'what was not run, and unresolved limitations.\n\n')
 
 
 PROTECTED_NAMES = 50
@@ -847,20 +883,21 @@ def agent(config, task):
             'frozen_effective_prompt_sha256':task['application_execution']['effective_prompt_sha256'],
             'sent_prompt_sha256':hashlib.sha256(initial_prompt.encode()).hexdigest(),
             'continuation':{key:continuation[key] for key in ('command_id','continues_segment_id','sha256')} if continuation else None},indent=2))
-    else:initial_prompt = (
-        get_capabilities_manifest(task, cwd) +
-        f'Work only on the task below. The project root is /workspace; your starting directory is {cwd}. '
-        'Work on the project within its configured access mode. Runtime temporary files use $TMPDIR. '
-        'The Linux root filesystem is read-only. Write temporary files under $TMPDIR. Do not install operating-system packages; '
-        'report a missing environment requirement. Do not invoke Docker, other agents, or another '
-        'model endpoint. Do not weaken container or browser isolation. Use real available tools and '
-        'run the required tests; do not mock the model, fabricate traces, or call an unrun test passed. '
-        'If blocked, describe the exact command, exit status and missing prerequisite. '
-        + protection_notice(directive_context().get('protected_paths'),
-                            os.environ.get('PI_LAB_STAGE_ACCESS', task.get('access', 'unknown'))) +
-        'Final answer: changes, executed tests, '
-        'results, and unresolved limitations.\n\n' + task['prompt']
-    )
+    else:
+        protection = protection_notice(directive_context().get('protected_paths'),
+                                       os.environ.get('PI_LAB_STAGE_ACCESS', task.get('access', 'unknown')))
+        initial_prompt = get_capabilities_manifest(task, cwd) + (
+            reading_rules(task, cwd, protection) if without_bash(task) else
+            f'Work only on the task below. The project root is /workspace; your starting directory is {cwd}. '
+            'Work on the project within its configured access mode. Runtime temporary files use $TMPDIR. '
+            'The Linux root filesystem is read-only. Write temporary files under $TMPDIR. Do not install operating-system packages; '
+            'report a missing environment requirement. Do not invoke Docker, other agents, or another '
+            'model endpoint. Do not weaken container or browser isolation. Use real available tools and '
+            'run the required tests; do not mock the model, fabricate traces, or call an unrun test passed. '
+            'If blocked, describe the exact command, exit status and missing prerequisite. '
+            + protection +
+            'Final answer: changes, executed tests, '
+            'results, and unresolved limitations.\n\n') + task['prompt']
 
     if profile_context and profile_context['profile']['kind']=='fixture-lookup':
         initial_prompt+='\n\nDeclared integration instructions:\n'+Path('/opt/pi-profile/instructions.md').read_text()

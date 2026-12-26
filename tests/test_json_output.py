@@ -231,10 +231,10 @@ class FailureObjectTests(unittest.TestCase):
         self.assertEqual(failure['exit_code'], 70)
 
     def test_snapshot_and_include_lines_stay_off_stderr_in_json(self):
-        report = {'classes': {}, 'links_copied': 0, 'included': [], 'refused': [], 'matched': set()}
+        report = {'classes': {'secret pattern': 1}, 'links_copied': 0, 'included': [], 'refused': [], 'matched': set()}
         with contextlib.redirect_stderr(io.StringIO()) as text:
             lab.report_copy({'copied': 0}, report, ['unmatched.env'])
-        self.assertIn('Snapshot: skipped 0 paths', text.getvalue())
+        self.assertIn('Snapshot: skipped 1 path (1 secret pattern)', text.getvalue())
         self.assertIn("--include 'unmatched.env': no skipped path matches it", text.getvalue())
         lab.OUTPUT['format'] = 'json'
         try:
