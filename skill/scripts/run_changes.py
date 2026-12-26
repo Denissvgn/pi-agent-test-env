@@ -375,6 +375,48 @@ def check_protected(lab, run: Run):
                            'protected-path')
 
 
+def check_passages(lab, run: Run, workspace: Tree):
+    """No entry changes what a link under a protected path passes through on its way, under any spelling.
+
+    Files in a folder on the way may change. Refused are a file or link put where the way has a folder or
+    nothing, a changed or deleted link, and deletions that would take such a folder out of the project."""
+    try:
+        # As for the link targets, the sealed result repeats the list; a row that only one of the two names counts.
+        rows = [*lab.protected_passages(run.root), *run.result['protected_inputs'].get('link_passages', [])]
+        ways = {tuple(fold(part) for part in PurePosixPath(row['path']).parts): (row['path'], str(row['state']))
+                for row in rows}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, lab.controls.ControlError) as exc:
+        raise LabError('The protected paths of the run cannot be read', 'change-record-invalid') from exc
+    parents = {key[:end]: name for key, (name, _) in ways.items() for end in range(1, len(key))}
+
+    def folder(parts):
+        try:
+            return workspace.look(parts).kind == 'directory'
+        except OSError:  # a folder above it can no longer be read
+            return False
+    for entry in run.entries:
+        key = tuple(fold(part) for part in entry.parts)
+        placed = entry.after is not None
+        name = parents.get(key) if placed else None
+        for end in range(1, len(key) + 1):
+            if key[:end] not in ways:
+                continue
+            way, state = ways[key[:end]]
+            if state.startswith('link:'):
+                broken = end == len(key) or placed
+            elif state in ('directory', 'closed'):
+                # Below a folder any change will do, as long as the folder stays.
+                broken = (placed if end == len(key)
+                          else not placed and not folder(entry.parts[:end]))
+            else:
+                broken = placed and (end < len(key) or state != 'file' or is_link(entry.after))
+            if broken:
+                name = way
+        if name is not None:
+            raise LabError(f'The change to {lab.printable(entry.path)} alters the way of a link under a protected '
+                           f'path, at {lab.printable(name)}', 'protected-path')
+
+
 def check_spellings(lab, run: Run, project: Tree):
     """No two recorded paths may be one path in the project."""
     seen = {}
@@ -855,6 +897,7 @@ def lock(tree: Tree):
 def check_all(lab, run: Run, project: Path, tree: Tree, workspace: Tree):
     """Everything that can refuse the change. Nothing is written before this returns."""
     check_protected(lab, run)
+    check_passages(lab, run, workspace)
     check_summary(run)
     with project_errors():
         check_spellings(lab, run, tree)

@@ -480,7 +480,9 @@ and `run` records the same `copy` section. A path of the project that cannot be 
 directory without search permission) stops the run with `project-unreadable`; fix the permission.
 `--exclude` helps only for a directory, because the hashes of the project cover excluded files too. A protected path that is a link, or a directory holding links, also protects the files
 the links name: the runner adds them before any agent starts and lists them in
-`protected_inputs.link_targets`. The
+`protected_inputs.link_targets`. The folders and links that such a link passes through are listed
+in `protected_inputs.link_passages`: an agent may change other files there, but removing,
+replacing or locking one counts as a change of the protected inputs. The
 patterns and the paths they restored or were refused are in `copy.includes`,
 `copy.included` and `copy.include_refused`; a scored check sees the same files.
 `--include` affects snapshots only. These are convenience exclusions, not a complete

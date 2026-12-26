@@ -282,9 +282,7 @@ def execute(args,attempt,lab):
     args.frozen_agent_profile=agent_profiles.freeze(profile,runroot/'agent-profile')
     summary['agent_profile']={'id':profile['id'],'kind':profile['kind'],'sha256':agent_profiles.identity(profile),'loading':'unverified'}
     before=lab.tree_hashes(workspace);lab.save(runroot/'files-before.json',before)
-    protected=list(before);added=lab.protected_link_targets(workspace,protected)
-    if added:lab.save(runroot/'protected-links.json',{'schema':1,'added':added})
-    summary['protected_inputs']['link_targets']=added
+    protected=list(before);lab.record_protected_links(runroot,workspace,protected,summary)
     lab.save(runroot/'protected-before.json',lab.protected_hashes(workspace,lab.effective_protected(runroot,protected)))
     summary['provenance']={'plan_sha256':plan['plan_sha256'],'input_manifest_sha256':manifest['manifest_sha256'],
         'runner_content_sha256':manifest['runner']['sha256'],'snapshot_sha256':provenance.digest(before),

@@ -61,8 +61,9 @@ def filling(size_of, limit):
 
 
 def listed_size(rows):
-    """The list as summary.json and result.json hold it."""
-    return saved_size({'protected_inputs': {'link_targets': rows}})
+    """The lists as summary.json and result.json hold them: every row leads through the folder `files`."""
+    return saved_size({'protected_inputs': {'link_targets': rows,
+                                            'link_passages': [{'path': 'files', 'state': 'directory'}]}})
 
 
 def hashed_size(rows):
@@ -83,11 +84,11 @@ class ListLimitTests(unittest.TestCase):
     def test_targets_that_fill_the_list_exactly_are_kept_and_one_more_is_refused(self):
         with tempfile.TemporaryDirectory() as td:
             workspace = Path(td)
-            make(workspace, self.rows)
-            self.assertEqual(lab.protected_link_targets(workspace, ['tests']), self.rows)
-            make(workspace, [{'path': 'files/zz', 'link': 'tests/zz'}])
+            make(workspace, self.rows, files=True)
+            self.assertEqual(lab.protected_link_targets(workspace, ['tests'], []), self.rows)
+            make(workspace, [{'path': 'files/zz', 'link': 'tests/zz'}], files=True)
             with self.assertRaises(lab.LabError) as stopped:
-                lab.protected_link_targets(workspace, ['tests'])
+                lab.protected_link_targets(workspace, ['tests'], [])
         self.assertEqual(stopped.exception.reason, 'too-many-links')
         self.assertEqual(reasons.attribution('too-many-links'), 'configuration')
         message = str(stopped.exception)
@@ -97,7 +98,8 @@ class ListLimitTests(unittest.TestCase):
     def test_the_links_are_not_read_far_past_the_limit(self):
         with tempfile.TemporaryDirectory() as td:
             workspace = Path(td)
-            make(workspace, self.rows + [{'path': f'files/zz{n}', 'link': f'tests/zz{n:03d}'} for n in range(200)])
+            make(workspace, self.rows + [{'path': f'files/zz{n}', 'link': f'tests/zz{n:03d}'} for n in range(200)],
+                 files=True)
             real, reads = os.readlink, []
 
             def counting(path, *a, **k):
