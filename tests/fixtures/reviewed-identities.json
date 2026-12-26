@@ -66,5 +66,22 @@
       "fixture_lookup": "3d82e992e0515b8da1130eb9547031ced3e1f4d31998ddd082ce39c03a3b02dc",
       "budget_status": "d746974fa9afd5e951f76f9af38954b0ad7f436f2120dc974da65e5ee39f856f"
     }
+  },
+  "1.12.0": {
+    "release": "80d26832171625977d6b657182996c6973527ed63729e6b4716dc3571d52224b",
+    "native_tools": "2263649045ae1c3d13cca5dac1a8d5d759a9a8e3f69052814135f2fcf70fa693",
+    "application_runtime": "a05d0b03d1628a39bec256e2fc4fe9642cf2c46e5ef18c90456e09389d4b73db",
+    "entry": "bbd807cc10dd8700276968ca177bddedc35683d5905becb8e36247d560f00fa3",
+    "tool_schemas": {
+      "read": "5fad0fa7493528bc4284f5c447781325f67099f5fc018206efdc461d33962e85",
+      "write": "7e51d1de0f2ccb5fe8de82d51ee3a1d9065e3c4f7c53497ce12f283d6f2f5aa0",
+      "edit": "394741d0cb4c9a6fe96d3275897405c8b13a1c7ff712426a942c10d484993fa1",
+      "bash": "854beb37435894c8f97dcad8d4610c0ea1458b57a6a8d4bb5b0ea435cdaa5893",
+      "grep": "3f4b0011aa8e151a0f6e6ebd438196deb25e7dc7d5cdc4fe337124878f089a22",
+      "find": "3853d299eb5b1a3469b8cd114f3ac47f8972888b2a860da4f4cb5fab3f645a77",
+      "ls": "e51884a69b5d7a6a7fe09eda2fe922a38dea8f315af2cc91120d52697f6ab035",
+      "fixture_lookup": "3d82e992e0515b8da1130eb9547031ced3e1f4d31998ddd082ce39c03a3b02dc",
+      "budget_status": "d746974fa9afd5e951f76f9af38954b0ad7f436f2120dc974da65e5ee39f856f"
+    }
   }
 }

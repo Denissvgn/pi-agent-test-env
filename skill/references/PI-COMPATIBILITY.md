@@ -1,7 +1,8 @@
 # Pi 0.87.1 release contract
 
 This preserved contract is supported alongside the separately reviewed
-[Pi 1.2.0](PI-1.2.0.md), [Pi 1.5.2](PI-1.5.2.md) and [Pi 1.11.0](PI-1.11.0.md) contracts. Historical observations retain their original
+[Pi 1.2.0](PI-1.2.0.md), [Pi 1.5.2](PI-1.5.2.md), [Pi 1.11.0](PI-1.11.0.md) and
+[Pi 1.12.0](PI-1.12.0.md) contracts. Historical observations retain their original
 identities; the newer adapter does not requalify older receipts.
 
 Source inspected on 7 October 2026. Native ARM64 executor observations used
@@ -226,7 +227,7 @@ or `env save --sampling '{"temperature":0.5,"seed":123}'`.
 By default the runner disables every Pi retry layer, so one failed provider
 request fails the stage. A direct endpoint may opt in with integer
 `transient_retries` (0..3, default 0), which `env save --transient-retries N` writes.
-A release without reviewed retries refuses the endpoint with `unsupported-pi-settings`. For Pi 1.2.0, 1.5.2 and 1.11.0, whose retry
+A release without reviewed retries refuses the endpoint with `unsupported-pi-settings`. For Pi 1.2.0, 1.5.2, 1.11.0 and 1.12.0, whose retry
 settings were source-inspected, the runner then enables Pi's agent-level retry
 with that `maxRetries` and a 2-second base delay; SDK-level provider retries
 stay off. Pi retries only errors its own rule classifies as transient

@@ -281,8 +281,8 @@ class CampaignArithmeticTests(unittest.TestCase):
     def campaign_text():
         return re.sub(r'(?<=\d),(?=\d)', '', squash(section(CONTRIBUTING, 'Native qualification campaigns')))
 
-    def test_there_are_four_reviewed_releases(self):
-        self.assertEqual(len(release_contracts.RELEASES), 4)
+    def test_there_are_five_reviewed_releases(self):
+        self.assertEqual(len(release_contracts.RELEASES), 5)
 
     def test_one_and_two_release_numbers_match_the_tool(self):
         text = self.campaign_text()

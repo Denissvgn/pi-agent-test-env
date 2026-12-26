@@ -273,7 +273,7 @@ one that does would carry the key to the address in the answer. The reason is
 `endpoint-redirected`, and the message names only the host of the target. Pi has its own
 HTTP client, which this rule does not cover; the preflight stops a run whose endpoint
 redirects `/models` before Pi starts. An endpoint that redirects only its chat requests is
-not stopped: the runner leaves Pi's client as it is. Pi 1.5.2 and 1.11.0, each tried with
+not stopped: the runner leaves Pi's client as it is. Pi 1.5.2, 1.11.0 and 1.12.0, each tried with
 two servers on 127.0.0.1 that differ in port, follow such a redirect to the other server: it
 leaves out the `Authorization` header there, so the key is not sent, but on 307 and 308 it
 sends the same request with the whole conversation, and on 301, 302 and 303 a GET; it takes

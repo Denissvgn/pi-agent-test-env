@@ -222,7 +222,7 @@ entry loads as written and whether step 3 is needed. Then:
    reviewed releases are listed. Add a changelog fragment and regenerate
    `skill/MANIFEST.sha256`, because steps 4 and 5 change files under `skill/`.
 
-One hand edit stays: `test_there_are_four_reviewed_releases` in
+One hand edit stays: `test_there_are_five_reviewed_releases` in
 `tests/test_contributor_rules.py` fails after an adoption. Change its number together
 with every sentence of this document that counts the reviewed releases, and compute the
 campaign numbers for all reviewed releases again; the tests beside it check them.
@@ -279,8 +279,8 @@ frozen campaign manifest (the approval file described below) before `run`.
 
 The campaigns qualify the newest reviewed Pi release unless `--release` selects
 others. `--release` may be repeated, and `--release all` selects every reviewed
-release and cannot be combined with a name. With the four reviewed releases,
-`--release all` selects 458 cells and exceeds the planning hard launch ceiling
+release and cannot be combined with a name. With the five reviewed releases,
+`--release all` selects 573 cells and exceeds the planning hard launch ceiling
 (1,600 container launches or 256 networks), so the indexed `freeze` refuses it;
 name one or two releases instead.
 One release is 115 cells, 747 planned container launches and up to 845 registry

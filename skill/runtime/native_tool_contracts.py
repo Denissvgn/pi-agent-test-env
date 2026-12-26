@@ -254,6 +254,7 @@ _ADOPTED_TOOLS = {
                                                          'description': 'Maximum number of results (default: '
                                                                         '1000)'}}}},
     }),
+    '1.12.0': ('1.11.0', {}),
 }
 for _name, (_base, _changed) in _ADOPTED_TOOLS.items():
     _RELEASE_TOOLS[_name] = {**_RELEASE_TOOLS[_base], **_changed}
