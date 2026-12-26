@@ -251,6 +251,84 @@ class WayTests(Tree):
         self.check(through_a_link, lambda root: os.chmod(root / 'a/b', 0), declared=['sub'])
 
 
+class TrailingSlashTests(Tree):
+    """A link may name a file and go on with slashes or `.`. Linux refuses to read such a path and some
+    systems open the file, so the file is a target on every system. Nothing here reads through the link."""
+
+    def resolved_and_rewritten(self, links):
+        self.setUp()
+        write(self.root / 'v/file', 'real')
+        for name, text in links.items():
+            link(self.root / name, text)
+        targets = self.resolve()
+        (self.root / 'v/file').write_text('agent')
+        return targets
+
+    def test_a_file_named_with_a_slash_or_a_dot_is_a_target(self):
+        for end in ('/', '/.', '//', '/./'):
+            with self.subTest(end=end):
+                self.assertEqual(self.resolved_and_rewritten({'sub/dd': '../v/file' + end}), ['v/file'])
+                self.assertFalse(self.unchanged())
+
+    def test_a_link_to_a_link_that_has_the_slash(self):
+        targets = self.resolved_and_rewritten({'v/a': 'file', 'v/l': 'a/', 'sub/dd': '../v/l'})
+        self.assertEqual(targets, ['v/l', 'v/file'])
+        self.assertFalse(self.unchanged())
+
+    def test_a_name_or_two_dots_after_a_file_leave_it_a_passage(self):
+        for rest in ('/x', '/..', '/../other', '/./x'):
+            with self.subTest(rest=rest):
+                self.assertEqual(self.resolved_and_rewritten({'sub/dd': '../v/file' + rest}), [])
+                self.assertEqual(self.ways(), {'v': 'directory', 'v/file': 'file'})
+
+
+class SystemReaderTests(Tree):
+    """Links that systems may read differently, read by the system that runs the test. Whatever it reads
+    through the protected link must count as changed when it changes; where it refuses, nothing may break."""
+
+    FILES = ('d/file', 'd/v', 'd/folder/inside')
+    SHAPES = {
+        'file': {'sub/dd': '../d/file'},
+        'file/': {'sub/dd': '../d/file/'},
+        'file//': {'sub/dd': '../d/file//'},
+        'file/.': {'sub/dd': '../d/file/.'},
+        'file/./': {'sub/dd': '../d/file/./'},
+        'a link to a link with a slash': {'d/a': 'file', 'd/l': 'a/', 'sub/dd': '../d/l'},
+        'file/../v': {'sub/dd': '../d/file/../v'},
+        'link/../v': {'d/link': 'file', 'sub/dd': '../d/link/../v'},
+        'folder/': {'sub/dd': '../d/folder/'},
+        'folder/.': {'sub/dd': '../d/folder/.'},
+    }
+
+    def read(self):
+        through = self.root / 'sub/dd'
+        try:
+            if os.path.isdir(through):
+                return {name: (through / name).read_text() for name in os.listdir(through)}
+            return through.read_text()
+        except OSError:
+            return None
+
+    def test_whatever_this_system_reads_through_a_link_is_compared(self):
+        for shape, links in self.SHAPES.items():
+            with self.subTest(shape=shape):
+                self.setUp()
+                for name in self.FILES:
+                    write(self.root / name, 'real')
+                for name, text in links.items():
+                    link(self.root / name, text)
+                self.resolve()
+                before = self.read()
+                if shape in ('file', 'folder/'):
+                    self.assertIsNotNone(before, 'every system reads this one')
+                for name in self.FILES:
+                    (self.root / name).write_text('agent')
+                    counted = not self.unchanged()
+                    if self.read() != before:
+                        self.assertTrue(counted, f'{shape}: {name} is read through the link, its change is not counted')
+                    (self.root / name).write_text('real')
+
+
 class UnchangedTests(Tree):
     def test_other_contents_of_a_folder_on_the_way_may_change(self):
         for populate, folder in ((detour, 'other'), (through_a_link, 'a/b')):

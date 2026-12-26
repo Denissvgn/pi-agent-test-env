@@ -5,7 +5,11 @@ protected inputs count as changed.
 The reading is done by the operating system, which follows the links itself, so it shares nothing with
 the way the runner resolves them. Links name real and missing things, pass through other links and
 folders, use `..` after them, leave the project and can form loops; a change can delete, close, replace, move or
-re-create anything, or lead a folder into a changed copy of the whole tree."""
+re-create anything, or lead a folder into a changed copy of the whole tree.
+
+Many links to a file end with a slash or `/.`, which some systems accept and others refuse. A seed need
+not grow the same tree on another system, since the generator asks the system about paths while it grows
+one, so a breach is printed as its shape, to be rebuilt by hand."""
 import os
 from pathlib import Path
 import random
@@ -22,6 +26,7 @@ sys.path.insert(0, str(ROOT / 'runtime'))
 import pi_lab as lab
 
 SEED, TRIALS, SECONDS = 20261226, 1200, 60
+DEMANDED = ('targets', 'passages', 'differently', 'only_passages', 'benign')
 FOLDERS, FILES, LINKS = 'abcd', 'atu', 'abcdkl'
 MISSING = 'm'  # no tree is grown with this name
 READ_LIMIT = 3000
@@ -123,6 +128,24 @@ def grow(rng, root: Path):
         path = rng.choice(folders) / rng.choice(LINKS)
         if not os.path.lexists(path):
             os.symlink(str(root.parent) if rng.random() < .5 else '/nonexistent', path)
+    # All found before any is rewritten: a link may lead to a file through another of them.
+    for path in [path for path in every_entry(root) if os.path.islink(path) and os.path.isfile(path)]:
+        if rng.random() < .4:
+            text = os.readlink(path)
+            path.unlink()
+            os.symlink(text + rng.choice(('/', '//', '/.', '/./')), path)
+
+
+def shape(root: Path) -> list:
+    """Every entry of a tree, with the text of every link: enough to build it again by hand."""
+    lines = []
+    for path in every_entry(root):
+        name = path.relative_to(root).as_posix()
+        if os.path.islink(path):
+            lines.append(f'{name} -> {os.readlink(path)}')
+        else:
+            lines.append(name + '/' if os.path.isdir(path) else name)
+    return lines
 
 
 def declare(rng, root: Path) -> list:
@@ -294,7 +317,7 @@ def trial(seed: int, top: Path) -> dict:
     added = lab.protected_link_targets(workspace, declared, passages)
     paths = declared + [row['path'] for row in added]
     expected = lab.protected_before(workspace, declared, added)
-    facts = {'declared': declared, 'added': added, 'passages': passages,
+    facts = {'declared': declared, 'tree': shape(workspace), 'added': added, 'passages': passages,
              'same_at_first': lab.protected_hashes(workspace, paths, True, passages) == expected}
     before = read_copy(workspace, earlier, declared)
     facts['benign'] = rng.random() < .2
@@ -324,12 +347,19 @@ def run_trial(seed: int) -> dict:
         shutil.rmtree(top)
 
 
+def seen_enough(totals: dict) -> bool:
+    """Whether the trees and changes have tried what the rule is about."""
+    return totals['trials'] > 100 and all(totals[key] for key in DEMANDED)
+
+
 def search(first: int, trials: int, seconds: float) -> dict:
-    """Run trials from `first` on until the count or the time is used up; stop at the first breach."""
+    """Run at most `trials` trials from `first` on; stop at the first breach.
+
+    When the time is over, go on until seen_enough(): a slow machine must not end before the rare cases."""
     ended = time.monotonic() + seconds
     totals = dict.fromkeys(('trials', 'skipped', 'targets', 'passages', 'differently', 'only_passages', 'benign'), 0)
     for seed in range(first, first + trials):
-        if time.monotonic() > ended:
+        if time.monotonic() > ended and seen_enough(totals):
             break
         try:
             facts = run_trial(seed)
@@ -349,7 +379,7 @@ def search(first: int, trials: int, seconds: float) -> dict:
                   if facts['benign'] and facts['counts_changed'] else None)
         if broken:
             totals['breach'] = (seed, broken, {key: facts[key] for key in
-                                               ('declared', 'added', 'passages', 'before', 'after')})
+                                               ('declared', 'tree', 'added', 'passages', 'before', 'after')})
             break
     return totals
 
@@ -357,11 +387,11 @@ def search(first: int, trials: int, seconds: float) -> dict:
 class RandomLinkWayTests(unittest.TestCase):
     def test_whatever_reads_differently_counts_as_changed(self):
         totals = search(SEED, TRIALS, SECONDS)
-        self.assertNotIn('breach', totals)
-        # The trees and changes must have tried what the rule is about.
-        self.assertGreater(totals['trials'], 100, totals)
-        for key in ('targets', 'passages', 'differently', 'only_passages', 'benign'):
-            self.assertGreater(totals[key], 0, (key, totals))
+        if 'breach' in totals:
+            seed, broken, facts = totals['breach']
+            self.fail('\n'.join([f'seed {seed}: {broken}', f'declared: {facts["declared"]}', *facts['tree'],
+                                 f'before: {facts["before"]}', f'after: {facts["after"]}']))
+        self.assertTrue(seen_enough(totals), totals)
 
 
 if __name__ == '__main__':

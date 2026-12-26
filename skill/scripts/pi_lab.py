@@ -2054,6 +2054,9 @@ def protected_link_targets(workspace: Path, declared: list[str], passages: list 
     leads to in the end is returned, to be protected as a path of its own; so is a link that another
     link names in the end. A directory found there is searched for further links.
 
+    A file that only slashes and `.` follow, as in `file/`, is where the way ends too. Linux, which runs
+    the checks, refuses such a path; some systems open the file, so its content is compared as well.
+
     Everything else that the resolution depends on goes into `passages`, when a list is given, as
     {'path', 'state'} (see entry_state()): each directory that is entered by name, each link with
     more of the path behind it, and whatever stops the resolution, such as a missing name. These are
@@ -2138,6 +2141,8 @@ def protected_link_targets(workspace: Path, declared: list[str], passages: list 
                 # A file, or nothing: the walk ends here, whether or not the path does.
                 if link is None:
                     return None
+                if state in ('file', 'special') and not set(steps) - {'', '.'}:
+                    steps.clear()  # `file/` or `file/.`: refused by Linux, opened by some systems
                 if state != 'file' or steps:
                     passage(name, state)
                 # What a reader would get once the missing directories are there.
