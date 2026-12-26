@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import subprocess
@@ -451,12 +452,50 @@ def install_once(number, handler):
         def first(received, frame):
             install(signal.SIGINT, signal.SIG_IGN)
             handler(received, frame)
+        def reopen(unraisable):
+            # Python drops an interrupt raised inside a callback or a destructor and reports it here. Only the
+            # SIGINT that `first` let through can raise one, so the next SIGINT may pass; an interrupt that
+            # reached the entry point is never reported, so this does not reopen the door after it.
+            if unraisable.exc_type is KeyboardInterrupt:
+                install(signal.SIGINT, first)
+            else:
+                sys.__unraisablehook__(unraisable)
+        sys.unraisablehook = reopen
         return install(number, first)
     return install(number, handler)
 signal.signal = install_once
 sys.argv = sys.argv[1:]
 sys.path.insert(0, os.path.dirname(sys.argv[0]))
 runpy.run_path(sys.argv[0], run_name='__main__')
+'''
+
+# Raises the one SIGINT inside importlib's weakref callback `cb`, once the entry point has installed its handler.
+# Python can't pass that KeyboardInterrupt on, so it is swallowed there, as it is during a real import.
+TRACE_IMPORT_CALLBACK_ONCE = '''import signal, sys
+done = False
+def trace(frame, event, arg):
+    global done
+    if not done and event == 'line' and frame.f_code.co_name == 'cb' and 'importlib._bootstrap' in frame.f_code.co_filename and getattr(signal.getsignal(signal.SIGINT), '__name__', '') == 'first':
+        done = True
+        sys.stderr.write('AT import callback\\n'); sys.stderr.flush()
+        signal.raise_signal(signal.SIGINT)
+    return trace if not done else None
+sys.settrace(trace)
+'''
+
+# Takes one interrupt, then sleeps: every interrupt after the first must be ignored there.
+INTERRUPT_ONCE_THEN_SLEEP = '''import signal, sys, time
+def handler(number, frame):
+    raise KeyboardInterrupt
+signal.signal(signal.SIGINT, handler)
+print('ready', flush=True)
+try:
+    time.sleep(60)
+except KeyboardInterrupt:
+    print('reached', flush=True)
+    time.sleep(1)
+    print('survived', flush=True)
+sys.exit(130)
 '''
 
 
@@ -515,6 +554,45 @@ class IgnoredSigintEntryPointTests(unittest.TestCase):
                 child.close()
             # The worker waits for its private bootstrap, which never arrives.
             self.assertEqual(self.interrupt_until_exit(process), 130)
+
+    def test_swallowed_interrupt_in_import_callback_still_exits_130(self):
+        parent, child = socket.socketpair()
+        with tempfile.TemporaryFile() as lease, parent:
+            try:
+                process = subprocess.Popen([sys.executable, '-B', '-c', TRACE_IMPORT_CALLBACK_ONCE + FIRST_INTERRUPT_ONLY,
+                                            str(SCRIPTS / 'parallel_worker.py'), str(child.fileno()), str(lease.fileno())],
+                                           pass_fds=(child.fileno(), lease.fileno()), preexec_fn=ignore_sigint,
+                                           env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'},
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            finally:
+                child.close()
+            try:
+                # The one SIGINT is raised by the trace itself. Repeats start only after it, so the first repeat
+                # after the swallowed interrupt is the one that must get through.
+                self.assertTrue(select.select([process.stderr], [], [], 60)[0], 'Import callback was never reached')
+                self.assertIn(b'AT import callback', process.stderr.readline())
+                self.assertEqual(self.interrupt_until_exit(process), 130)
+            finally:
+                process.stderr.close()
+
+    def test_interrupts_after_the_entry_point_received_one_are_ignored(self):
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / 'entry.py'
+            script.write_text(INTERRUPT_ONCE_THEN_SLEEP)
+            process = subprocess.Popen(entry_point(script), preexec_fn=ignore_sigint,
+                                       env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'},
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            try:
+                self.assertEqual(process.stdout.readline().strip(), b'ready')
+                process.send_signal(signal.SIGINT)
+                self.assertEqual(process.stdout.readline().strip(), b'reached')
+                for _ in range(10):
+                    process.send_signal(signal.SIGINT)
+                    time.sleep(0.1)
+                self.assertEqual(process.wait(timeout=30), 130)
+                self.assertEqual(process.stdout.read().strip(), b'survived')
+            finally:
+                process.stdout.close()
 
     def test_campaign_tools_install_handlers_and_exit_130(self):
         for path in (SCRIPTS / 'pi_lab.py', SCRIPTS / 'parallel_worker.py',
