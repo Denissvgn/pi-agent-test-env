@@ -64,8 +64,9 @@ that the walk really is in), adds what the link names to the protected set
 is not a protected path: an agent is not told about it and may change the other files in such a
 folder. After the agents, and before and after each check, the runner compares only whether each
 passage is still what it was (a folder that can be listed and entered, a link with the same text).
-If one is not, the protected inputs count as changed, and `apply` refuses the change, also with
-`--allow-failed`. This finds a change after the fact; it does not stop an agent from making one.
+If one is not, the protected inputs count as changed. `apply` refuses any change that would alter
+the way in the project, also with `--allow-failed`. This finds a change after the fact; it does not
+stop an agent from making one.
 A link that leads out of the project adds nothing: the default project copy does not keep it.
 
 4.11.0 does not protect link targets at all. An earlier, unreleased form of this protection

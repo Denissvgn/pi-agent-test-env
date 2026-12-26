@@ -223,6 +223,14 @@ class WayTests(Tree):
         self.check(populate, repoint)
         self.assertEqual(self.added, [])
 
+    def test_the_links_in_a_folder_that_a_link_leads_to(self):
+        def populate(root):
+            write(root / 'ext/t', 'real')
+            link(root / 'data/inner', '../ext/t')
+            link(root / 'sub/d', '../data')
+        self.check(populate, lambda root: (root / 'ext/t').write_text('agent'))
+        self.assertEqual([row['path'] for row in self.added], ['data', 'ext/t'])
+
     def test_a_declared_path_that_is_read_through_links(self):
         def populate(root):
             write(root / 'real/er/other')
@@ -273,7 +281,7 @@ class UnchangedTests(Tree):
         link(self.root / 'sub/b', 'a')
         link(self.root / 'sub/absolute', '/etc/hosts')
         link(self.root / 'sub/above', '../../outside')
-        link(self.root / 'sub/whole', '..')
+        link(self.root / 'sub/up', '..')
         link(self.root / 'sub/long', 'x/' * 100 + 'y')
         self.assertEqual(sorted(self.resolve()), sorted(['sub/a', 'sub/b', 'sub/loop', 'sub/' + 'x/' * 100 + 'y']))
 
@@ -281,7 +289,7 @@ class UnchangedTests(Tree):
         for number in range(1, 60):
             link(self.root / f'l{number:02}', f'l{number + 1:02}')
         link(self.root / 'sub/dd', '../l01')
-        self.assertEqual(self.resolve(), [f'l{number:02}' for number in range(1, lab.LINK_HOPS + 1)])
+        self.assertEqual(self.resolve(), [f'l{number:02}' for number in range(1, 41)])  # Linux follows 40
 
 
 class RecordTests(Tree):
@@ -337,7 +345,7 @@ def copy_every_link(real):
 class RunTests(unittest.TestCase):
     """The same cases through a whole run with a synthetic agent stage."""
 
-    def run_project(self, populate, agent=lambda workspace: None, check=None, every_link=False):
+    def run_project(self, populate, agent=lambda workspace: None, check=None, every_link=False, protected=('sub',)):
         seen = {}
         with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
             top = Path(td)
@@ -345,7 +353,8 @@ class RunTests(unittest.TestCase):
             populate(top / 'project')
             args.include, args.exclude = [], []
             lab.save(Path(args.plan), {'schema': 1, 'agents': [{'name': 'dev', 'prompt': 'p', 'require_tools': []}],
-                                       'checks': [{'name': 'oracle', 'argv': ['true']}], 'protected_paths': ['sub']})
+                                       'checks': [{'name': 'oracle', 'argv': ['true']}],
+                                       'protected_paths': list(protected)})
 
             def stage(a, image, run, workspace, label, operation, **kw):
                 (run / label).mkdir(exist_ok=True)
@@ -416,6 +425,12 @@ class RunTests(unittest.TestCase):
             (workspace / 'other/keep').unlink()
             write(workspace / 'other/new', 'new')
         self.unchanged(self.run_project(detour, agent))
+
+    def test_the_way_to_a_path_that_is_protected_by_name_is_watched_too(self):
+        """The link adds no target here, so the passages are all that its record holds."""
+        seen = self.run_project(detour, delete, protected=['sub', 'ext/in/t'])
+        self.assertEqual(seen['result']['protected_inputs']['link_targets'], [])
+        self.changed(seen, None)
 
     def test_a_check_that_changes_the_way_is_not_believed(self):
         seen = self.run_project(detour, check=delete)

@@ -140,7 +140,7 @@ def declare(rng, root: Path) -> list:
             here = here / parts[-1]
         if not parts or not here.exists() or here.resolve() == root or not here.resolve().is_relative_to(root):
             continue
-        # A declared path has something to read, or a link on the way to it.
+        # Not covered by this search.
         if str(here) == os.path.realpath(here) and here.is_dir() and not any(
                 path.is_symlink() or not path.is_dir() for path in every_entry(here)):
             continue
@@ -249,7 +249,7 @@ def reading(root: Path, path: Path, above: frozenset, count: list):
     if not stat.S_ISDIR(info.st_mode):
         return 'special'
     if real == str(root):
-        return 'the whole project'
+        return 'not covered by this search'
     if real in above:
         return 'again'
     try:
@@ -259,7 +259,6 @@ def reading(root: Path, path: Path, above: frozenset, count: list):
     found = {}
     for name in names:
         value = reading(root, path / name, above | {real}, count)
-        # A folder is listed with what holds a file or a link.
         if value != {} or (path / name).is_symlink():
             found[name] = value
     return found
