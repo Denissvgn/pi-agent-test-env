@@ -483,17 +483,19 @@ def trace(frame, event, arg):
 sys.settrace(trace)
 '''
 
-# Takes one interrupt, then sleeps: every interrupt after the first must be ignored there.
-INTERRUPT_ONCE_THEN_SLEEP = '''import signal, sys, time
+# Takes one interrupt, then waits for a line on stdin: every interrupt after the first must be ignored there.
+INTERRUPT_ONCE_THEN_WAIT_FOR_LINE = '''import signal, sys, time
 def handler(number, frame):
     raise KeyboardInterrupt
 signal.signal(signal.SIGINT, handler)
-print('ready', flush=True)
 try:
-    time.sleep(60)
+    print('ready', flush=True)
+    # Short sleeps, so that a signal arriving just before the wait starts is handled within 0.05 s.
+    for _ in range(1200):
+        time.sleep(0.05)
 except KeyboardInterrupt:
     print('reached', flush=True)
-    time.sleep(1)
+    sys.stdin.readline()
     print('survived', flush=True)
 sys.exit(130)
 '''
@@ -501,6 +503,16 @@ sys.exit(130)
 
 def entry_point(script, *arguments):
     return [sys.executable, '-B', '-c', FIRST_INTERRUPT_ONLY, str(script), *arguments]
+
+
+def end_process(process):
+    """Ends a test child that is still running after a failed assertion, and reaps it."""
+    if process.poll() is None:
+        process.kill()
+    process.wait()
+    if process.stdin is not None:
+        with contextlib.suppress(BrokenPipeError):
+            process.stdin.close()
 
 
 class IgnoredSigintEntryPointTests(unittest.TestCase):
@@ -573,15 +585,16 @@ class IgnoredSigintEntryPointTests(unittest.TestCase):
                 self.assertIn(b'AT import callback', process.stderr.readline())
                 self.assertEqual(self.interrupt_until_exit(process), 130)
             finally:
+                end_process(process)
                 process.stderr.close()
 
     def test_interrupts_after_the_entry_point_received_one_are_ignored(self):
         with tempfile.TemporaryDirectory() as td:
             script = Path(td) / 'entry.py'
-            script.write_text(INTERRUPT_ONCE_THEN_SLEEP)
+            script.write_text(INTERRUPT_ONCE_THEN_WAIT_FOR_LINE)
             process = subprocess.Popen(entry_point(script), preexec_fn=ignore_sigint,
                                        env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'},
-                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             try:
                 self.assertEqual(process.stdout.readline().strip(), b'ready')
                 process.send_signal(signal.SIGINT)
@@ -589,9 +602,15 @@ class IgnoredSigintEntryPointTests(unittest.TestCase):
                 for _ in range(10):
                     process.send_signal(signal.SIGINT)
                     time.sleep(0.1)
+                # The child ends only after this line. If it already died, the write may fail; its exit code decides.
+                with contextlib.suppress(BrokenPipeError):
+                    process.stdin.write(b'\n')
+                    process.stdin.flush()
+                    process.stdin.close()
                 self.assertEqual(process.wait(timeout=30), 130)
                 self.assertEqual(process.stdout.read().strip(), b'survived')
             finally:
+                end_process(process)
                 process.stdout.close()
 
     def test_campaign_tools_install_handlers_and_exit_130(self):
