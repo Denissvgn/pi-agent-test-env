@@ -45,7 +45,7 @@ skill. Replace the words in capitals with real values.
 `result.json` in the run directory (`run_dir` in the document).
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --format json --image pi-agent-tests:core-1.11.0 --pi-version 1.11.0
+python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --format json --image pi-agent-tests:core-1.12.0 --pi-version 1.12.0
 python3 "$SKILL_DIR/scripts/pi_lab.py" doctor --format json --image IMAGE --endpoint ENDPOINT_FILE --environment ENVIRONMENT_FILE --lock-file LOCK_FILE
 python3 "$SKILL_DIR/scripts/pi_lab.py" preflight --format json --image IMAGE --endpoint ENDPOINT_FILE --environment ENVIRONMENT_FILE --results-dir RESULTS_DIR --lock-file LOCK_FILE
 python3 "$SKILL_DIR/scripts/pi_lab.py" smoke --format json --image IMAGE --endpoint ENDPOINT_FILE --environment ENVIRONMENT_FILE --results-dir RESULTS_DIR --lock-file LOCK_FILE
@@ -54,7 +54,7 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" run --format json --image IMAGE --project
 
 `smoke` runs its own plan in its own workspace, so `--project` and `--plan` are left out. `doctor` has no
 `--results-dir`. `doctor --probe-image` adds the rows `image-probe`, `pi-release-contract`, `tmp-writable` and
-`image-contract`. `doctor --skip-network` skips the host model-list probe. Pi 1.11.0 is the default, reviewed and not
+`image-contract`. `doctor --skip-network` skips the host model-list probe. Pi 1.12.0 is the default, reviewed and not
 qualified; 1.5.2 is the qualified release.
 
 ## Where the reason is

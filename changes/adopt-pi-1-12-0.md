@@ -1,0 +1,7 @@
+kind: added
+
+Pi 1.12.0 and Pi 1.11.0 are reviewed releases, next to 0.87.1, 1.2.0 and 1.5.2. Neither is qualified: no campaign has run on them, and Pi 1.5.2 stays the qualified release. `ensure-image --pi-version` accepts both, and each has a fixture profile (`profile.pi-1.12.0.json`, `profile.pi-1.11.0.json`). The built-in image name and `quickstart` without `--pi-version` follow the newest reviewed release, so they now select 1.12.0.
+
+To keep the qualified release, run `pi_lab.py ensure-image --image pi-agent-tests:core-1.5.2 --pi-version 1.5.2` and then `export PI_LAB_IMAGE=pi-agent-tests:core-1.5.2`, or pass `--image pi-agent-tests:core-1.5.2` to each command. `quickstart` takes the newest reviewed release unless you pass `--pi-version 1.5.2`, and saves the image that it used as `image` in the user `defaults.json`.
+
+What differs from Pi 1.5.2 for a task, on both: a `find` pattern that contains `/` now starts at the search directory, Pi uses a path with a leading `@` as written, and Pi's own system prompt names the model. For a task, 1.12.0 differs from 1.11.0 only in how the run time of a `bash` command with a time limit is measured. `PI-1.11.0.md` and `PI-1.12.0.md` record the reviews. Experiments prepared before these releases were added can still be reported and exported, application experiments included. They cannot run or resume with this runner, on any image: prepare a new one.

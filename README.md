@@ -73,7 +73,7 @@ Run directory: /home/you/.local/state/pi-agent-test-env/runs/...
 ...
 ```
 
-The command also says that Pi 1.11.0 is reviewed, not qualified: [what that means](#stability-and-support). If a step stops, for
+The command also says that Pi 1.12.0 is reviewed, not qualified: [what that means](#stability-and-support). If a step stops, for
 example because the server needs a key, it prints a `Remedy:`. Do that and run the command again: it goes on with what is
 already set up. If `smoke` or the demo ends with `FAIL`, go to [Troubleshooting](#troubleshooting) instead; it also has the other usual cases.
 
@@ -174,8 +174,8 @@ Version 4.11.0 is a stable release. This page describes the `main` branch, which
 |---|---|
 | Serial and parallel runs, indexed runs (with named environments), saved and explicit endpoints, frozen experiments (fixed inputs, repeated trials), fixture lookup (the example of an extra tool), application credentials, sandboxed browser tasks | Stable |
 | Pi 1.5.2, on ARM64 | Qualified: the release qualified for 4.11.0; choose it with `quickstart --pi-version 1.5.2` |
-| Pi 1.11.0 | The default. Reviewed, not qualified: its interface was checked, but no campaign has run it with a real model yet |
-| Earlier Pi 1.2.0 and 0.87.1, and AMD64 | Not qualified for 4.11.0; you can still use them |
+| Pi 1.12.0 | The default. Reviewed, not qualified: its interface was checked, but no campaign has run it with a real model yet |
+| Pi 1.11.0, 1.2.0 and 0.87.1, and AMD64 | Not qualified for 4.11.0; you can still use them |
 | Some newer and special features | Experimental, not qualified: [the list](skill/references/EXPERIMENTAL.md) |
 
 Qualification holds only for the image, model and configuration in the [record](skill/QUALIFICATION.md). See also the

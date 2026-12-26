@@ -38,7 +38,7 @@ The Operation SDK and the owner-cleanup helpers are experimental and have their 
 
 ## Pi releases
 
-The newest reviewed Pi release is 1.11.0. It is reviewed, not yet qualified: no campaign has run on it. The one release that is qualified is 1.5.2. The built-in image name and `quickstart` follow the newest reviewed release.
+The newest reviewed Pi release is 1.12.0. It is reviewed, not yet qualified: no campaign has run on it. The one release that is qualified is 1.5.2. The built-in image name and `quickstart` follow the newest reviewed release.
 
 To work with the qualified release, name it to `quickstart`:
 
@@ -55,7 +55,7 @@ export PI_LAB_IMAGE=pi-agent-tests:core-1.5.2
 
 The variable makes `doctor`, `preflight`, `smoke`, `run` and `delegate` in that shell use the image, above every saved default. `ensure-image --pi-version` without `--image` names the image `pi-agent-tests:core-RELEASE`, also when `PI_LAB_IMAGE` or a saved `image` is a name for another release; that name stays as it is. A name with a registry in front, such as `localhost:5000/pi-agent-tests:core-1.5.2`, counts as your own name, and a name given with `--image` is taken as it is.
 
-Earlier reviewed releases (0.87.1, 1.2.0 and 1.5.2) stay selectable with their reviewed contracts. 0.87.1 and 1.2.0 are not qualified again, and no removal is scheduled. A release that has no reviewed contract is refused; nothing is substituted for it. The contracts are in [PI-COMPATIBILITY.md](PI-COMPATIBILITY.md), [PI-1.2.0.md](PI-1.2.0.md), [PI-1.5.2.md](PI-1.5.2.md) and [PI-1.11.0.md](PI-1.11.0.md).
+Earlier reviewed releases (0.87.1, 1.2.0, 1.5.2 and 1.11.0) stay selectable with their reviewed contracts. 0.87.1 and 1.2.0 are not qualified again, no campaign ran on 1.11.0, and no removal is scheduled. A release that has no reviewed contract is refused; nothing is substituted for it. The contracts are in [PI-COMPATIBILITY.md](PI-COMPATIBILITY.md), [PI-1.2.0.md](PI-1.2.0.md), [PI-1.5.2.md](PI-1.5.2.md), [PI-1.11.0.md](PI-1.11.0.md) and [PI-1.12.0.md](PI-1.12.0.md).
 
 ## Host requirements
 

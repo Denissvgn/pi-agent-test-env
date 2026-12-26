@@ -7,7 +7,8 @@ every continuation. Unknown, ambiguous and prerelease versions are unsupported.
 Builds still require an explicit Pi pin; no latest release or fallback is selected.
 This page records what changed for this runner since the reviewed 1.2.0 contract
 ([PI-1.2.0.md](PI-1.2.0.md)); everything not listed here carries over unchanged.
-Pi 1.11.0 has its own contract; see [PI-1.11.0.md](PI-1.11.0.md).
+Later releases have their own contracts; see [PI-1.11.0.md](PI-1.11.0.md) and
+[PI-1.12.0.md](PI-1.12.0.md).
 
 ## Inspected upstream identity
 

@@ -1,14 +1,15 @@
 # Reviewed Pi 1.11.0 execution contract
 
-Pi 0.87.1, 1.2.0, 1.5.2 and 1.11.0 have separate exact contracts in
+Every reviewed release has a separate exact contract in
 `runtime/release_contracts.py`. The host chooses from the observed image version,
 checks it before dispatch, and binds the selected contract to the worker and
 every continuation. Unknown, ambiguous and prerelease versions are unsupported.
 Builds still require an explicit Pi pin; no latest release or fallback is selected.
 This page records what changed for this runner since the reviewed 1.5.2 contract
 ([PI-1.5.2.md](PI-1.5.2.md)); everything not listed here carries over unchanged.
+Pi 1.12.0 has its own contract; see [PI-1.12.0.md](PI-1.12.0.md).
 
-**Pi 1.11.0 is reviewed, not yet qualified.** Pi 1.5.2 is the release that the last
+**Pi 1.11.0 is reviewed, not qualified.** Pi 1.5.2 is the release that the last
 native campaign qualified; see [Qualification scope](#qualification-scope).
 
 ## Inspected upstream identity
@@ -127,10 +128,9 @@ or an application experiment.
 
 ## Qualification scope
 
-No native campaign has run on Pi 1.11.0, and no model has worked with it in this
-project. The review establishes adapter behavior only. A campaign on exact images has
+No native campaign has run on Pi 1.11.0. The review establishes adapter behavior only. A campaign on exact images has
 to pass before 1.11.0 can be called qualified. The built-in image name and
-`quickstart` without `--pi-version` follow the newest reviewed release, and `quickstart`
+`quickstart` without `--pi-version` follow the newest reviewed release, now 1.12.0, and `quickstart`
 saves its image as the default; [SUPPORT.md](SUPPORT.md#pi-releases) has the commands
 for the qualified 1.5.2. Consult [QUALIFICATION.md](../QUALIFICATION.md) for actual
 completed evidence and limits.
