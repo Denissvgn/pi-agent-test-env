@@ -18,13 +18,14 @@ does not exercise them.
 | Stable scope, native ARM64, Pi 1.5.2 | Qualified on 15 November 2026 for the recorded image, model and configuration |
 | Writable `/tmp` in child containers (4.11.0) | Part of the stable scope: present in every container of the release campaign |
 | Unattended-wrapper additions (4.11.0): `--network endpoint-only`, `verdict` and `usage_summary`, run budget options, lock holder report, run labels, `leftovers` and `cleanup --run` | Experimental; offline tests, and for `endpoint-only` the proof on Docker Desktop for macOS and on hosted Ubuntu 24.04 runners (ARM64 and AMD64), and a preflight, runs and their cleanup against a stub HTTP server on Docker Desktop for macOS, with no run with a real model. Not exercised by the release campaign, apart from `verdict` and `usage_summary` being recorded for every run |
-| Pi 1.11.0 | Reviewed after this release, not yet qualified: no campaign and no run with a model |
+| Pi 1.12.0 | Reviewed after this release, not yet qualified: no campaign and no run with a model |
+| Pi 1.11.0 | Reviewed after this release, not qualified: no campaign |
 | Pi 1.2.0 | Reviewed contract unchanged; deferred, last qualified for 4.9.1 on earlier code |
 | Pi 0.87.1 | Reviewed contract unchanged; deferred, last qualified for 4.5.0 on earlier code |
-| Native AMD64 | Unqualified, including the AMD64 `fd` build; the core image with the newest reviewed Pi, now 1.11.0, is verified in CI with a scripted model |
+| Native AMD64 | Unqualified, including the AMD64 `fd` build; the core image with the newest reviewed Pi, now 1.12.0, is verified in CI with a scripted model |
 | Host Python 3.10 and 3.11 | Deferred: the supported floor is 3.12 and release checks no longer run on them; `doctor` fails on them |
 | Repeated-tool-call guard (4.9.1) | Always on; stopped no stage in the release campaign, and its stop path is covered by offline tests |
-| Direct-endpoint `transient_retries` (4.9.1) | Experimental, for Pi 1.2.0, 1.5.2 and 1.11.0; offline tests only, not exercised by the release campaign |
+| Direct-endpoint `transient_retries` (4.9.1) | Experimental, for Pi 1.2.0, 1.5.2, 1.11.0 and 1.12.0; offline tests only, not exercised by the release campaign |
 | Compiled application client and native call budgets (4.6.0) | Experimental; partial native qualification on earlier Pi releases only, none on Pi 1.5.2; authenticated browser workflows unqualified |
 | `registry-inspect` and `registry-recover` (4.6.1) | Experimental; not exercised by the release campaign |
 | Application owner cleanup (4.7.0) and legacy owner proof (4.8.0) | Experimental; synthetic conformance only, no real owner cleanup or replay |

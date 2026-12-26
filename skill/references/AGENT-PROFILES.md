@@ -21,7 +21,7 @@ tools, required_tools, assets, service_endpoints. The empty builtin declaration
 has id/kind builtin and empty arrays. The fixture kind/id is fixture-lookup,
 with one component `{id: fixture-lookup, kind: pi-extension, version: "1",
 pi_release: "0.87.1", entrypoint: fixture-lookup.mjs}` (or the separately reviewed
-exact `1.2.0`, `1.5.2` or `1.11.0` declaration) and exactly one declared and
+exact `1.2.0`, `1.5.2`, `1.11.0` or `1.12.0` declaration) and exactly one declared and
 required successful tool, fixture_lookup. Service endpoints must be empty: this
 profile adds no network service, credentials, setup command or privileges.
 
@@ -63,8 +63,9 @@ ambient extensions/skills/context files/templates/themes remain in effect.
 The trusted profile monitor reads immutable per-segment context, selects exactly
 the declared active tools and emits a pi_lab_profile entry with parent IDs,
 profile digest, observed registered/active tools and loaded asset hashes. Custom
-fixture code is loaded only by an explicit -e argument on reviewed Pi 0.87.1, 1.2.0, 1.5.2 or 1.11.0.
-The direct-tool selection is retained on every reviewed release. Pi 1.2.0, 1.5.2 and 1.11.0 keep
+fixture code is loaded only by an explicit -e argument on reviewed Pi 0.87.1, 1.2.0, 1.5.2,
+1.11.0 or 1.12.0. The direct-tool selection is retained on every reviewed release.
+Pi 1.2.0, 1.5.2, 1.11.0 and 1.12.0 keep
 MCP tools unless separately excluded, so `--no-extensions` and their `--no-mcp`
 flag are mandatory in the newer contracts. The CLI selection constrains built-in and registered custom
 tools; it includes the full declared set before the explicit registry selection.
@@ -99,14 +100,15 @@ remain unqualified. See VALIDATION.md for evidence scope.
 For Pi 1.2.0 select `assets/profiles/fixture-lookup/profile.pi-1.2.0.json` explicitly.
 For Pi 1.5.2 select `assets/profiles/fixture-lookup/profile.pi-1.5.2.json` explicitly.
 For Pi 1.11.0 select `assets/profiles/fixture-lookup/profile.pi-1.11.0.json` explicitly.
+For Pi 1.12.0 select `assets/profiles/fixture-lookup/profile.pi-1.12.0.json` explicitly.
 The original `profile.json` remains release-bound to 0.87.1 with unchanged bytes.
-See [PI-1.2.0.md](PI-1.2.0.md), [PI-1.5.2.md](PI-1.5.2.md) and [PI-1.11.0.md](PI-1.11.0.md) for the newer contracts.
+See [PI-1.2.0.md](PI-1.2.0.md), [PI-1.5.2.md](PI-1.5.2.md), [PI-1.11.0.md](PI-1.11.0.md) and [PI-1.12.0.md](PI-1.12.0.md) for the newer contracts.
 
 ## Compiled application profile
 
 The [application client](APPLICATION-CLIENT.md) uses exactly the bundled
 `application-client.mjs` and `instructions.md` bytes, a release-bound component
-for Pi 0.87.1, 1.2.0, 1.5.2 or 1.11.0, and the fixed private helper endpoint
+for Pi 0.87.1, 1.2.0, 1.5.2, 1.11.0 or 1.12.0, and the fixed private helper endpoint
 `http://pi-application:8081/tool`. Rehashing arbitrary JavaScript is unsupported.
 The source stage explicitly names `profile: "application-client"`; compilation
 freezes its identity and selects the stage's exact native tool schemas.

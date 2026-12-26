@@ -24,7 +24,7 @@ has, and what runs in CI. The runner does not install, start or change a model s
 
 One configuration: the 4.11.0 release campaign ran Pi 1.5.2 on native `linux/arm64` with the model
 `unsloth/Qwen3.8-Flash-Next-GGUF`; [QUALIFICATION.md](../QUALIFICATION.md) has its scope and limits. That does not carry
-over to another model, server or configuration, nor to Pi 1.11.0, the default, which is reviewed and not qualified. The
+over to another model, server or configuration, nor to Pi 1.12.0, the default, which is reviewed and not qualified. The
 record names no server program, so none of the recipes below is qualified.
 
 ## From a container to the server
@@ -62,7 +62,7 @@ make a session ID, and store the server's key at the hidden prompt of your own t
 
 ```bash
 export SKILL_DIR=/path/to/the/skill
-python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --pi-version 1.11.0
+python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --pi-version 1.12.0
 export PI_LAB_SESSION=$(python3 "$SKILL_DIR/scripts/pi_lab.py" env new-session)
 python3 "$SKILL_DIR/scripts/pi_lab.py" secrets set PI_API_KEY
 ```
@@ -183,7 +183,7 @@ depends on the model and the server, and no typical value has been measured.
   Dockerfile for Pi 1.5.2 on `linux/arm64`. That daemon uses the containerd image store, which keeps the compressed
   layers beside the unpacked ones ([Docker](https://docs.docker.com/engine/storage/containerd/), read 2026-12-22), and
   the number is what `docker image ls` shows there as disk usage. The two images share layers, so together they take
-  less than the sum. Nothing was measured for Pi 1.11.0 or for AMD64.
+  less than the sum. Nothing was measured for Pi 1.11.0, Pi 1.12.0 or AMD64.
 - **Network of a build**: Docker Hub (`docker.io`) for the base image and BuildKit, the Debian package repositories that
   the base image names, `github.com` for `fd` and `release-assets.githubusercontent.com`, where GitHub sends that download
   ([domains](https://docs.github.com/en/actions/reference/runners/self-hosted-runners), read 2026-12-23), and the npm

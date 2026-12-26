@@ -144,7 +144,7 @@ host (the Docker version and platform gates), environment (`env discover`, `env 
 `env confirm`), key, image (`ensure-image --policy auto` for the newest reviewed Pi
 release or the one of `--pi-version`, under the name `pi-agent-tests:core-RELEASE`,
 profile core, the native platform and `assets/resources/low-impact.json`),
-preflight, smoke and run. The newest reviewed release, 1.11.0, is not qualified yet
+preflight, smoke and run. The newest reviewed release, 1.12.0, is not qualified yet
 ([SUPPORT.md](SUPPORT.md#pi-releases) says how to work with the qualified one). Each step
 runs the existing command in the same process. The first step that fails ends the command
 with that step's exit code, reason and remedy: 10 with no saved environment and no
@@ -178,7 +178,7 @@ file still sets another image for later commands.
 
 `quickstart` does the steps below in one command. Do them one by one to see each result, or to choose the model
 limits, the image or the resource policy yourself. They build the image of the qualified Pi release, 1.5.2; without
-`--pi-version`, `quickstart` takes the newest reviewed one, 1.11.0. Keep one terminal for all of them, and go on only
+`--pi-version`, `quickstart` takes the newest reviewed one, 1.12.0. Keep one terminal for all of them, and go on only
 after a command succeeded.
 
 ### Look at the plan
@@ -261,7 +261,7 @@ Leave `--platform` out: the platform is then the one of your Docker daemon.
 ### State the choices once
 
 The image, the resource policy and the session can be stated once, so that no later command needs an option for them.
-The built-in image name is the one of the newest reviewed release, 1.11.0, so a run on 1.5.2 has to name its image:
+The built-in image name is the one of the newest reviewed release, 1.12.0, so a run on 1.5.2 has to name its image:
 
 ```bash
 printf '{"schema": 1, "image": "%s", "resources": "%s"}\n' pi-agent-tests:core-1.5.2 bundled:low-impact > "$HOME/pi-lab-defaults.json"

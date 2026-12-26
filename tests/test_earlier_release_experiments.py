@@ -1,6 +1,6 @@
 """An application experiment prepared before a later Pi release was adopted stays readable and stays not runnable.
 
-The earlier runner is this one with the newest release taken out of the reviewed set.
+The earlier runner is this one with the newest releases taken out of the reviewed set.
 No Docker, helper, Pi, model, network or scorer process is executed.
 """
 import argparse
@@ -25,24 +25,30 @@ import test_application_experiment_integration as integration
 import test_application_experiments as experiment_fixture
 
 EARLIER = release_contracts.RELEASES[:-1]
+EARLIER_SETS = (EARLIER, EARLIER[:-1])  # before the last adoption, and before the one before it
 
 
-def before_the_newest_release():
-    return mock.patch.object(release_contracts, 'RELEASES', EARLIER)
+def before_the_newest_release(reviewed=EARLIER):
+    return mock.patch.object(release_contracts, 'RELEASES', reviewed)
 
 
 class FinishedExperimentTests(unittest.TestCase):
     def test_it_is_reported_and_exported_and_not_resumed(self):
+        for reviewed in EARLIER_SETS:
+            with self.subTest(newest=reviewed[-1]):
+                self.reported_and_exported_and_not_resumed(reviewed)
+
+    def reported_and_exported_and_not_resumed(self, reviewed):
         fixture = integration.ApplicationExperimentIntegrationTests(methodName='runTest')
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         root = fixture.prepared
-        with before_the_newest_release():
+        with before_the_newest_release(reviewed):
             fixture.prepare()
             self.assertEqual(experiments.execute(root, lab, session='fixture')['status'], 'completed')
 
         metadata, _ = experiments.verify(root, lab)
-        self.assertEqual(set(metadata['release_contracts']), set(EARLIER))
+        self.assertEqual(set(metadata['release_contracts']), set(reviewed))
         for op in ('experiment-report', 'experiment-export'):
             with self.subTest(op), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(experiments.command(argparse.Namespace(op=op, experiment=str(root)), lab), 0)
