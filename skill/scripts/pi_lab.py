@@ -2000,71 +2000,191 @@ def record_size(value) -> int:
     return len((json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8', 'backslashreplace'))
 
 
-# The link targets are listed in protected-links.json and again, one level deeper, in summary.json and
-# result.json beside the rest of the run. Every record is read back only up to controls.RECORD_LIMIT
-# (1 MiB), so the list, measured as summary.json holds it, may fill that limit less this reserve.
+# The link targets, and what the links pass through on the way to them, are listed in protected-links.json
+# and again, one level deeper, in summary.json and result.json beside the rest of the run. Every record is
+# read back only up to controls.RECORD_LIMIT (1 MiB), so the lists, measured as summary.json holds them,
+# may fill that limit less this reserve.
 LINK_RECORD_RESERVE = 128 * 1024
 
+# The links that Linux, which the container runs, follows in one path before it gives up.
+LINK_HOPS = 40
 
-def protected_link_targets(workspace: Path, declared: list[str]) -> list[dict]:
+# Where protected_hashes() lists what is no longer as recorded on the way of a link. No project path
+# starts with a slash.
+CHANGED_PASSAGES = '/passages'
+
+
+def entry_state(path: Path) -> str:
+    """What stands at `path`, whose directories are known not to be links.
+
+    'directory' (it can be listed and entered) or 'closed' (it cannot), 'link:' and the digest of the
+    text of a link, 'file', 'special', 'absent' or 'unreadable'."""
+    try:
+        info = os.lstat(path)
+        if stat.S_ISLNK(info.st_mode):
+            return 'link:' + hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()
+    except (FileNotFoundError, NotADirectoryError):
+        return 'absent'
+    except OSError:
+        return 'unreadable'
+    if stat.S_ISDIR(info.st_mode):
+        return 'directory' if os.access(path, os.R_OK | os.X_OK) else 'closed'
+    return 'file' if stat.S_ISREG(info.st_mode) else 'special'
+
+
+def passage_state(root: Path, name: str) -> str:
+    """entry_state() of `name` below `root` without following a link: 'behind-link' when a directory
+    above it is a link now."""
+    parts = name.split('/')
+    if any(os.path.islink(os.path.join(root, *parts[:end])) for end in range(1, len(parts))):
+        return 'behind-link'
+    return entry_state(os.path.join(root, *parts))
+
+
+def protected_link_targets(workspace: Path, declared: list[str], passages: list | None = None) -> list[dict]:
     """The paths that a link under the declared protected paths leads to, inside the copy.
 
     A link is protected by its text only: the hash of a link at a protected path, or below a protected
     directory, says where it points but not what is there. Run once, when the copy is complete and no
     agent has started; the answer is kept in `protected-links.json` and used wherever the declared set
     was used. Every link is read at this moment only: a link is never followed after an agent has run.
-    A link the container cannot resolve inside the workspace (absolute, or above it) names nothing the
-    agent can write, so it adds nothing. Each target is protected as a path in its own right, so a link
-    to a link is followed hop by hop and a target that holds links is walked too.
 
-    Targets whose list does not fit in the run's records stop the run here, before any stage: a partial
-    set would leave the rest unguarded. The list may take 896 KiB (see LINK_RECORD_RESERVE); a target
-    takes 56 bytes there plus its path and its link, so about 8,600 fit when both are 25 bytes long.
-    Their hashes must fit too: see protected_before()."""
+    Each link is resolved as the kernel resolves it: one name after the other, a link on the way is
+    followed where it stands, and `..` leaves the directory that the walk really is in. What the link
+    leads to in the end is returned, to be protected as a path of its own; so is a link that another
+    link names in the end. A directory found there is searched for further links.
+
+    A file that only slashes and `.` follow, as in `file/`, is where the way ends too. Linux, which runs
+    the checks, refuses such a path; some systems open the file, so its content is compared as well.
+
+    Everything else that the resolution depends on goes into `passages`, when a list is given, as
+    {'path', 'state'} (see entry_state()): each directory that is entered by name, each link with
+    more of the path behind it, and whatever stops the resolution, such as a missing name. These are
+    not protected paths: only their state is compared, never what a directory holds.
+
+    A link that leaves the workspace (absolute, or above it) is followed no further. After LINK_HOPS
+    links the resolution ends, as a loop does.
+
+    Lists that do not fit in the run's records stop the run here, before any stage: a partial set would
+    leave the rest unguarded. They may take 896 KiB (see LINK_RECORD_RESERVE); a target takes 56 bytes
+    there plus its path and its link, so about 8,600 fit when both are 25 bytes long. The hashes of the
+    targets must fit too: see protected_before()."""
     root = Path(os.path.abspath(workspace))
-    seen = {os.path.normpath(name) for name in declared}
-    queue = list(seen)
-    added = []
-    size = 0
+    declared = list(dict.fromkeys(os.path.normpath(name) for name in declared))
+    seen = set(declared)
+    passed = set()
+    rows = {'link_targets': [], 'link_passages': []}
+    further = 0  # what every row after the first of its list adds to the size
     limit = controls.RECORD_LIMIT - LINK_RECORD_RESERVE
 
-    def add(link: str, text: str, rest: tuple = ()):
-        nonlocal size
-        if os.path.isabs(text) or '\0' in text:
-            return
-        target = os.path.normpath(os.path.join(os.path.dirname(link), text, *rest))
-        if target in ('.', '..') or target.startswith('../') or target in seen:
-            return
-        row = {'path': Path(target).as_posix(), 'link': link}
-        one = record_size({'protected_inputs': {'link_targets': [row]}})
-        size += record_size({'protected_inputs': {'link_targets': [row, row]}}) - one if added else one
-        if size > limit:
+    def add(key: str, row: dict):
+        nonlocal further
+        if rows[key]:
+            further += (record_size({'protected_inputs': {key: [row, row]}})
+                        - record_size({'protected_inputs': {key: [row]}}))
+        rows[key].append(row)
+        first = {name: listed[:1] for name, listed in rows.items() if listed or name == 'link_targets'}
+        if record_size({'protected_inputs': first}) + further > limit:
+            rows[key].pop()
+            targets, entries = (len(listed) for listed in rows.values())
             raise LabError(f'The protected paths hold links to more other paths than the run records can list: '
-                           f'{len(added)} targets fill the {limit} bytes that a record keeps for them (1 MiB less '
+                           f'{targets} targets and {entries} entries on the '
+                           f'way to them fill the {limit} bytes that a record keeps for them (1 MiB less '
                            f'{LINK_RECORD_RESERVE} for the rest of the run); protect fewer paths or remove the links',
                            'too-many-links')
-        seen.add(target)
-        queue.append(target)
-        added.append(row)
 
-    while queue:
-        name = queue.pop(0)
-        parts = Path(name).parts
-        current = root
-        for index, part in enumerate(parts):
-            current = current / part
-            if current.is_symlink():
-                link = current.relative_to(root).as_posix()
-                add(link, os.readlink(current), parts[index + 1:])
-                break
-        else:
-            if current.is_dir():
-                for base, dirs, files in os.walk(current, followlinks=False):
-                    for entry in sorted(dirs + files):
-                        path = Path(base) / entry
-                        if path.is_symlink():
-                            link = path.relative_to(root).as_posix()
-                            add(link, os.readlink(path))
+    def target(name: str, link: str):
+        if name not in seen:
+            add('link_targets', {'path': name, 'link': link})
+            seen.add(name)
+
+    def passage(name: str, state: str):
+        if name not in passed:
+            add('link_passages', {'path': name, 'state': state})
+            passed.add(name)
+
+    def follow(here: list, steps: list, link: str | None) -> str | None:
+        """Walk `steps` from the directory `here`; return the directory that the walk ends at, if it does.
+
+        `link` is the last link followed. It is None while a declared path is still read by its own names:
+        protected_hashes() guards those, up to and including the first link among them."""
+        followed = 0 if link is None else 1
+        while steps:
+            step = steps.pop(0)
+            if step in ('', '.'):
+                continue
+            if step == '..':
+                if not here:
+                    return None
+                here.pop()
+                continue
+            here.append(step)
+            name = '/'.join(here)
+            state = entry_state(root / name)  # every name before this one was walked, so none is a link
+            if state.startswith('link:'):
+                text = os.readlink(root / name)
+                if link is not None:
+                    if steps:
+                        passage(name, state)
+                    else:
+                        target(name, link)
+                followed += 1
+                if followed > LINK_HOPS or os.path.isabs(text):
+                    return None
+                link = name
+                here.pop()
+                steps[:0] = text.split('/')
+            elif state in ('directory', 'closed'):
+                if link is not None:
+                    passage(name, state)
+            else:
+                # A file, or nothing: the walk ends here, whether or not the path does.
+                if link is None:
+                    return None
+                if state in ('file', 'special') and not set(steps) - {'', '.'}:
+                    steps.clear()  # `file/` or `file/.`: refused by Linux, opened by some systems
+                if state != 'file' or steps:
+                    passage(name, state)
+                # What a reader would get once the missing directories are there.
+                if not steps or (state not in ('file', 'special') and not {'', '.', '..'} & set(steps)):
+                    target('/'.join([name, *steps]), link)
+                return None
+        if link is not None and here:
+            target('/'.join(here), link)
+        return '/'.join(here) or None
+
+    search = [follow([], name.split('/'), None) for name in declared]
+    searched = set()
+    while search:
+        folder = search.pop(0)
+        if folder is None or folder in searched:
+            continue
+        searched.add(folder)
+        for base, dirs, files in os.walk(root / folder, followlinks=False):
+            for entry in sorted(dirs + files):
+                path = Path(base) / entry
+                if path.is_symlink():
+                    link = path.relative_to(root)
+                    text = os.readlink(path)
+                    if not os.path.isabs(text):
+                        search.append(follow(list(link.parts[:-1]), text.split('/'), link.as_posix()))
+    if passages is not None:
+        passages.extend(rows['link_passages'])
+    return rows['link_targets']
+
+
+def record_protected_links(runroot: Path, workspace: Path, declared: list[str], summary: dict) -> list[dict]:
+    """Resolve the links under the protected paths, once, and keep the answer in the run's records.
+
+    `protected-links.json` has schema 2 with `added` (targets) and `passages`. A record of schema 1 has
+    targets only: that run did not watch what its links pass through."""
+    passages = []
+    added = protected_link_targets(workspace, declared, passages)
+    if added or passages:
+        save(runroot / 'protected-links.json', {'schema': 2, 'added': added, 'passages': passages})
+    summary['protected_inputs']['link_targets'] = added
+    if passages:
+        summary['protected_inputs']['link_passages'] = passages
     return added
 
 
@@ -2076,12 +2196,24 @@ def effective_protected(runroot: Path, declared: list[str]) -> list[str]:
     return list(declared) + [row['path'] for row in controls.read(path)['added']]
 
 
-def protected_hashes(workspace: Path, paths: list[str], record_unreadable: bool = False) -> dict:
+def protected_passages(runroot: Path) -> list[dict]:
+    """What `protected-links.json` recorded on the way of the links: none in a record of schema 1."""
+    path = Path(runroot) / 'protected-links.json'
+    if not path.exists():
+        return []
+    return controls.read(path).get('passages', [])
+
+
+def protected_hashes(workspace: Path, paths: list[str], record_unreadable: bool = False,
+                     passages: list | tuple = ()) -> dict:
     """The hashes below each protected path.
 
     What cannot be read stops the run while no agent has started: it could not be compared later. With
     `record_unreadable`, for a workspace that agents or checks have used, 'unreadable:ERROR' stands in
-    place of the hash instead, so the path differs from its first record and the checks still run."""
+    place of the hash instead, so the path differs from its first record and the checks still run.
+
+    Of `passages` only those are listed, under CHANGED_PASSAGES, whose state differs from the recorded
+    one: the result is then not the first record either."""
     result={}
     def unreadable(path,rule):
         if not record_unreadable:
@@ -2114,6 +2246,13 @@ def protected_hashes(workspace: Path, paths: list[str], record_unreadable: bool 
             for row in omitted:
                 if row['rule'].startswith('unreadable:'):
                     result[name][row['path']]=unreadable((Path(name)/row['path']).as_posix(),row['rule'])
+    changed={}
+    for row in passages:
+        state=passage_state(workspace,row['path'])
+        if state!=row['state']:
+            changed[row['path']]=state
+    if changed:
+        result[CHANGED_PASSAGES]=changed
     return result
 
 
@@ -2831,9 +2970,7 @@ def _execute_suite(args,attempt,smoke=False):
             plan_sha256=provenance.digest(plan),scorers={str(k):v for k,v in scorer_receipts.items()})
         summary['provenance']['source_scope']='included project tree (runner exclusions apply); symlinks recorded without following'
         attempt.persist()
-        added = protected_link_targets(workspace, plan['protected_paths']) if not args.in_place else []
-        if added:
-            save(runroot / 'protected-links.json', {'schema': 1, 'added': added})
+        added = [] if args.in_place else record_protected_links(runroot, workspace, plan['protected_paths'], summary)
         summary['protected_inputs']['link_targets'] = added
         expected_protected = protected_before(workspace, plan['protected_paths'], added)
         save(runroot / 'protected-before.json', expected_protected)
@@ -2972,7 +3109,8 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
         summary['scoring'].update(status='skipped',reason=reason,results=skipped(reason));return
     expected=controls.read(runroot/'protected-before.json')
     protected=effective_protected(runroot,plan['protected_paths'])
-    current=protected_hashes(workspace,protected,record_unreadable=True)
+    passages=protected_passages(runroot)
+    current=protected_hashes(workspace,protected,record_unreadable=True,passages=passages)
     summary['protected_paths_unchanged']=current==expected
     summary['protected_inputs']['status']='unchanged' if current==expected else 'changed'
     save(runroot/'protected-after.json',current)
@@ -2988,7 +3126,7 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
         copy_root=runroot/('score-subject-'+str(index))
         try:
             snapshot(frozen,copy_root,[],args.max_project_mb,score_copy=True,include=getattr(args,'include',None))
-            protected_before=protected_hashes(copy_root,protected,record_unreadable=True)
+            protected_before=protected_hashes(copy_root,protected,record_unreadable=True,passages=passages)
             subject=copy_root/check.get('cwd','.')
             runnable=subject.resolve().is_relative_to(copy_root.resolve()) and subject.resolve().is_dir()
         except BaseException:
@@ -3030,7 +3168,7 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
             process={'exit_code':2,'cleanup_confirmed':False}
         output=(runroot/label/'stdout.jsonl').read_text(errors='replace') if (runroot/label/'stdout.jsonl').exists() else ''
         result=scoring.evaluate(check.get('scorer'),receipts.get(index),process,output,summary['run_id'],summary['attempt_id'])
-        if process.get('cleanup_confirmed') is True and protected_hashes(copy_root,protected,record_unreadable=True)!=protected_before:
+        if process.get('cleanup_confirmed') is True and protected_hashes(copy_root,protected,record_unreadable=True,passages=passages)!=protected_before:
             result.update(status='error',reason='acceptance_inputs_changed',task_status='unknown',score=None,test_counts=None)
         result['command_sha256']=hashlib.sha256(json.dumps(check['argv']).encode()).hexdigest()
         result['post_cancellation']=post_cancel

@@ -399,6 +399,8 @@ SITES = {
     ('run_changes.py', 'check_entries', "f'The project already holds {name}, which the run did not copy'"): (('uncopied-path-exists',), ('configuration',)),
     ('run_changes.py', 'check_entries', "f'The project does not hold what the run copied: {name}'"): (('project-changed',), ('configuration',)),
     ('run_changes.py', 'check_links', "f'The change adds a link that is not safe to create: {lab.printable(en"): (('unsafe-change-path',), ('configuration',)),
+    ('run_changes.py', 'check_passages', "'The protected paths of the run cannot be read'"): (('change-record-invalid',), ('configuration',)),
+    ('run_changes.py', 'check_passages', "f'The change to {lab.printable(entry.path)} alters the way of a link u"): (('protected-path',), ('configuration',)),
     ('run_changes.py', 'check_protected', "'The protected paths of the run cannot be read'"): (('change-record-invalid',), ('configuration',)),
     ('run_changes.py', 'check_protected', "'plan.json is not the plan that the sealed result names, so the protec"): (('change-record-invalid',), ('configuration',)),
     ('run_changes.py', 'check_protected', "f'The change touches {lab.printable(entry.path)}, and the plan protect"): (('protected-path',), ('configuration',)),

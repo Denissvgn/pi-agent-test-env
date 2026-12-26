@@ -51,12 +51,33 @@ leaves the project, passes through another link or a directory link, or points a
 skipped file. `--include` can restore a path that a secret pattern skipped, such as
 `.env.example`, but never `*.pem`, `*.key` or `id_*`, a version-control directory
 or a path outside the project, and the record lists every include; the three name patterns
-stay out below a restored directory too. A protected path that is a link, or a directory that
-holds one, also protects the file the link names: before the first agent starts the runner adds
-the target of each such link to the protected set and lists the added paths under
-`protected_inputs.link_targets`; no link is followed after an agent has run. A project path that
-cannot be read stops the run with `project-unreadable`; only an entry that vanished while it
-was copied is skipped.
+stay out below a restored directory too. A project path that cannot be read stops the run with
+`project-unreadable`; only an entry that vanished while it was copied is skipped.
+
+A protected path that is a link, or a directory that holds one, also protects what the link
+leads to. Before the first agent starts the runner resolves each such link name by name, as the
+container's kernel does (a link on the way is followed where it stands, and `..` leaves the folder
+that the walk really is in), adds what the link names to the protected set
+(`protected_inputs.link_targets`) and records what the way passes through
+(`protected_inputs.link_passages`): every folder it enters, also one that it leaves again with
+`..`, and every link in the middle of it. No link is followed after an agent has run. A passage
+is not a protected path: an agent is not told about it and may change the other files in such a
+folder. After the agents, and before and after each check, the runner compares only whether each
+passage is still what it was (a folder that can be listed and entered, a link with the same text).
+If one is not, the protected inputs count as changed. `apply` refuses any change that would alter
+the way in the project, also with `--allow-failed`. This finds a change after the fact; it does not
+stop an agent from making one.
+A link that leads out of the project adds nothing: the default project copy does not keep it.
+
+4.11.0 does not protect link targets at all. An earlier, unreleased form of this protection
+worked out the target from the text of the link and compared the target only. An agent could
+lock, delete or replace a folder on the way of the link: the checks then read nothing, or the
+agent's own file, and the run counted the protected inputs as unchanged. Where a link passed
+through another link, which the default project copy leaves out, the recorded file could be
+another one than the link led to, so that a change of the real one counted as no change either.
+Both are fixed. A run record without `link_passages` comes from a run that had none, or from a
+runner that did not compare them: there `unchanged` says nothing about the way of a link.
+
 An explicitly selected in-place run checks the complete mounted tree before any
 writable project stage. Metadata inspection rejects symlinks (including dangling
 links), multiply linked regular files, and inspection/enumeration failures, even
