@@ -442,14 +442,24 @@ class InterruptPathTests(unittest.TestCase):
         self.assertNotIn(signal.SIGINT, signal.pthread_sigmask(signal.SIG_BLOCK, set()))
 
 
-# Starts an entry point as `python3 script` does, and ignores every SIGINT after the first one that reached the
-# handler the entry point installed. A test has to repeat SIGINT until that handler is there; a repeat that arrives
-# after it is a second interrupt, which ends a process that is already closing by the signal itself.
+# Starts an entry point as `python3 script` does, and lets one SIGINT reach the handler the entry point installed.
+# Later ones are ignored: a second interrupt ends a process that is already closing by the signal itself. A SIGINT
+# counts only while the entry point's `main` runs and the hook below does not; any other one is dropped and the
+# handler stays. A test has to repeat SIGINT until the process ends.
 FIRST_INTERRUPT_ONLY = '''import os, runpy, signal, sys
 install = signal.signal
 def install_once(number, handler):
     if number == signal.SIGINT and callable(handler):
         def first(received, frame):
+            running, outer = [], frame
+            while outer is not None:
+                running.append(outer.f_code)
+                outer = outer.f_back
+            # Before `main` the entry point has not entered its `try`, so the interrupt would end it by the signal.
+            # Python drops an interrupt raised inside the hook without reporting it again.
+            if reopen.__code__ in running or not any(code.co_name == 'main' and code.co_filename == sys.argv[0]
+                                                     for code in running):
+                return
             install(signal.SIGINT, signal.SIG_IGN)
             handler(received, frame)
         def reopen(unraisable):
@@ -483,21 +493,38 @@ def trace(frame, event, arg):
 sys.settrace(trace)
 '''
 
-# Takes one interrupt, then waits for a line on stdin: every interrupt after the first must be ignored there.
+# Raises one SIGINT as soon as the named function of the wrapper has installed a SIGINT handler: in `install_once`
+# the entry point has not entered its `try` yet, in `reopen` the hook is still running.
+INTERRUPT_AFTER_INSTALL_IN = '''import signal, sys
+original = signal.signal
+pending = [{caller!r}]
+def interrupting(number, handler):
+    previous = original(number, handler)
+    if pending and number == signal.SIGINT and sys._getframe(1).f_code.co_name == pending[0]:
+        pending.pop()
+        signal.raise_signal(signal.SIGINT)
+    return previous
+signal.signal = interrupting
+'''
+
+# Takes one interrupt, then waits for a line on stdin: every interrupt after the first must be ignored there. It waits
+# inside `main`, as a cleanup does that an entry point runs before it leaves `main`.
 INTERRUPT_ONCE_THEN_WAIT_FOR_LINE = '''import signal, sys, time
 def handler(number, frame):
     raise KeyboardInterrupt
+def main():
+    try:
+        print('ready', flush=True)
+        # Short sleeps, so that a signal arriving just before the wait starts is handled within 0.05 s.
+        for _ in range(1200):
+            time.sleep(0.05)
+    except KeyboardInterrupt:
+        print('reached', flush=True)
+        sys.stdin.readline()
+        print('survived', flush=True)
+    return 130
 signal.signal(signal.SIGINT, handler)
-try:
-    print('ready', flush=True)
-    # Short sleeps, so that a signal arriving just before the wait starts is handled within 0.05 s.
-    for _ in range(1200):
-        time.sleep(0.05)
-except KeyboardInterrupt:
-    print('reached', flush=True)
-    sys.stdin.readline()
-    print('survived', flush=True)
-sys.exit(130)
+sys.exit(main())
 '''
 
 
@@ -567,11 +594,15 @@ class IgnoredSigintEntryPointTests(unittest.TestCase):
             # The worker waits for its private bootstrap, which never arrives.
             self.assertEqual(self.interrupt_until_exit(process), 130)
 
-    def test_swallowed_interrupt_in_import_callback_still_exits_130(self):
+    def exit_code_with_forced_interrupt(self, prelude, after=None):
+        """The parallel worker's exit code when `prelude` raises an interrupt of its own around the wrapper.
+
+        With `after`, the repeats start only once the worker has written that line, so none of them comes first.
+        """
         parent, child = socket.socketpair()
         with tempfile.TemporaryFile() as lease, parent:
             try:
-                process = subprocess.Popen([sys.executable, '-B', '-c', TRACE_IMPORT_CALLBACK_ONCE + FIRST_INTERRUPT_ONLY,
+                process = subprocess.Popen([sys.executable, '-B', '-c', prelude + FIRST_INTERRUPT_ONLY,
                                             str(SCRIPTS / 'parallel_worker.py'), str(child.fileno()), str(lease.fileno())],
                                            pass_fds=(child.fileno(), lease.fileno()), preexec_fn=ignore_sigint,
                                            env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'},
@@ -579,14 +610,24 @@ class IgnoredSigintEntryPointTests(unittest.TestCase):
             finally:
                 child.close()
             try:
-                # The one SIGINT is raised by the trace itself. Repeats start only after it, so the first repeat
-                # after the swallowed interrupt is the one that must get through.
-                self.assertTrue(select.select([process.stderr], [], [], 60)[0], 'Import callback was never reached')
-                self.assertIn(b'AT import callback', process.stderr.readline())
-                self.assertEqual(self.interrupt_until_exit(process), 130)
+                if after is not None:
+                    self.assertTrue(select.select([process.stderr], [], [], 60)[0], 'No line from the worker')
+                    self.assertIn(after, process.stderr.readline())
+                return self.interrupt_until_exit(process)
             finally:
                 end_process(process)
                 process.stderr.close()
+
+    def test_swallowed_interrupt_in_import_callback_still_exits_130(self):
+        self.assertEqual(self.exit_code_with_forced_interrupt(TRACE_IMPORT_CALLBACK_ONCE, b'AT import callback'), 130)
+
+    def test_interrupt_while_the_hook_runs_is_not_lost(self):
+        prelude = TRACE_IMPORT_CALLBACK_ONCE + INTERRUPT_AFTER_INSTALL_IN.format(caller='reopen')
+        self.assertEqual(self.exit_code_with_forced_interrupt(prelude, b'AT import callback'), 130)
+
+    def test_interrupt_before_the_entry_point_runs_main_does_not_count(self):
+        prelude = INTERRUPT_AFTER_INSTALL_IN.format(caller='install_once')
+        self.assertEqual(self.exit_code_with_forced_interrupt(prelude), 130)
 
     def test_interrupts_after_the_entry_point_received_one_are_ignored(self):
         with tempfile.TemporaryDirectory() as td:
