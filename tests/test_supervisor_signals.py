@@ -501,7 +501,7 @@ pending = [{caller!r}]
 def interrupting(number, handler):
     previous = original(number, handler)
     if pending and number == signal.SIGINT and sys._getframe(1).f_code.co_name == pending[0]:
-        pending.pop()
+        sys.stderr.write('AT ' + pending.pop() + '\\n'); sys.stderr.flush()
         signal.raise_signal(signal.SIGINT)
     return previous
 signal.signal = interrupting
@@ -594,10 +594,11 @@ class IgnoredSigintEntryPointTests(unittest.TestCase):
             # The worker waits for its private bootstrap, which never arrives.
             self.assertEqual(self.interrupt_until_exit(process), 130)
 
-    def exit_code_with_forced_interrupt(self, prelude, after=None):
+    def exit_code_with_forced_interrupt(self, prelude, *lines):
         """The parallel worker's exit code when `prelude` raises an interrupt of its own around the wrapper.
 
-        With `after`, the repeats start only once the worker has written that line, so none of them comes first.
+        `lines` are what the forced interrupts write as they are raised. The repeats start only once the worker has
+        written them all, so none of them comes first.
         """
         parent, child = socket.socketpair()
         with tempfile.TemporaryFile() as lease, parent:
@@ -606,13 +607,14 @@ class IgnoredSigintEntryPointTests(unittest.TestCase):
                                             str(SCRIPTS / 'parallel_worker.py'), str(child.fileno()), str(lease.fileno())],
                                            pass_fds=(child.fileno(), lease.fileno()), preexec_fn=ignore_sigint,
                                            env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'},
-                                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, bufsize=0)
             finally:
                 child.close()
             try:
-                if after is not None:
+                # Unbuffered, so that select() still sees a line that arrived together with the one before it.
+                for line in lines:
                     self.assertTrue(select.select([process.stderr], [], [], 60)[0], 'No line from the worker')
-                    self.assertIn(after, process.stderr.readline())
+                    self.assertIn(line, process.stderr.readline())
                 return self.interrupt_until_exit(process)
             finally:
                 end_process(process)
@@ -623,11 +625,11 @@ class IgnoredSigintEntryPointTests(unittest.TestCase):
 
     def test_interrupt_while_the_hook_runs_is_not_lost(self):
         prelude = TRACE_IMPORT_CALLBACK_ONCE + INTERRUPT_AFTER_INSTALL_IN.format(caller='reopen')
-        self.assertEqual(self.exit_code_with_forced_interrupt(prelude, b'AT import callback'), 130)
+        self.assertEqual(self.exit_code_with_forced_interrupt(prelude, b'AT import callback', b'AT reopen'), 130)
 
     def test_interrupt_before_the_entry_point_runs_main_does_not_count(self):
         prelude = INTERRUPT_AFTER_INSTALL_IN.format(caller='install_once')
-        self.assertEqual(self.exit_code_with_forced_interrupt(prelude), 130)
+        self.assertEqual(self.exit_code_with_forced_interrupt(prelude, b'AT install_once'), 130)
 
     def test_interrupts_after_the_entry_point_received_one_are_ignored(self):
         with tempfile.TemporaryDirectory() as td:
@@ -655,6 +657,8 @@ class IgnoredSigintEntryPointTests(unittest.TestCase):
                 process.stdout.close()
 
     def test_campaign_tools_install_handlers_and_exit_130(self):
+        # Nothing may run between the handler and the try: an interrupt there ends the process by the signal, and the
+        # interrupt tests above don't count one before `main`, so they would not notice work that moved in between.
         for path in (SCRIPTS / 'pi_lab.py', SCRIPTS / 'parallel_worker.py',
                      *(ROOT / 'tools' / 'qualification' / (name + '.py') for name in ('pi_release', 'parallel', 'indexed'))):
             with self.subTest(entry_point=path.name):
@@ -665,11 +669,13 @@ class IgnoredSigintEntryPointTests(unittest.TestCase):
                 install = statements.index('resources.install_interrupt_handlers()')
                 if 'sys.exit(cli())' in statements:
                     # pi_lab.py: cli() owns the interrupt path and returns 130.
-                    self.assertLess(install, statements.index('sys.exit(cli())'))
+                    self.assertEqual(install + 1, statements.index('sys.exit(cli())'))
                     body = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'cli')
+                    self.assertTrue(ast.unparse(body.body[0]).startswith('OUTPUT.update('))
+                    self.assertIsInstance(body.body[1], ast.Try)
                     exit_text = 'return 130'
                 else:
-                    self.assertLess(install, next(i for i, node in enumerate(block.body) if isinstance(node, ast.Try)))
+                    self.assertIsInstance(block.body[install + 1], ast.Try)
                     body, exit_text = block, 'sys.exit(130)'
                 handlers = [handler for node in ast.walk(body) if isinstance(node, ast.Try) for handler in node.handlers
                             if handler.type is not None and ast.unparse(handler.type) == 'KeyboardInterrupt']
