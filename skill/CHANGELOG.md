@@ -1,5 +1,370 @@
 # Changelog
 
+## 4.12.0
+
+Stable release on Pi 1.12.0. It makes a first run short (`quickstart`, `delegate`, `init-plan`), lets you read and
+apply the result of a run (`report`, `diff`, `apply`, `runs`), gives every blocked run a fixed reason code and closes
+several ways in which a plan, an endpoint file, an agent or another host could reach what it should not. The qualified
+Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrading-from-4110) before you install it.
+
+### Stability
+
+- **Stable:** on native ARM64 with Pi 1.12.0, the scope of 4.11.0: serial, parallel and indexed runs, legacy saved and
+  explicit endpoints, frozen experiments, the reviewed fixture lookup integration, scoped application credentials and
+  sandboxed browser tasks.
+- **Newly stable, only as far as the release campaign exercised it:**
+  - one transient retry (`transient_retries: 1`) on a direct endpoint, tested with a scripted provider: a dropped
+    stream is retried and the stage passes, two dropped streams end the stage as `endpoint_error`, and an indexed
+    profile with the field is refused before anything starts;
+  - `registry-inspect` on a healthy registry, `registry-recover` after a killed owner left a running container, and
+    `registry-compact`, first with `--dry-run`, on released records and one unreleased one. `--help` still marks these
+    three commands `(experimental)`, because the help text is part of the qualified program.
+- **Experimental:** what was experimental in 4.11.0 stays so, apart from the cases above. That includes other values
+  of `transient_retries` and other Pi releases with retries, the registry commands in any other state and automatic
+  registry compaction. See [EXPERIMENTAL.md](references/EXPERIMENTAL.md).
+- **Not part of the qualified scope:** the commands and options that are new in this release, such as `quickstart`,
+  `delegate`, `diff` and `apply`. The release campaign does not exercise them; offline tests cover them.
+- **Not qualified:** Pi 1.5.2 was qualified with 4.11.0 and is not qualified with 4.12.0. Pi 1.11.0 is reviewed, not
+  qualified. Pi 0.87.1 and 1.2.0 stay deferred. Native AMD64 is checked in CI with a scripted model only.
+- **Known limitation:** the protection of `protected_paths` lists files and links only. A declared protected folder
+  that holds no file or link at all, or only empty folders, can be deleted by an agent, and the run still counts the
+  protected inputs as unchanged. Nothing in it is lost, because it holds nothing; a check that needs the folder fails.
+  Put a file into the folder. Reading the code says that 4.11.0 behaves the same way. A fix is planned for a later
+  release.
+
+### Qualification
+
+- On 27 December 2026 a native ARM64 campaign on commit `32901fd` passed all 115 planned cell oracles for Pi 1.12.0:
+  78 real-model and 37 scripted cells, in 150 Pi segments. All 18 coding pipelines were independently inspected, owned
+  cleanup was confirmed and the evidence scans found no key.
+- Two earlier campaigns for this release were run and failed, and neither was resumed. See
+  [QUALIFICATION.md](QUALIFICATION.md) for what happened, the budgets, the limits and what the campaign does not cover.
+- The campaign used another model than the 4.11.0 campaign, so numbers of the two releases do not compare.
+
+### Upgrading from 4.11.0
+
+#### Host, image and saved work
+
+- **Docker Engine 25.0 or later** is required; an older engine is refused with `docker-too-old` (exit code 2). Check
+  `docker version` under Server, and update Docker Engine or Docker Desktop first. An engine whose version cannot be
+  read is admitted with a message. Podman is refused with `unsupported-engine`.
+- **Python 3.12 or later** is required: `doctor` now fails on 3.10 and 3.11 (`python-version`). Install 3.12 or later.
+- **Rebuild your images.** The bundled images now build from `node:24-trixie-slim`, pinned by digest. The
+  qualification of earlier releases applies to their images only. Build with `ensure-image --pi-version 1.12.0`.
+- **The built-in image name** is now `pi-agent-tests:core-1.12.0` (it was `pi-agent-tests:core`). If you have only an
+  image of the old name, a command without `--image` ends with `image-missing`. Either name the old image (with
+  `--image`, with `PI_LAB_IMAGE`, or as `{"schema": 1, "image": "pi-agent-tests:core"}` in the `defaults.json` that
+  `defaults show` names), or build the new one. `ensure-image --pi-version X` without `--image` names its image
+  `pi-agent-tests:core-X`, and `ensure-image --reuse OLD` without `--image` uses the name of the release the image
+  carries.
+- **Pi 1.5.2 is no longer the qualified release.** An image with it still works when you name it, and `ensure-image`
+  says that it is not qualified. An image with 1.5.2 under another name is not picked up by itself; `ensure-image`
+  without options no longer tags an older release under the built-in name. To give such an image the name that says so, run `ensure-image --image pi-agent-tests:core-1.5.2 --reuse pi-agent-tests:core --pi-version 1.5.2`.
+  What changes for a task on 1.12.0: a `find` pattern that contains `/` starts at the search directory, a path with a
+  leading `@` is used as written and Pi's own system prompt names the model. Do not mix releases in one comparison.
+- **Prepare experiments and compiled application plans again.** Those made with 4.11.0 cannot be run or resumed,
+  because the runner changed. Finished experiments can still be reported and exported.
+- If you run a project's own image, `ensure-image` and `doctor --probe-image` now check it against
+  [IMAGE-CONTRACT.md](references/IMAGE-CONTRACT.md) and refuse it with `image-contract-violated`. Fix the path the
+  message names, for example with `chmod -R a+rX` on a tool's folder and `chmod a+rx` on the tool.
+- If a run stops with `Gateway readiness deadline exceeded`, the image's Python lacks members that the inference
+  gateway needs. Read `docker logs` of the container whose name starts with `pi-lab-gateway-` for the line
+  `gateway-python-unsupported:` before you retry, then rebuild the image from the bundled Dockerfile.
+
+#### Run once after the upgrade
+
+- Run `doctor` and read `docker-seccomp` and `docker-vsock`; update Docker when one warns. The warning can stay on a
+  daemon with a profile of its own and on some AMD64 hosts; see [SECURITY.md](references/SECURITY.md). A seccomp
+  profile that you gave the Docker daemon is no longer used by these containers; they use Docker's built-in one. A
+  program that needs a system call which that profile blocks now fails where the daemon used no profile.
+- If you use `--network endpoint-only`, run `doctor --egress-proof` once on each host. The mode now needs Docker's
+  `macvlan` driver (on Linux the kernel modules `macvlan` and `dummy`) and blocks with `egress-not-contained` where
+  Docker cannot make the network. A network left by a killed run cannot be removed by 4.11.0 on the same registry; start
+  a run with 4.12.0, which removes it.
+- With 4.11.0 or earlier, a `${NAME}` in an endpoint file or catalog entry could bring an application credential into
+  files on disk in clear text. Look at `model`, `base_url` and `host_base_url` in: each experiment's
+  `inputs/endpoints/*.json` and `inputs/inference-bindings/*.json`; in each run directory `summary.json`, `result.json`
+  and `controls/*/endpoint.json`; each compiled application plan's `inference.json`; the model environment catalog
+  (`catalog.json`, or `env inspect ID --private`); and the saved environment file (`env path`). If one is a credential,
+  replace it where it was issued (it was also sent to the model server), register again with `env update` or
+  `env save`, and delete the experiment, run and plan folders and every copy. Files with addresses and model ids only
+  need nothing.
+
+#### Plans, endpoint files, keys and secret stores
+
+- A `prompt_file` must be a relative, regular UTF-8 file of at most 128 KiB inside the plan's directory. A scorer asset
+  must lie inside the plan's directory or the project. Both are otherwise refused with `invalid-plan`. Copy the file
+  next to the plan and name it relative to the plan (or put the prompt into `prompt`).
+- `${NAME}` in an endpoint file is expanded only for names that start with `PI_` or end with `_BASE_URL`, `_HOST`,
+  `_PORT` or `_MODEL`, never for a name that says it holds a credential, and never when the value is a key. Rename your
+  variable, for example to `LLM_BASE_URL`. [SECURITY.md](references/SECURITY.md) lists the words.
+- `api_key_env`, and a catalog credential name, must be `PI_API_KEY` or end with `_API_KEY` or `_TOKEN`. Store the key
+  again with `secrets set MY_API_KEY`, then write the new name into the endpoint file, run `env save --api-key-env` and
+  confirm, or run `env update` for a catalog entry. `secrets status` says in `refused` what to rename, and `env list`,
+  `env inspect` and `env delete` still work on an old entry. A `${NAME}` whose value is a key is refused too.
+- A model server that answers with a redirect is refused (`endpoint-redirected`). Put the final address into `base_url`
+  and `host_base_url`. `with-service.py` does not accept a `--ready-url` that redirects.
+- `secrets set` and `env save` refuse a key of fewer than eight characters. Use a longer one or pass
+  `--allow-short-key`; a short key stays readable in local evidence.
+- A secret store that is open to group or others, or is a symbolic link, or holds a key file that is a link or has a
+  second name, is refused. Run `chmod 700 <store>`, pass the real folder with `--secrets-dir`, or store the key again,
+  as the message says. Stores that `secrets set` made are not affected. What a crashed parallel run of an earlier version
+  left in its temporary folder is still recovered only from a shell with the `TMPDIR` of that run.
+- `env save` refuses a loopback `--base-url` (`base-url-loopback`): use `http://host.docker.internal:PORT/v1` (on
+  Linux with `--host-gateway`) and give the loopback address as `--host-base-url`. `--reasoning-budget` is refused
+  (`unsupported-pi-settings`), also 0; save without it. A `--base-url` on `host.docker.internal` without
+  `--host-base-url` is now checked on 127.0.0.1 and saved so, which gives a new fingerprint: confirm it again, or pass
+  the address you used before.
+- An operation SDK policy that lists `secret_store` or `application_credentials` must also list `key_rules`; one with
+  `pi_lab` also `input_rules`, `no_redirects` and `container_route`; one with `lab_env` also `container_route` and
+  `pi_contract`.
+
+#### If a script or program reads the runner
+
+- **Exit codes and streams.** 70 is new, for unexpected internal errors (1 stays `FAIL`, `ASSISTED` and `RECOVERED`).
+  A `run` or `smoke` without its key now exits 3, not 2 (the record stays `BLOCKED`, `exit_code` 2). `status` and
+  `runs show` for a missing run directory exit 2 with `run-not-found` (they printed `UNKNOWN` and exited 0). A blocked
+  `run`, `smoke`, `preflight`, `doctor` or `ensure-image` prints its JSON document on stdout. When `run` or `smoke`
+  cannot make or seal its evidence directory, its report is on stdout, no longer on stderr. A command module that cannot
+  be loaded or registered stops the program with exit code 2. `secrets clear` with a store that cannot be read or changed
+  exits 2 and removes nothing; `env clear` and `env status` for a saved environment in a folder that cannot be read or
+  changed say `broken` (exit 12), and `run` exits 2. Before, `secrets clear` and `env clear` printed `false` and exited
+  0 for a folder at mode 0000, and ended with `internal-error` at 0500; `env status` said `no-environment` (exit 10) on
+  Python 3.14.
+- **Plan files and errors.** `run` and `validate-plan` need a regular plan file: a symbolic link is refused. Blocked runs
+  print the phase and the message on stderr, with keys and endpoint URLs hidden; `PI_LAB_DEBUG=1` adds a traceback.
+- **`run` checks its command line before it starts.** A refused command leaves no run directory, `result.json` or
+  `latest` pointer: read the document on stdout or the failure object instead. A mistake is reported without waiting for
+  the lease.
+- **Reasons are always codes** from [REASON-CODES.md](references/REASON-CODES.md), never class names. Records of earlier
+  releases are read as before and every 4.11.0 code keeps its spelling and attribution. Replace the class names
+  `LabError`, `ControlError`, `ValueError`, `FileNotFoundError`, `PermissionError`, `IsADirectoryError`,
+  `UnicodeDecodeError`, `JSONDecodeError`, `KeyError`, `ScorerError`, `ProfileError`, `PreparationError`, `BudgetError`
+  and `ApplicationExecutionError` in your scripts:
+  - Now `configuration` (were `infrastructure`): an endpoint file that cannot be read is `invalid-endpoint`; a prompt,
+    scorer, plan or compiled plan that is missing, unreadable or changed is `invalid-plan`; wrong `--compiled-plan`
+    combinations are `invalid-arguments`; then `image-missing`, `invalid-project`, `application-credentials`,
+    `invalid-agent-profile`, `invalid-environment-file`, `browser-policy-invalid` and `project-unreadable`.
+  - Now `infrastructure` (were `configuration`): Docker with Windows containers is `docker-unavailable`; Docker faults
+    are `docker-daemon-unavailable`, `docker-permission-denied` or `docker-error`; a failing host command is
+    `command-failed`; a changed helper is `runtime-modified`.
+  - Same attribution, new code: the former `LabError` causes have their own codes, among them `invalid-plan`,
+    `invalid-arguments`, `path-inside-project`, `path-unsupported`, `root-user-refused`, `image-platform-mismatch`,
+    `image-unsafe`, `image-probe-failed`, `project-missing`, `project-too-large`, `network-not-allowed`,
+    `isolation-probe-failed`, `browser-probe-failed` and `docker-resources-unusable`. Budget accounting is
+    `accounting-unavailable`, a rejected stored key `invalid-secret`, a failed setup `setup-failed`, a wrong build
+    request `invalid-build-input`, and experiments use `invalid-experiment`, `experiment-busy` and
+    `experiment-state-unsafe`. Stage commands use `steering-refused`, `budget-update-refused` and `run-not-found`. A file
+    that is not valid JSON is `invalid-endpoint`, `invalid-agent-profile` or `invalid-environment-file`.
+  - What the runner does not map is `internal-error`, with `infrastructure.error_class`.
+  - An image whose TypeBox or pi-schema package is not the reviewed one was accepted and now blocks with
+    `image-incompatible`. `doctor` and `browser-check` name the real cause where they said `image-missing` or
+    `browser-admission-failed`.
+  - Stderr lines changed to `BLOCKED [code] phase=...: message` and a `Remedy:` line, also for a blocked `run`, and every
+    such record carries `infrastructure.remedy`.
+- **Verdict.** A run stopped by `steer --interrupt` without a continuation is `cancelled` with attribution `operator`
+  (it was `agent_incomplete` with `model`, or `infrastructure_fault`); `status` stays `FAIL` and the exit code 1. A
+  failed preflight of `run` and `smoke` names its cause in both reason fields: `endpoint-auth-failed`,
+  `endpoint-unreachable`, `model-not-found`, `context-too-small`, `endpoint-error`, `preflight-failed` or
+  `endpoint-redirected`. It used to say `endpoint_error` with `LabError`. `preflight` gives a reason and a remedy for
+  every failure. An agent that had failed before the interrupt reached it keeps its outcome, with `verdict.reason`
+  `process_error`.
+- **Other changes.** On a daemon that is not native ARM64, native tool budgets, compiled application plans, indexed runs
+  with them and `chromium-userns` are refused with `feature-requires-arm64` before any stage. `ensure-image` reports
+  Docker's own failure instead of starting a build. `doctor` fails on Podman with `unsupported-engine`. `validate-plan`
+  warns on stderr about a plan that needs ARM64. `--network` with the identifier of Docker's `host` network is refused.
+- **Experiments.** The primary result of a trial is the first attempt that was not blocked before its agent started
+  (`blocked_attempts_replaced` counts them), so a report on an older experiment can show other numbers. A serial
+  experiment now pauses (`paused_by`, exit 2) on `endpoint-unreachable`, `endpoint-error` or `host-admission-busy`, also
+  with `on_failure: continue`; go on with `experiment-resume`, and use `--retry-trial` (which needs `max_attempts`
+  above 1) for the blocked trial.
+- **`quickstart --base-url` confirm command** starts with `PI_LAB_SESSION=ID`: a program that splits it must set the
+  variable instead. Code that calls the example `configure.py` functions passes the Pi release as a second argument.
+
+#### Behaviour that changes without an option
+
+- Scoring copies of the project (`score-subject-N`, `score-workspace`) are removed after use. Pass
+  `--keep-score-copies` to keep them.
+- A relative link inside the project that resolves to a file of the copy is now copied as a link (credential-bearing and
+  indexed runs still copy no links). Built-in exclusions and secret patterns ignore case, `id_ecdsa*` and `id_dsa*` are
+  secret patterns too, and one line on stderr counts what was skipped. The copy no longer keeps macOS
+  file flags and extended attributes, needs one open folder per level (raise `ulimit -n` for very deep trees) and is
+  refused with `too-many-links` when protected link targets would not fit in the run's records; protect fewer paths.
+- List every test that an agent must not change in `protected_paths`: the built-in prompt now lets an agent with write
+  access update other tests when the task changes the behaviour they describe.
+- Host registry records are archived automatically once more than half of the 8,192-record limit is in use. Clients
+  released before 4.12.0 refuse a registry folder with the archive; keep them off a shared lease.
+- Four abbreviations became ambiguous because of the new option `--config`: `ensure-image --c`, `browser-check --c`,
+  `run --co` and `apply --c`. Use more letters or the full name.
+
+### Added
+
+- **First run.** `quickstart` goes from a clone to a first passing run: host check, saved and confirmed server, key,
+  image, preflight, smoke and a demo (or your project and plan), stopping at the first failure with its remedy.
+  Confirming the server stays your decision (exit 11 without a terminal and without `--yes`). `delegate` hands one
+  bounded task to the model and returns a checked change, with `report.md` and `changes.patch`; `--apply` applies it
+  only if the run passed. `init-plan` writes a validated plan for a Python, Node.js, Go, Rust or generic project.
+- **Read and apply results.** `diff` shows the change of a sealed run as a diff that `git apply` accepts; `apply` brings
+  it into the project after checking everything, and writes nothing when anything is wrong (not passed, project changed,
+  protected or unsafe paths, among others). `report` prints a Markdown account, without the agents' text unless
+  `--agent-text`. `runs list`, `runs show` and `runs prune` manage run directories; `prune` only lists without `--yes`
+  and never removes a run that is unsealed, `latest`, or still needed.
+- **Defaults.** The image, platform, profile, resources, host gateway, results directory, network, exclusions and session
+  can come from the built-in value, the user `defaults.json`, a project `pi-lab.json`, a file named by `--config` or
+  `PI_LAB_CONFIG`, `PI_LAB_*` variables and what you type, which wins. `defaults show` says where each value comes
+  from. A file must be your own, writable by nobody else and 64 KiB at most, is opened without following a link, and an
+  unknown key is refused (`invalid-defaults`). A project `pi-lab.json` may set only `profile`, `resources` and
+  `exclude`, within the built-in limits, and counts only in the current folder. `PI_LAB_NO_DEFAULTS=1` turns files and
+  variables off. See [SECURITY.md](references/SECURITY.md).
+- **Saving a server.** `env save` needs fewer values: context window and reply cap come from the server, the host route
+  for `host.docker.internal` is filled in, `--host-gateway` is saved for later commands, and
+  `--transient-retries N` (0 to 3) writes the retry setting.
+- **Running.** `run --dry-run` shows the plan, limits and `docker run` arguments without starting anything.
+  `run --include PATTERN` restores a file that a secret pattern skipped (never `*.pem`, `*.key` or `id_*`).
+  `status --format json` and `status --watch`. `--format json` on `run`, `smoke`, `preflight`, `doctor`, `ensure-image`
+  and `env`. `ensure-image --from-image ADMITTED --dockerfile FILE` builds a project layer on an admitted image (Docker
+  Engine 25.0.3 or later).
+- **Host and registry.** `doctor` gains `package-integrity`, `state-directory`, `docker-version`,
+  `platform-capabilities`, `docker-seccomp`, `docker-vsock` and a registry warning from 75% of the record limit.
+  `registry-compact [--dry-run]` archives released records, so a host can run without reaching the limit.
+  `export_skill.py --install HARNESS --install-only` links the skill without touching the checkout.
+- **Experiments.** Serial experiments with direct endpoints accept `"network": "endpoint-only"`; `experiment-run` and
+  `experiment-resume` accept `--lock-wait-seconds` and count `passed_this_call`, `blocked_this_call` and
+  `agent_not_started_this_call`.
+- **Documentation.** New pages: [AUTOMATION](references/AUTOMATION.md), [MODEL-SERVERS](references/MODEL-SERVERS.md),
+  [IMAGE-CONTRACT](references/IMAGE-CONTRACT.md), [TROUBLESHOOTING](references/TROUBLESHOOTING.md),
+  [GLOSSARY](references/GLOSSARY.md), [CLEANUP](references/CLEANUP.md), [EXPERIMENTAL](references/EXPERIMENTAL.md) and
+  [SUPPORT](references/SUPPORT.md).
+- **Pi releases.** Pi 1.11.0 and 1.12.0 are reviewed releases, each with a fixture profile. The built-in image name and
+  `quickstart` follow the newest reviewed release, now 1.12.0. See [PI-1.11.0](references/PI-1.11.0.md) and
+  [PI-1.12.0](references/PI-1.12.0.md).
+- **Project and maintainers.** Security reporting guidance, issue and pull request forms and a code of conduct. A release
+  workflow that builds, verifies and attests archives and stages a draft. CI, a weekly matrix, a daily watch for new Pi
+  releases and a scripted AMD64 smoke of the core image. Subcommand modules, `pi_lab.py --version`,
+  `tools/run_tests.py` (with `--processes` and `--tier fast`), changelog, version and manifest tools,
+  `tools/qualification/usage.py`, and contract checks for new helper modules. The indexed campaign also runs
+  loop-guard, transient-retry and, on a dedicated lease, registry cells; one release is now 115 cells.
+
+### Changed
+
+- A host or plan that cannot work is refused right after the host check, before a container or build starts. On native
+  Windows every command prints one line that points to WSL 2 and exits 2.
+- Every blocked run records a reason code; see [REASON-CODES.md](references/REASON-CODES.md).
+- `--format json` behaves the same on every command that has it: one JSON document or one failure object, also on a
+  usage error or an interrupt (exit 130, reason `interrupted`, for a command that has not started a run). A usage error
+  never prints the value of an unknown argument. Commands do not wait for input without a terminal.
+- `summary.json` and `result.json` record `changes` (counts and paths that are left out) and `cli_defaults`;
+  `result.json` records `disk_bytes`.
+- `ensure-image --pi-version X` without `--image` never builds under the name of another release, and says when it
+  moves a name away from another release (`name_note`). Its receipt names the base image, BuildKit image and package
+  list that were used.
+- A state, configuration or key folder that cannot be read is no longer passed over for the folder with the earlier name.
+- The stand-alone `preflight` no longer sends an empty `tools` list, which strict servers answered with HTTP 400.
+- A check whose working folder was removed fails with `check-target-missing` and the other checks still run. A record
+  keeps at most 200 trace errors and one observation for each command and status, so `steer`, `extend-budget` and a
+  cancel work however often an agent answers. `status` shows a heartbeat it cannot read as `unreadable`.
+- `--help` describes every command and option, lists commands in workflow order and labels experimental ones.
+- The demo reviewer may take 40 turns instead of 16, so a passing change no longer ends as `FAIL` for lack of turns.
+- `SKILL.md` is rewritten for a parent agent; the README starts with the first run.
+- The PR review gate no longer requires Copilot by default (`--expect-reviewer`, `--require-check`,
+  `--independent-review`), and refuses blank or padded values.
+- Release archives hold tracked files only and builds reject dirty checkouts, stray files and stale manifests.
+  `latest` moves only after a run gets the host lease.
+- Contribution rules: one task per branch and pull request (related tasks may share one), an independent review, green
+  checks, and a changelog fragment per change. The campaign tools qualify the newest reviewed Pi unless `--release`
+  says otherwise (`--release all` is refused when it exceeds the launch ceiling). Pi releases are adopted with
+  `tools/pi_release_adopt.py`. CI also runs the `endpoint-only` proof on ARM64 and AMD64 Linux (AMD64 does not block).
+
+### Fixed
+
+- A project copy can no longer be led out of the project by a directory that is swapped for a link while it is copied;
+  a file that changes or vanishes is left out and counted. Too many protected link targets stop the run before any stage.
+- A run with a native tool budget or compiled application no longer blocks the runs after it. It counts as passed only
+  after its owner proof is published; until then `status` and `runs list` show `RUNNING`. A lease that an earlier version
+  blocked stays blocked; see [REGISTRY-RECOVERY.md](references/REGISTRY-RECOVERY.md). `status` no longer offers a
+  `cleanup` that has nothing to do.
+- `apply` refuses a run that an owner proof covers (`run-owner-proof`; use `diff --patch`); advice after a run no longer
+  says to remove files that would block later runs. `cleanup`, `diff`, `report`, `steer`, `extend-budget` and
+  `patch-session` add nothing to such a run directory, and `diff --patch` and `report --output` refuse a file inside any
+  run directory. A `cleanup` under another lease says `cleanup-lease-mismatch`.
+- A container is taken as gone only when Docker's inspect fails and a query by label lists nothing, not by the wording
+  of an error. An interrupted run waits for a container that `docker run` is still creating.
+- Closing the terminal or an SSH drop now cleans up; a second Ctrl-C no longer skips removal; interrupted runs exit 130.
+  A held control lock no longer freezes the supervisor; a check over its time limit exits 124.
+- A registry record that is replaced while it is read is read again. `docker info` errors with broken text give
+  `docker-error`.
+- A protected path or folder that an agent makes unreadable counts as changed and the checks still run. An unreadable
+  path no longer blocks scoring or hashing.
+- `ensure-image`, `preflight` and `run` no longer end with `internal-error` when the folder of the image check cannot be
+  removed for a moment. A `probe-*` folder can stay in `~/.cache/pi-agent-test-env` or in a parallel run directory,
+  usually with empty folders only; it can also hold the probe's `environment.json` (declared probes and command names,
+  no key) or, on Linux with a check under another user ID, files the image made. You can delete it.
+- `--endpoint /dev/stdin` and `--endpoint <(...)` work on Linux as on macOS.
+- Output from a container or model server is shown as plain text: control and text-direction characters are written out,
+  JSON is always valid, and a printed command can be pasted safely.
+- The built-in prompt names the protected paths (up to 50 names or 4,000 characters). An agent without `bash`, such as a
+  reviewer, is told that it cannot run tests; before, it could use up its turns looking for a way.
+- The guard in the agent container no longer blocks commands that only read or mention `/opt`, and lets write and edit
+  use `$TMPDIR`. The shell check is now a lexer and stricter about real writes under `/opt`. It is a lexical check, not
+  confinement.
+- `quickstart` saves the low-impact limits as `bundled:low-impact`, so moving the clone no longer breaks `run`, and
+  `quickstart --format json` works when it builds the image. Its `Remedy:` lines fit the failure; `quickstart` refuses a
+  loopback address before it asks.
+- `doctor --lock-file` works on a host without a resolvable home folder; a provider-fatal verdict keeps the last
+  provider stop reason. Under `endpoint-only`, a lost connection gives `endpoint-unreachable` and names the relay.
+- `status` of a run whose supervisor is gone says so and prints the `cleanup` command; `leftovers` prints it only when
+  it can tell the run is over.
+- Known failures end with their own reason and remedy instead of `internal-error` (missing or unreadable plan,
+  endpoint, key, store, experiment file, compiled plan, results folder, Docker lost during `doctor`).
+- `--help` states the default each option uses. EVALUATION-CONTRACT no longer says to retry every `endpoint` or `infrastructure` outcome.
+- `export_skill.py --install` refuses a target inside the skill. `validate-experiment` and `experiment-prepare` without
+  an environment say `environment-no-environment`; `preflight --format json` prints a failure object when its container
+  fails.
+- A prompt file that is replaced while the plan is read is reported as replaced, and a record says
+  `"redaction": "skipped_short_key"` only when the endpoint key is short.
+- A malformed HTTP response of the model server gives `preflight-failed` in the runner's own words.
+- `--include` no longer restores `id_*`, `*.pem` or `*.key` below a folder that it restored.
+
+### Security
+
+- Containers are started with Docker's built-in seccomp profile by name. Earlier versions used the daemon's default,
+  which is no filter on some installations, among them several Docker Desktop versions before 4.42.0.
+  `--network endpoint-only` is refused when the daemon reports no seccomp support. On AMD64 the built-in profile does not
+  stop a 32-bit program from opening AF_VSOCK sockets, which no network mode controls; use Docker Engine 29.8.0 or later
+  with AppArmor or SELinux, or Docker Desktop 4.98.0 with WSL 3.0.3 or later
+  ([CVE-2026-112917](https://www.cve.org/CVERecord?id=CVE-2026-112917)). This holds for this version and all earlier
+  ones; `doctor` warns (`docker-vsock`) but sees neither the WSL version nor an old SELinux policy.
+- `--network endpoint-only` now separates a stage from the engine host itself. In 4.11.0 the engine host was on the
+  internal network; do not rely on the mode there. The network is now an internal `macvlan` network without a parent,
+  the proof requires that no member owns a gateway or canary address, fails when Docker reports other driver options
+  and repeats one silent TCP probe once. It takes about three seconds longer.
+- The write and edit guard judges every file that Pi may open for a path, and links by where they lead. Before, such a
+  call could write outside the workspace and `$TMPDIR` to the other writable places of the container (the outbox, the
+  agent's home and `/tmp`); releases up to 4.11.0 have this gap. It now refuses a path that starts with `~` or
+  `file://`, a path over 4,095 bytes and a link whose end cannot be told, and the shell check blocks a command that
+  writes through such a link under `/opt`.
+- A protected path that is a link also protects the file it names, and the folders on the way; 4.11.0 does not protect
+  link targets. `apply` refuses changes to them.
+- A plan or endpoint file from somebody else can no longer read other files, send other secrets or damage evidence:
+  `prompt_file` and scorer assets stay in the plan's folder, `${NAME}` and `api_key_env` are restricted, requests follow
+  no redirect (the key used to go to the target; Pi's own client still follows one without the key), `experiment-prepare`
+  and `compile-application-plan` refuse an endpoint that holds a plan's application credential, and a short key is
+  neither replaced in output nor fingerprinted.
+- Keys are read only from a store that belongs to you alone, without following links, and a crashed parallel run no
+  longer leaves a key in the system temporary directory: the gateway keeps it in the state directory
+  (`gateway-state-unusable` if that folder cannot be made yours). Mode bits are checked, access control lists and
+  parent folders are not.
+- The `env` commands and failing or warning `doctor` rows hide keys and endpoint URLs in errors. Only keys the command
+  has resolved are known; passing `doctor` rows list the endpoint host on purpose, short excerpts of the egress proof's
+  own Docker output are cut before redaction (no key is passed to those containers), and a key with control or non-ASCII
+  characters is not matched in the escaped form of some HTTP errors.
+- A compiled plan refuses the options it fixes also when abbreviated, and a host with unusual characters no longer counts
+  as loopback.
+
+### Removed
+
+- The finished application qualification campaign tools and their tests. They remain in tag `v4.10.0`.
+
 ## 4.11.0
 
 Stable release for programs that drive the runner unattended. Every child
