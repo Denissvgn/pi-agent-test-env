@@ -75,21 +75,21 @@ recipe, which builds on a pinned `node:24-trixie-slim`.
 The campaign used the model `unsloth/Qwen4-35B-A3B-GGUF` with two explicit
 credential profiles and a reply cap of 10,240 tokens. The design record
 `docs/design/indexed-inference-environments-implementation-plan.md` in the
-repository says at most 8192; this campaign deviates from it. The 4.11.0 campaign used
-`unsloth/Qwen3.8-Flash-Next-GGUF`, so numbers of the two releases do not
-compare. Image input and the full context window were not exercised.
+repository says at most 8192; this campaign deviates from it. The 4.11.0
+campaign used `unsloth/Qwen3.8-Flash-Next-GGUF`, so numbers of the two releases
+do not compare. Image input and the full context window were not exercised.
 
 The run took 4,127 seconds of a 26,880-second ceiling (7 hours 28 minutes). It
 charged 699 container launches and 90 networks, below the frozen 747/98
 ceilings. All 785 registered resources (695 containers and 90 networks) were
 confirmed absent, the private stores were removed, and evidence scans found no
-inference key. The agents' tool calls ended 683 times without and 24 times with an error.
-The two provider retries were those of the two scripted retry cells. The longest
-run of identical tool calls was 6 in the cell that tests the guard and 1
-everywhere else. The gateway left 39 receipts, and 771 of its 772 forwarded
-requests completed; the open one belongs to the scripted routing check. The
-legacy-endpoint cells connect to the model server directly, not through the
-gateway. Every run record carried `verdict` and `usage_summary`.
+inference key. The agents' tool calls ended 683 times without and 24 times with
+an error. The two provider retries were those of the two scripted retry cells.
+The longest run of identical tool calls was 6 in the cell that tests the guard
+and 1 everywhere else. The gateway left 39 receipts, and 771 of its 772
+forwarded requests completed; the open one belongs to the scripted routing
+check. The legacy-endpoint cells connect to the model server directly, not
+through the gateway. Every run record carried `verdict` and `usage_summary`.
 
 All 18 coding pipelines were independently inspected, with protected inputs
 unchanged. Each of the 18 implementations equals an independent reference
@@ -672,14 +672,13 @@ package metadata.
 
 Application browser flows, comprehensive WebGL tests, native AMD64 execution,
 forced live OOM, image input, broader child integrations and automatic skill
-selection by a parent program remain unqualified. On native AMD64 the core image is verified in CI
-with a scripted model, which is no qualification. Pi 0.87.1 was not requalified
-for 4.9.0 to 4.12.0, Pi 1.2.0 was deferred for 4.10.0 to 4.12.0, and Pi 1.5.2
-was not requalified for 4.12.0.
-Requested or observed reasoning/sampling settings do not establish server
-enforcement, weights identity, deterministic replay or inference timing.
-Container resource limits do not cap the model server or unrelated host
-processes.
+selection by a parent program remain unqualified. On native AMD64 the core image
+is verified in CI with a scripted model, which is no qualification. Pi 0.87.1
+was not requalified for 4.9.0 to 4.12.0, Pi 1.2.0 was deferred for 4.10.0 to
+4.12.0, and Pi 1.5.2 was not requalified for 4.12.0. Requested or observed
+reasoning/sampling settings do not establish server enforcement, weights
+identity, deterministic replay or inference timing. Container resource limits do
+not cap the model server or unrelated host processes.
 
 Pi's built-in `find` tool needs `fd` and cannot download it in offline runs.
 Images built from the 4.9.0 recipe or earlier have no `fd`, so `find` reports

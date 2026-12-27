@@ -6,6 +6,8 @@ A feature is experimental when [QUALIFICATION.md](../QUALIFICATION.md) marks it 
 
 "Established" below is what this release records. Transient retries and the registry commands are stable only as far as the 4.12.0 release campaign exercised them ([QUALIFICATION.md](../QUALIFICATION.md#stability)); the rows below hold what remains experimental.
 
+The commands and options that are new in 4.12.0, such as `quickstart`, `delegate`, `diff` and `apply`, are not marked experimental and are not listed here. They are outside the qualified scope: offline tests cover them, as [QUALIFICATION.md](../QUALIFICATION.md#stability) records.
+
 | Feature | Status | Platform limit | Established | Not established | Reference |
 |---|---|---|---|---|---|
 | Compiled application client and native call budgets | Experimental; partial native qualification | Native linux/arm64 Docker daemon only; any other daemon is refused with `feature-requires-arm64` | Offline tests; native observations on Pi 0.87.1 and 1.2.0, each tied to the code, image and model of its time | Any observation on Pi 1.5.2, 1.11.0 or 1.12.0; authenticated browser workflows | [APPLICATION-CLIENT.md](APPLICATION-CLIENT.md) |

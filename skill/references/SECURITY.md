@@ -72,7 +72,7 @@ A link that leads out of the project adds nothing: the default project copy does
 **Known limitation: empty protected folders.** The protection lists files and links only. A declared
 protected folder that holds no file or link at all, or only empty folders, can be deleted by an agent,
 and the run still counts the protected inputs as unchanged. Nothing in it is lost, because it holds
-nothing; a check that needs the folder fails. Put a file into the folder. Reading the code says that
+nothing; a check that needs the folder fails. Put a file into the folder. From reading its code,
 4.11.0 behaves the same way. A fix is planned for a later release.
 
 4.11.0 does not protect link targets at all. An earlier, unreleased form of this protection

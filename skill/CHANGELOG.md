@@ -29,7 +29,7 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
 - **Known limitation:** the protection of `protected_paths` lists files and links only. A declared protected folder
   that holds no file or link at all, or only empty folders, can be deleted by an agent, and the run still counts the
   protected inputs as unchanged. Nothing in it is lost, because it holds nothing; a check that needs the folder fails.
-  Put a file into the folder. Reading the code says that 4.11.0 behaves the same way. A fix is planned for a later
+  Put a file into the folder. From reading its code, 4.11.0 behaves the same way. A fix is planned for a later
   release.
 
 ### Qualification
@@ -59,9 +59,10 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
   carries.
 - **Pi 1.5.2 is no longer the qualified release.** An image with it still works when you name it, and `ensure-image`
   says that it is not qualified. An image with 1.5.2 under another name is not picked up by itself; `ensure-image`
-  without options no longer tags an older release under the built-in name. To give such an image the name that says so, run `ensure-image --image pi-agent-tests:core-1.5.2 --reuse pi-agent-tests:core --pi-version 1.5.2`.
-  What changes for a task on 1.12.0: a `find` pattern that contains `/` starts at the search directory, a path with a
-  leading `@` is used as written and Pi's own system prompt names the model. Do not mix releases in one comparison.
+  without options no longer tags an older release under the built-in name. To give such an image the name that says so,
+  run `ensure-image --image pi-agent-tests:core-1.5.2 --reuse pi-agent-tests:core --pi-version 1.5.2`. What changes for
+  a task on 1.12.0: a `find` pattern that contains `/` starts at the search directory, a path with a leading `@` is used
+  as written and Pi's own system prompt names the model. Do not mix releases in one comparison.
 - **Prepare experiments and compiled application plans again.** Those made with 4.11.0 cannot be run or resumed,
   because the runner changed. Finished experiments can still be reported and exported.
 - If you run a project's own image, `ensure-image` and `doctor --probe-image` now check it against
@@ -108,8 +109,8 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
   `--allow-short-key`; a short key stays readable in local evidence.
 - A secret store that is open to group or others, or is a symbolic link, or holds a key file that is a link or has a
   second name, is refused. Run `chmod 700 <store>`, pass the real folder with `--secrets-dir`, or store the key again,
-  as the message says. Stores that `secrets set` made are not affected. What a crashed parallel run of an earlier version
-  left in its temporary folder is still recovered only from a shell with the `TMPDIR` of that run.
+  as the message says. Stores that `secrets set` made are not affected. What a crashed parallel run of an earlier
+  version left in its temporary folder is still recovered only from a shell with the `TMPDIR` of that run.
 - `env save` refuses a loopback `--base-url` (`base-url-loopback`): use `http://host.docker.internal:PORT/v1` (on
   Linux with `--host-gateway`) and give the loopback address as `--host-base-url`. `--reasoning-budget` is refused
   (`unsupported-pi-settings`), also 0; save without it. A `--base-url` on `host.docker.internal` without
@@ -121,18 +122,18 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
 
 #### If a script or program reads the runner
 
-- **Exit codes and streams.** 70 is new, for unexpected internal errors (1 stays `FAIL`, `ASSISTED` and `RECOVERED`).
-  A `run` or `smoke` without its key now exits 3, not 2 (the record stays `BLOCKED`, `exit_code` 2). `status` and
+- **Exit codes and streams.** 70 is new, for unexpected internal errors (1 stays `FAIL`, `ASSISTED` and `RECOVERED`). A
+  `run` or `smoke` without its key now exits 3, not 2 (the record stays `BLOCKED`, `exit_code` 2). `status` and
   `runs show` for a missing run directory exit 2 with `run-not-found` (they printed `UNKNOWN` and exited 0). A blocked
   `run`, `smoke`, `preflight`, `doctor` or `ensure-image` prints its JSON document on stdout. When `run` or `smoke`
   cannot make or seal its evidence directory, its report is on stdout, no longer on stderr. A command module that cannot
-  be loaded or registered stops the program with exit code 2. `secrets clear` with a store that cannot be read or changed
-  exits 2 and removes nothing; `env clear` and `env status` for a saved environment in a folder that cannot be read or
-  changed say `broken` (exit 12), and `run` exits 2. Before, `secrets clear` and `env clear` printed `false` and exited
-  0 for a folder at mode 0000, and ended with `internal-error` at 0500; `env status` said `no-environment` (exit 10) on
-  Python 3.14.
-- **Plan files and errors.** `run` and `validate-plan` need a regular plan file: a symbolic link is refused. Blocked runs
-  print the phase and the message on stderr, with keys and endpoint URLs hidden; `PI_LAB_DEBUG=1` adds a traceback.
+  be loaded or registered stops the program with exit code 2. `secrets clear` with a store that cannot be read or
+  changed exits 2 and removes nothing; `env clear` and `env status` for a saved environment in a folder that cannot be
+  read or changed say `broken` (exit 12), and `run` exits 2. Before, `secrets clear` and `env clear` printed `false` and
+  exited 0 for a folder at mode 0000, and ended with `internal-error` at 0500; `env status` said `no-environment`
+  (exit 10) on Python 3.14.
+- **Plan files and errors.** `run` and `validate-plan` need a regular plan file: a symbolic link is refused. Blocked
+  runs print the phase and the message on stderr, with keys and endpoint URLs hidden; `PI_LAB_DEBUG=1` adds a traceback.
 - **`run` checks its command line before it starts.** A refused command leaves no run directory, `result.json` or
   `latest` pointer: read the document on stdout or the failure object instead. A mistake is reported without waiting for
   the lease.
@@ -154,14 +155,14 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
     `isolation-probe-failed`, `browser-probe-failed` and `docker-resources-unusable`. Budget accounting is
     `accounting-unavailable`, a rejected stored key `invalid-secret`, a failed setup `setup-failed`, a wrong build
     request `invalid-build-input`, and experiments use `invalid-experiment`, `experiment-busy` and
-    `experiment-state-unsafe`. Stage commands use `steering-refused`, `budget-update-refused` and `run-not-found`. A file
-    that is not valid JSON is `invalid-endpoint`, `invalid-agent-profile` or `invalid-environment-file`.
+    `experiment-state-unsafe`. Stage commands use `steering-refused`, `budget-update-refused` and `run-not-found`. A
+    file that is not valid JSON is `invalid-endpoint`, `invalid-agent-profile` or `invalid-environment-file`.
   - What the runner does not map is `internal-error`, with `infrastructure.error_class`.
   - An image whose TypeBox or pi-schema package is not the reviewed one was accepted and now blocks with
     `image-incompatible`. `doctor` and `browser-check` name the real cause where they said `image-missing` or
     `browser-admission-failed`.
-  - Stderr lines changed to `BLOCKED [code] phase=...: message` and a `Remedy:` line, also for a blocked `run`, and every
-    such record carries `infrastructure.remedy`.
+  - Stderr lines changed to `BLOCKED [code] phase=...: message` and a `Remedy:` line, also for a blocked `run`, and
+    every such record carries `infrastructure.remedy`.
 - **Verdict.** A run stopped by `steer --interrupt` without a continuation is `cancelled` with attribution `operator`
   (it was `agent_incomplete` with `model`, or `infrastructure_fault`); `status` stays `FAIL` and the exit code 1. A
   failed preflight of `run` and `smoke` names its cause in both reason fields: `endpoint-auth-failed`,
@@ -183,6 +184,13 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
 
 #### Behaviour that changes without an option
 
+- **Settings can now come from places that 4.11.0 did not read**, and they take effect after the upgrade if they are
+  already there: the variables `PI_LAB_IMAGE`, `PI_LAB_PLATFORM`, `PI_LAB_PROFILE`, `PI_LAB_RESOURCES`,
+  `PI_LAB_HOST_GATEWAY`, `PI_LAB_RESULTS_DIR`, `PI_LAB_NETWORK` and `PI_LAB_CONFIG` (which names a further file); a
+  `defaults.json` in the folder of the saved environment (the one `env path` shows); and a `pi-lab.json` in the current
+  folder, which may come with somebody else's project and may set only `profile`, `resources` and `exclude`.
+  `PI_LAB_SESSION` was read before. What you type still wins. `defaults show` lists every value and where it comes
+  from; `PI_LAB_NO_DEFAULTS=1` reads none of these files and variables.
 - Scoring copies of the project (`score-subject-N`, `score-workspace`) are removed after use. Pass
   `--keep-score-copies` to keep them.
 - A relative link inside the project that resolves to a file of the copy is now copied as a link (credential-bearing and
@@ -209,14 +217,14 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
   protected or unsafe paths, among others). `report` prints a Markdown account, without the agents' text unless
   `--agent-text`. `runs list`, `runs show` and `runs prune` manage run directories; `prune` only lists without `--yes`
   and never removes a run that is unsealed, `latest`, or still needed.
-- **Defaults.** The image, platform, profile, resources, host gateway, results directory, network, exclusions and session
-  can come from the built-in value, the user `defaults.json`, a project `pi-lab.json`, a file named by `--config` or
-  `PI_LAB_CONFIG`, `PI_LAB_*` variables and what you type, which wins. `defaults show` says where each value comes
-  from. A file must be your own, writable by nobody else and 64 KiB at most, is opened without following a link, and an
-  unknown key is refused (`invalid-defaults`). A project `pi-lab.json` may set only `profile`, `resources` and
-  `exclude`, within the built-in limits, and counts only in the current folder. A run records under `cli_defaults` the
-  SHA-256 of every file read and, for a resource policy that a layer named, of the bytes used. `PI_LAB_NO_DEFAULTS=1` turns files and
-  variables off. See [SECURITY.md](references/SECURITY.md).
+- **Defaults.** The image, platform, profile, resources, host gateway, results directory, network, exclusions and
+  session can come from the built-in value, the user `defaults.json`, a project `pi-lab.json`, a file named by
+  `--config` or `PI_LAB_CONFIG`, `PI_LAB_*` variables and what you type, which wins. `defaults show` says where each
+  value comes from. A file must be your own, writable by nobody else and 64 KiB at most, is opened without following a
+  link, and an unknown key is refused (`invalid-defaults`). A project `pi-lab.json` may set only `profile`, `resources`
+  and `exclude`, within the built-in limits, and counts only in the current folder. A run records under `cli_defaults`
+  the SHA-256 of every file read and, for a resource policy that a layer named, of the bytes used.
+  `PI_LAB_NO_DEFAULTS=1` turns files and variables off. See [SECURITY.md](references/SECURITY.md).
 - **Saving a server.** `env save` needs fewer values: context window and reply cap come from the server, the host route
   for `host.docker.internal` is filled in, `--host-gateway` is saved for later commands, and
   `--transient-retries N` (0 to 3) writes the retry setting.
@@ -239,12 +247,12 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
 - **Pi releases.** Pi 1.11.0 and 1.12.0 are reviewed releases, each with a fixture profile. The built-in image name and
   `quickstart` follow the newest reviewed release, now 1.12.0. See [PI-1.11.0](references/PI-1.11.0.md) and
   [PI-1.12.0](references/PI-1.12.0.md).
-- **Project and maintainers.** Security reporting guidance, issue and pull request forms and a code of conduct. A release
-  workflow that builds, verifies and attests archives and stages a draft. CI, a weekly matrix, a daily watch for new Pi
-  releases and a scripted AMD64 smoke of the core image. Subcommand modules, `pi_lab.py --version`,
+- **Project and maintainers.** Security reporting guidance, issue and pull request forms and a code of conduct. A
+  release workflow that builds, verifies and attests archives and stages a draft. CI, a weekly matrix, a daily watch for
+  new Pi releases and a scripted AMD64 smoke of the core image. Subcommand modules, `pi_lab.py --version`,
   `tools/run_tests.py` (with `--processes` and `--tier fast`), changelog, version and manifest tools,
-  `tools/qualification/usage.py`, and contract checks for new helper modules. The indexed campaign also runs
-  loop-guard, transient-retry and, on a dedicated lease, registry cells; one release is now 115 cells.
+  `tools/qualification/usage.py`, and contract checks for new helper modules. The indexed campaign also runs loop-guard,
+  transient-retry and, on a dedicated lease, registry cells; one release is now 115 cells.
 
 ### Changed
 
@@ -259,7 +267,8 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
 - `ensure-image --pi-version X` without `--image` never builds under the name of another release, and says when it
   moves a name away from another release (`name_note`). Its receipt names the base image, BuildKit image and package
   list that were used.
-- A state, configuration or key folder that cannot be read is no longer passed over for the folder with the earlier name.
+- A state, configuration or key folder that cannot be read is no longer passed over for the folder with the earlier
+  name.
 - The stand-alone `preflight` no longer sends an empty `tools` list, which strict servers answered with HTTP 400.
 - A check whose working folder was removed fails with `check-target-missing` and the other checks still run. A record
   keeps at most 200 trace errors and one observation for each command and status, so `steer`, `extend-budget` and a
@@ -278,12 +287,12 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
 
 ### Fixed
 
-- A project copy can no longer be led out of the project by a directory that is swapped for a link while it is copied;
-  a file that changes or vanishes is left out and counted. Too many protected link targets stop the run before any stage.
+- A project copy can no longer be led out of the project by a directory that is swapped for a link while it is copied; a
+  file that changes or vanishes is left out and counted. Too many protected link targets stop the run before any stage.
 - A run with a native tool budget or compiled application no longer blocks the runs after it. It counts as passed only
-  after its owner proof is published; until then `status` and `runs list` show `RUNNING`. A lease that an earlier version
-  blocked stays blocked; see [REGISTRY-RECOVERY.md](references/REGISTRY-RECOVERY.md). `status` no longer offers a
-  `cleanup` that has nothing to do.
+  after its owner proof is published; until then `status` and `runs list` show `RUNNING`. A lease that an earlier
+  version blocked stays blocked; see [REGISTRY-RECOVERY.md](references/REGISTRY-RECOVERY.md). `status` no longer offers
+  a `cleanup` that has nothing to do.
 - `apply` refuses a run that an owner proof covers (`run-owner-proof`; use `diff --patch`); advice after a run no longer
   says to remove files that would block later runs. `cleanup`, `diff`, `report`, `steer`, `extend-budget` and
   `patch-session` add nothing to such a run directory, and `diff --patch` and `report --output` refuse a file inside any
@@ -317,7 +326,8 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
   it can tell the run is over.
 - Known failures end with their own reason and remedy instead of `internal-error` (missing or unreadable plan,
   endpoint, key, store, experiment file, compiled plan, results folder, Docker lost during `doctor`).
-- `--help` states the default each option uses. EVALUATION-CONTRACT no longer says to retry every `endpoint` or `infrastructure` outcome.
+- `--help` states the default each option uses. EVALUATION-CONTRACT no longer says to retry every `endpoint` or
+  `infrastructure` outcome.
 - `export_skill.py --install` refuses a target inside the skill. `validate-experiment` and `experiment-prepare` without
   an environment say `environment-no-environment`; `preflight --format json` prints a failure object when its container
   fails.
@@ -330,9 +340,9 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
 
 - Containers are started with Docker's built-in seccomp profile by name. Earlier versions used the daemon's default,
   which is no filter on some installations, among them several Docker Desktop versions before 4.42.0.
-  `--network endpoint-only` is refused when the daemon reports no seccomp support. On AMD64 the built-in profile does not
-  stop a 32-bit program from opening AF_VSOCK sockets, which no network mode controls; use Docker Engine 29.8.0 or later
-  with AppArmor or SELinux, or Docker Desktop 4.98.0 with WSL 3.0.3 or later
+  `--network endpoint-only` is refused when the daemon reports no seccomp support. On AMD64 the built-in profile does
+  not stop a 32-bit program from opening AF_VSOCK sockets, which no network mode controls; use Docker Engine 29.8.0 or
+  later with AppArmor or SELinux, or Docker Desktop 4.98.0 with WSL 3.0.3 or later
   ([CVE-2026-112917](https://www.cve.org/CVERecord?id=CVE-2026-112917)). This holds for this version and all earlier
   ones; `doctor` warns (`docker-vsock`) but sees neither the WSL version nor an old SELinux policy.
 - `--network endpoint-only` now separates a stage from the engine host itself. In 4.11.0 the engine host was on the
@@ -348,9 +358,9 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
   link targets. `apply` refuses changes to them.
 - A plan or endpoint file from somebody else can no longer read other files, send other secrets or damage evidence:
   `prompt_file` and scorer assets stay in the plan's folder, `${NAME}` and `api_key_env` are restricted, requests follow
-  no redirect (the key used to go to the target; Pi's own client still follows one without the key), `experiment-prepare`
-  and `compile-application-plan` refuse an endpoint that holds a plan's application credential, and a short key is
-  neither replaced in output nor fingerprinted.
+  no redirect (the key used to go to the target; Pi's own client still follows one without the key),
+  `experiment-prepare` and `compile-application-plan` refuse an endpoint that holds a plan's application credential, and
+  a short key is neither replaced in output nor fingerprinted.
 - Keys are read only from a store that belongs to you alone, without following links, and a crashed parallel run no
   longer leaves a key in the system temporary directory: the gateway keeps it in the state directory
   (`gateway-state-unusable` if that folder cannot be made yours). Mode bits are checked, access control lists and
@@ -359,8 +369,8 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
   has resolved are known; passing `doctor` rows list the endpoint host on purpose, short excerpts of the egress proof's
   own Docker output are cut before redaction (no key is passed to those containers), and a key with control or non-ASCII
   characters is not matched in the escaped form of some HTTP errors.
-- A compiled plan refuses the options it fixes also when abbreviated, and a host with unusual characters no longer counts
-  as loopback.
+- A compiled plan refuses the options it fixes also when abbreviated, and a host with unusual characters no longer
+  counts as loopback.
 
 ### Removed
 
