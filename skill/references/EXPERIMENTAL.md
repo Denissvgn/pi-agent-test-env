@@ -6,7 +6,7 @@ A feature is experimental when [QUALIFICATION.md](../QUALIFICATION.md) marks it 
 
 "Established" below is what this release records. Transient retries and the registry commands are stable only as far as the 4.12.0 release campaign exercised them ([QUALIFICATION.md](../QUALIFICATION.md#stability)); the rows below hold what remains experimental.
 
-The commands and options that are new in 4.12.0, such as `quickstart`, `delegate`, `diff` and `apply`, are not marked experimental and are not listed here. They are outside the qualified scope: offline tests cover them, as [QUALIFICATION.md](../QUALIFICATION.md#stability) records.
+The other new commands and options of 4.12.0, such as `quickstart`, `delegate`, `diff` and `apply`, are not marked experimental and are not listed here. They are outside the qualified scope: offline tests cover them, as [QUALIFICATION.md](../QUALIFICATION.md#stability) records.
 
 | Feature | Status | Platform limit | Established | Not established | Reference |
 |---|---|---|---|---|---|

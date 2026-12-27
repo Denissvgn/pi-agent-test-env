@@ -112,8 +112,8 @@ on native ARM64 for Pi 1.12.0 at executable head `32901fd`: 78 real-model and 37
 scripted cells, with 150 actual Pi segments (120 real-model/30 scripted). All 18
 coding pipelines were independently inspected, and owned physical/private cleanup
 and selected-key scans passed. Two earlier campaigns for this release, on 26 and
-27 December, failed and were not resumed. The campaign does not exercise the
-commands that are new in 4.12.0. [QUALIFICATION.md](QUALIFICATION.md) records
+27 December, failed and were not resumed. The campaign ran `registry-compact`; it does not
+exercise the other new commands and options. [QUALIFICATION.md](QUALIFICATION.md) records
 budgets, the earlier attempts and limits.
 
 On 15 November 2026, the 4.11.0 release campaign passed 110 frozen cell oracles

@@ -13,8 +13,8 @@ head `32901fdb1e901c1abf786a9bee58f683a620c9ff`. Qualified support covers Pi
 
 Two things are stable for the first time, each only as far as the campaign
 exercised it: one transient retry on a direct endpoint, and the registry
-commands in the three cases listed below. The commands and options that are new
-in 4.12.0 are not part of the qualified scope.
+commands in the three cases listed below. The other new commands and options of
+4.12.0 are not part of the qualified scope.
 
 | Scope | Status for 4.12.0 |
 |---|---|
@@ -23,7 +23,7 @@ in 4.12.0 are not part of the qualified scope.
 | `registry-inspect`, `registry-recover` (4.6.1) and `registry-compact` (4.12.0), no model involved | Stable to this extent: inspection of a healthy registry changes nothing; recovery after a killed owner left a running container releases its records, writes its receipt and lets the next admission succeed; compaction, first with `--dry-run`, archives the released records, leaves the unreleased one untouched and lets the next admission succeed. `--help` still marks the three commands `(experimental)` |
 | Registry commands in states the campaign did not produce, and automatic registry compaction | Experimental; offline tests only |
 | Unattended-wrapper additions (4.11.0): `--network endpoint-only`, `verdict` and `usage_summary`, run budget options, lock holder report, run labels, `leftovers` and `cleanup --run` | Experimental; offline tests, and for `endpoint-only` the proof on Docker Desktop for macOS and on hosted Ubuntu 24.04 runners (ARM64 and AMD64), and a preflight, runs and their cleanup against a stub HTTP server on Docker Desktop for macOS, with no run with a real model. Not exercised by the release campaign, apart from `verdict` and `usage_summary` being recorded for every run |
-| Commands and options new in 4.12.0, such as `quickstart`, `delegate`, `init-plan`, `diff`, `apply`, `report`, `runs`, `defaults`, `run --dry-run` and `ensure-image --from-image` | Not part of the qualified scope: offline tests only, not exercised by the release campaign, which turns defaults files off |
+| The other new commands and options of 4.12.0, such as `quickstart`, `delegate`, `init-plan`, `diff`, `apply`, `report`, `runs`, `defaults`, `run --dry-run` and `ensure-image --from-image` | Not part of the qualified scope: offline tests only, not exercised by the release campaign, which turns defaults files off |
 | Protection of link targets inside protected paths, image input, the full context window | Not exercised by the release campaign |
 | Pi 1.11.0 | Reviewed, not qualified: no campaign |
 | Pi 1.5.2 | Qualified with 4.10.0 and 4.11.0; not qualified with 4.12.0 |
@@ -92,13 +92,14 @@ check. The legacy-endpoint cells connect to the model server directly, not
 through the gateway. Every run record carried `verdict` and `usage_summary`.
 
 All 18 coding pipelines were independently inspected, with protected inputs
-unchanged. Each of the 18 implementations equals an independent reference
-written from the task specification, on 21,534 cases each. 17 of the 18 reviewer
-texts hold small factual mistakes, 72 in all: line numbers, file lengths, test
-commands, results for rare characters and one misquoted line. They were accepted
-as advisory findings. No reviewer claims to have run something that it did not
-run, and every verdict agrees with the code. Reviewer text is not approval or a
-measurement of model-review quality.
+unchanged. Each of the 18 implementations equals an independent reference written
+from the task specification, on 21,534 cases each. 17 of the 18 reviewer texts
+hold small factual mistakes, 72 in all: 34 wrong line numbers, 12 wrong
+statements about commands, 11 wrong file lengths or numbers, 8 wrong results for
+characters, 4 inexact wordings, 2 wrong quotations of code and 1 wrong file name.
+They were accepted as advisory findings. No reviewer claims to have run something
+that it did not run, and every verdict agrees with the code. Reviewer text is not
+approval or a measurement of model-review quality.
 
 The scope limits recorded for 4.9.0 apply unchanged: these observations do not
 establish distinct-backend/model/API-protocol compatibility, provider/account

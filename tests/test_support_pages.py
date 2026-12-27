@@ -269,8 +269,9 @@ class SupportPage(unittest.TestCase):
         newest = release_contracts.RELEASES[-1]
         paragraph = next(part for part in read(self.PAGE).split('\n\n') if f'newest reviewed Pi release is {newest}' in part)
         if newest == qualified_release():
-            # A qualified release has had its campaign: a page that still denies one was left behind.
-            self.assertNotRegex(squash(paragraph), r'(?i)\bno campaign has run on it\b|\bnot (?:yet )?qualified:')
+            # A qualified release has had its campaign: a page that still denies one was left behind. The paragraph
+            # that names it has nothing to deny, so any negation in it is one that was not taken out.
+            self.assertNotRegex(squash(paragraph), r"(?i)\b(?:no|not|none|never|unqualified|yet)\b|n't\b")
             return
         for part in re.split(r'(?<=[.:;])\s+', squash(paragraph)):
             if 'campaign' in part:

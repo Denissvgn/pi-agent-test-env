@@ -174,7 +174,7 @@ Version 4.12.0 is a stable release.
 | Serial and parallel runs, indexed runs (with named environments), saved and explicit endpoints, frozen experiments (fixed inputs, repeated trials), fixture lookup (the example of an extra tool), application credentials, sandboxed browser tasks | Stable |
 | Pi 1.12.0, on ARM64 | Qualified: the release qualified for 4.12.0; it is the default |
 | One transient retry, registry inspection, recovery and compaction | Stable as far as the campaign exercised them |
-| The new commands, such as `quickstart`, `delegate`, `diff` and `apply` | Not part of the qualified scope: offline tests only |
+| The other new commands and options, such as `quickstart`, `delegate`, `diff` and `apply` | Not part of the qualified scope: offline tests only |
 | Earlier Pi releases (1.11.0, 1.5.2, 1.2.0, 0.87.1), and AMD64 | Not qualified for 4.12.0; you can still use them |
 | Some newer and special features | Experimental, not qualified: [the list](skill/references/EXPERIMENTAL.md) |
 

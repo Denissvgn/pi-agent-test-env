@@ -16,7 +16,7 @@ On a server the user has confirmed, you may delegate, run and report on your own
 Version 4.12.0 is stable for the capabilities qualified in 4.5.0: serial, parallel and indexed runs, endpoint files,
 frozen experiments, the fixture lookup tool, application credentials and browser tasks. This release was tested on
 native ARM64 with Pi 1.12.0 only, the newest reviewed release and the built-in image; Pi 1.5.2 is no longer qualified
-and native AMD64 is unqualified. `delegate`, `quickstart` and the other new commands were not part of that test. A result
+and native AMD64 is unqualified. `registry-compact` apart, new commands such as `delegate` were not in that test. A result
 never carries over to another image, model or configuration ([QUALIFICATION.md](QUALIFICATION.md#stability)). Use an
 experimental feature only when the user asks for it, and report what it produced as unqualified.
 

@@ -28,8 +28,8 @@ only as far as the campaign exercised them. The compiled application client,
 application owner cleanup and legacy owner proof, the operation SDK and the
 4.11.0 unattended-wrapper additions (`--network endpoint-only`, `verdict`,
 `usage_summary`, run budget options, the lock holder report, `leftovers` and
-`cleanup --run`) are experimental. The commands that are new in 4.12.0 are not
-part of the qualified scope. See the [stability scope](QUALIFICATION.md#stability).
+`cleanup --run`) are experimental. The other new commands and options of
+4.12.0 are not part of the qualified scope. See the [stability scope](QUALIFICATION.md#stability).
 
 Qualification is specific to the recorded image, Pi release, model and resource
 configuration. Native host-control checks use synthetic outcomes; repackaging
