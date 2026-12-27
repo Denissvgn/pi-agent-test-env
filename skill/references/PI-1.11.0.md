@@ -92,9 +92,9 @@ and `write.ts` files of the tools are unchanged.
   freezes nor overrides that prompt. Do not mix 1.5.2 and 1.11.0 runs in one comparison.
 - **Paths.** Pi no longer strips a leading `@` from a path or turns Unicode spaces into
   plain ones; it uses the path as written. `read`, `edit`, `grep`, `find` and `ls` try
-  other spellings only when nothing has the written name; for `edit` this is new, and
-  the workspace guard judges the written path only. `write` uses only the written one.
-  The [limits of that guard](SECURITY.md) are otherwise unchanged.
+  other spellings only when nothing has the written name; for `edit` this is new. `write`
+  uses only the written one. The workspace guard also judges the other spellings; see its
+  [rules and limits](SECURITY.md#files-and-program-execution).
 - **`find` patterns.** A relative pattern with `/` now starts at the search directory:
   `src/*.ts` no longer finds `pkg/src/c.ts`, and `**/src/*.ts` finds both. A leading `./`
   works. No bundled plan, prompt or check depends on the earlier rule. Check your own

@@ -38,8 +38,8 @@ containers without a network, the review took the live tool declarations from it
 Pi with the worker's arguments against a scripted server in the same container, on this
 image and on a 1.11.0 image. The runs used every built-in tool, one retried request, a
 refused connection and redirects. Requests, tool results and events were the same on both,
-apart from generated IDs, times and the order in which two parallel calls ended, and the
-evidence rules accepted the events. No model took part.
+apart from Pi's version in the `User-Agent` header, generated IDs, times and the order in
+which two parallel calls ended, and the evidence rules accepted the events. No model took part.
 
 ## Decision for each changed pinned file
 
