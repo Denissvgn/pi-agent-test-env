@@ -417,9 +417,9 @@ class VersionBumpTests(TemporaryProject):
         inference = (self.root / 'skill/references/INFERENCE-ENVIRONMENTS.md').read_text(encoding='utf-8')
         qualification = (self.root / 'skill/QUALIFICATION.md').read_text(encoding='utf-8')
         readme = (self.root / 'README.md').read_text(encoding='utf-8')
-        self.assertIn('For 4.11.0 the indexed executor passed its frozen native ARM64 campaign', inference)
-        self.assertIn('## Stable 4.11.0 release campaign', qualification)
-        self.assertIn('the release qualified for 4.11.0;', readme)
+        self.assertIn('For 4.12.0 the indexed executor passed its frozen native ARM64 campaign', inference)
+        self.assertIn('## Stable 4.12.0 release campaign', qualification)
+        self.assertIn('the release qualified for 4.12.0;', readme)
 
     def test_bump_keeps_crlf_line_endings(self):
         path = self.root / 'skill/skill.json'

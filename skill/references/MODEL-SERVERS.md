@@ -22,9 +22,9 @@ has, and what runs in CI. The runner does not install, start or change a model s
 
 ## What is qualified
 
-One configuration: the 4.11.0 release campaign ran Pi 1.5.2 on native `linux/arm64` with the model
-`unsloth/Qwen3.8-Flash-Next-GGUF`; [QUALIFICATION.md](../QUALIFICATION.md) has its scope and limits. That does not carry
-over to another model, server or configuration, nor to Pi 1.12.0, the default, which is reviewed and not qualified. The
+One configuration: the 4.12.0 release campaign ran Pi 1.12.0 on native `linux/arm64` with the model
+`unsloth/Qwen4-35B-A3B-GGUF`; [QUALIFICATION.md](../QUALIFICATION.md) has its scope and limits. That does not carry
+over to another model, server or configuration, nor to another Pi release. The
 record names no server program, so none of the recipes below is qualified.
 
 ## From a container to the server
@@ -246,7 +246,7 @@ jobs:
     timeout-minutes: 120
     env:
       SKILL_DIR: .agents/skills/pi-agent-test-env
-      PI_LAB_IMAGE: pi-agent-tests:core-1.5.2
+      PI_LAB_IMAGE: pi-agent-tests:core-1.12.0
       PI_LAB_RESOURCES: .agents/skills/pi-agent-test-env/assets/resources/low-impact.json
       PI_BASE_URL: ${{ secrets.PI_BASE_URL }}
       PI_MODEL: ${{ vars.PI_MODEL }}
@@ -255,7 +255,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 "$SKILL_DIR/scripts/pi_lab.py" validate-plan --plan pi-plan.json
-      - run: python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --image "$PI_LAB_IMAGE" --policy auto --pi-version 1.5.2
+      - run: python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --image "$PI_LAB_IMAGE" --policy auto --pi-version 1.12.0
       - name: Test the server, then run the plan
         env:
           PI_API_KEY: ${{ secrets.PI_API_KEY }}

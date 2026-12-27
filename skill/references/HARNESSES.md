@@ -117,11 +117,11 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" leftovers --results-dir "$S/runs" --lock-
 python3 skill/scripts/export_skill.py --output-dir /tmp/pi-agent-packages
 ```
 
-Version comes from `skill.json`. The package version is 4.11.0. Emitted artifacts:
+Version comes from `skill.json`. The package version is 4.12.0. Emitted artifacts:
 
 | Archive | Extraction layout | Extract into |
 |---|---|---|
-| `pi-agent-test-env-4.11.0.zip` | `pi-agent-test-env/SKILL.md` | Chosen skills parent |
+| `pi-agent-test-env-4.12.0.zip` | `pi-agent-test-env/SKILL.md` | Chosen skills parent |
 | `pi-agent-test-env.zip` | Same universal layout | Chosen skills parent |
 | `pi-agent-test-env-antigravity.zip` | Same universal layout | Workspace `.agents/skills` or chosen Antigravity personal skills parent |
 | `pi-agent-test-env-claude.zip` | `.claude/skills/pi-agent-test-env/SKILL.md` plus optional `.claude/commands/pi-agent-test-env.md` | Project root |
@@ -160,9 +160,19 @@ support table.
 | Parent | Actual observation | Scope |
 |---|---|---|
 | Codex CLI 0.144.6 | Enabled repo catalog entry and selected file content observed for the 4.0.1 entry | Workspace symlink; no automatic relevance selection or parent model turn |
-| Antigravity CLI 1.2.9 and 1.3.1 | Workspace catalog and selected content observed for earlier 3.0.0/4.0.0 entries | 4.0.1 catalog/content was unqualified: the authorized UI could not access the interactive CLI; the current package has no new discovery qualification |
-| Claude Code | Documented installation/archive layout | CLI discovery unqualified; Claude desktop is a separate product |
+| Antigravity CLI 1.2.9 and 1.3.1 | Workspace catalog and selected content observed for earlier 3.0.0/4.0.0 entries | 4.0.1 catalog/content was unqualified: the authorized UI could not access the interactive CLI; observations of 4.12.0 are below |
+| Claude Code | Documented installation/archive layout | Claude desktop is a separate product and was not looked at; the command line observation is below |
 | Antigravity app / IDE | Documented layout | Native GUI discovery unqualified |
+
+Observations for 4.12.0, made with a package built from the qualified commit, before the version and documentation
+changes of this release (the skill's name and description are unchanged):
+
+- Claude Code 2.1.326 (27 December 2026): in a fresh project, one session whose request named the skill listed it, loaded SKILL.md and ran validate-plan, which reported the plan as valid.
+- Codex CLI 0.177.3 (27 December 2026): in a fresh project, one session whose request named the skill listed it, read SKILL.md and ran validate-plan with exit 0.
+- Antigravity CLI 1.5.31 (27 December 2026): in a fresh project, one session whose request named the skill listed it, read SKILL.md and ran validate-plan with exit 0.
+
+The request named the skill, so this doesn't show that a program picks it by itself. Only the command line programs
+were looked at, not the apps or IDEs.
 
 Direct installed-relative Python help, clean/repeated installation and refused
 conflicts are separate from catalog/content observation. Version/help output does

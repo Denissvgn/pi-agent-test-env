@@ -111,6 +111,7 @@ prepared for 1.2.0 cannot continue on 1.5.2.
 ## Qualification scope
 
 The 4.10.0 native campaign qualified the stable scope on Pi 1.5.2 on
-11 November 2026. Source review and offline checks alone establish adapter
+11 November 2026, and the 4.11.0 campaign qualified it again on 15 November 2026.
+Pi 1.5.2 is not qualified with 4.12.0. Source review and offline checks alone establish adapter
 behavior only. Consult [QUALIFICATION.md](../QUALIFICATION.md) for actual completed
 evidence and limits.

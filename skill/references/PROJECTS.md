@@ -89,12 +89,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends shellcheck && r
 USER node
 ```
 
-The command below builds on the image of the qualified Pi release, 1.5.2, under its own name;
+The command below builds on the image of the qualified Pi release, 1.12.0, under its own name;
 [SUPPORT.md](SUPPORT.md#pi-releases) shows how to build that one.
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image \
-  --from-image pi-agent-tests:core-1.5.2 \
+  --from-image pi-agent-tests:core-1.12.0 \
   --dockerfile "$SKILL_DIR/examples/layered-image/Dockerfile" \
   --image my-project-agent:dev
 ```
@@ -144,8 +144,8 @@ host (the Docker version and platform gates), environment (`env discover`, `env 
 `env confirm`), key, image (`ensure-image --policy auto` for the newest reviewed Pi
 release or the one of `--pi-version`, under the name `pi-agent-tests:core-RELEASE`,
 profile core, the native platform and `assets/resources/low-impact.json`),
-preflight, smoke and run. The newest reviewed release, 1.12.0, is not qualified yet
-([SUPPORT.md](SUPPORT.md#pi-releases) says how to work with the qualified one). Each step
+preflight, smoke and run. The newest reviewed release, 1.12.0, is the qualified one
+([SUPPORT.md](SUPPORT.md#pi-releases)). Each step
 runs the existing command in the same process. The first step that fails ends the command
 with that step's exit code, reason and remedy: 10 with no saved environment and no
 `--base-url`, 2 when the server lists several models and `--model` is missing, 3 when the
@@ -177,8 +177,8 @@ file still sets another image for later commands.
 ## The first run, one step at a time
 
 `quickstart` does the steps below in one command. Do them one by one to see each result, or to choose the model
-limits, the image or the resource policy yourself. They build the image of the qualified Pi release, 1.5.2; without
-`--pi-version`, `quickstart` takes the newest reviewed one, 1.12.0. Keep one terminal for all of them, and go on only
+limits, the image or the resource policy yourself. They build the image of the qualified Pi release, 1.12.0, which is
+also the newest reviewed one. Keep one terminal for all of them, and go on only
 after a command succeeded.
 
 ### Look at the plan
@@ -247,12 +247,12 @@ environment can be used, `broken` (12) that it needs repair first. Keys stay out
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image \
-  --pi-version 1.5.2 --policy auto \
+  --pi-version 1.12.0 --policy auto \
   --resources "$SKILL_DIR/assets/resources/low-impact.json" \
   --receipt "$HOME/pi-core-image.json"
 ```
 
-`auto` checks the image `pi-agent-tests:core-1.5.2` when it is there, and builds it when it is not or does not fit.
+`auto` checks the image `pi-agent-tests:core-1.12.0` when it is there, and builds it when it is not or does not fit.
 `--policy reuse` never builds. Before you reuse an image, be sure that you trust where it comes from: the check runs
 programs of the image. `--pi-version` holds for both: an image that carries another Pi release is not reused.
 Leave `--platform` out: the platform is then the one of your Docker daemon.
@@ -261,10 +261,10 @@ Leave `--platform` out: the platform is then the one of your Docker daemon.
 ### State the choices once
 
 The image, the resource policy and the session can be stated once, so that no later command needs an option for them.
-The built-in image name is the one of the newest reviewed release, 1.12.0, so a run on 1.5.2 has to name its image:
+The built-in image name is the one of the newest reviewed release, 1.12.0. Naming the image keeps it after a later review:
 
 ```bash
-printf '{"schema": 1, "image": "%s", "resources": "%s"}\n' pi-agent-tests:core-1.5.2 bundled:low-impact > "$HOME/pi-lab-defaults.json"
+printf '{"schema": 1, "image": "%s", "resources": "%s"}\n' pi-agent-tests:core-1.12.0 bundled:low-impact > "$HOME/pi-lab-defaults.json"
 export PI_LAB_CONFIG="$HOME/pi-lab-defaults.json"
 python3 "$SKILL_DIR/scripts/pi_lab.py" defaults show
 ```

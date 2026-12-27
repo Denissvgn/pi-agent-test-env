@@ -9,8 +9,8 @@ This page records what changed for this runner since the reviewed 1.5.2 contract
 ([PI-1.5.2.md](PI-1.5.2.md)); everything not listed here carries over unchanged.
 Pi 1.12.0 has its own contract; see [PI-1.12.0.md](PI-1.12.0.md).
 
-**Pi 1.11.0 is reviewed, not qualified.** Pi 1.5.2 is the release that the last
-native campaign qualified; see [Qualification scope](#qualification-scope).
+**Pi 1.11.0 is reviewed, not qualified.** No native campaign has run on it;
+the last one qualified Pi 1.12.0; see [Qualification scope](#qualification-scope).
 
 ## Inspected upstream identity
 
@@ -132,5 +132,5 @@ No native campaign has run on Pi 1.11.0. The review establishes adapter behavior
 to pass before 1.11.0 can be called qualified. The built-in image name and
 `quickstart` without `--pi-version` follow the newest reviewed release, now 1.12.0, and `quickstart`
 saves its image as the default; [SUPPORT.md](SUPPORT.md#pi-releases) has the commands
-for the qualified 1.5.2. Consult [QUALIFICATION.md](../QUALIFICATION.md) for actual
+for the qualified 1.12.0. Consult [QUALIFICATION.md](../QUALIFICATION.md) for actual
 completed evidence and limits.

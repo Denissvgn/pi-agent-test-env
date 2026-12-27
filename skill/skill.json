@@ -1,6 +1,6 @@
 {
   "name": "pi-agent-test-env",
-  "version": "4.11.0",
+  "version": "4.12.0",
   "description": "Delegate a bounded coding task to a local or self-hosted model and get a checked change back: a sandboxed Pi agent works on a copy of the project, your check command runs, and you review the diff before applying it. Also compare prompts or models on fixed tasks with repeated, scored trials. Use when the user wants a local model to write or fix code, or wants to know how well it does. Needs Docker and an OpenAI-compatible Chat Completions server.",
   "language": "en",
   "license": "MIT",
@@ -15,13 +15,13 @@
       "global_path": "~/.claude/skills/pi-agent-test-env",
       "command_file": ".claude/commands/pi-agent-test-env.md",
       "instruction_file": "CLAUDE.md",
-      "discovery_status": "documented layout; CLI unavailable, discovery unqualified"
+      "discovery_status": "Claude Code 2.1.326 (27 December 2026): in a fresh project, one session whose request named the skill listed it, loaded SKILL.md and ran validate-plan, which reported the plan as valid. The request named the skill, so this doesn't show that a program picks it by itself; only the command line program was looked at."
     },
     "codex": {
       "skill_path": ".agents/skills/pi-agent-test-env",
       "global_path": "~/.agents/skills/pi-agent-test-env",
       "instruction_file": "CODEX.md",
-      "discovery_status": "workspace catalog/content observed for the 4.0.1 entry with Codex CLI 0.144.6; no parent model-turn claim",
+      "discovery_status": "Codex CLI 0.177.3 (27 December 2026): in a fresh project, one session whose request named the skill listed it, read SKILL.md and ran validate-plan with exit 0. The request named the skill, so this doesn't show that a program picks it by itself; only the command line program was looked at.",
       "qualified_versions": [
         "0.144.6"
       ]
@@ -29,7 +29,7 @@
     "antigravity": {
       "skill_path": ".agents/skills/pi-agent-test-env",
       "global_path": "~/.gemini/config/skills/pi-agent-test-env",
-      "discovery_status": "historical CLI1.2.9/1.3.1 catalog/content for earlier entries; current catalog/content unavailable through authorized UI; app/IDE unqualified",
+      "discovery_status": "Antigravity CLI 1.5.31 (27 December 2026): in a fresh project, one session whose request named the skill listed it, read SKILL.md and ran validate-plan with exit 0. The request named the skill, so this doesn't show that a program picks it by itself; only the command line program was looked at. The app and IDE are unqualified.",
       "cli_global_path": "~/.gemini/antigravity-cli/skills/pi-agent-test-env",
       "qualified_cli_versions": [
         "1.2.9",
@@ -188,5 +188,5 @@
     "new_environment_key_variable": "PI_API_KEY"
   },
   "metadata_role": "Supplemental package descriptor; SKILL.md is the discovery entry",
-  "discovery_evidence_scope": "Version-scoped workspace catalog and selected-content observations only. Direct CLI help and installation are separate checks; no automatic invocation or parent model-turn claim."
+  "discovery_evidence_scope": "Version-scoped observations of the command line programs only, each with a request that named the skill; no claim that a program picks it by itself. Direct CLI help and installation are separate checks."
 }
