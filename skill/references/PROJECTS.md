@@ -375,6 +375,11 @@ other existing tests when the task changes the behavior they describe, so protec
 test that an agent must not touch. At most 50 names or 4,000 characters are listed; when
 there are more, the prompt says that names are missing and to assume that an existing test
 is protected.
+
+An agent whose `tools` leave out `bash` is told that it cannot run commands or tests, that
+this is intended, and that it judges by reading and reports what was not run. Its
+capabilities list names no command. Do not ask for a test run in its task.
+
 An agent/check `cwd` is relative to `/workspace`, defaults to `.`, and must already
 exist. It is a convenience, not a subdirectory sandbox; a read-write agent still
 has access to the whole project mount.
@@ -468,8 +473,9 @@ directory, to a skipped file, or nowhere, and every absolute link, is skipped. A
 credential-bearing or indexed run copies no link. After the copy one line on
 stderr counts the skipped paths by class (symbolic link, version-control
 directory, secret pattern, excluded name, `--exclude` pattern, special file,
-unreadable path, changed during copy); the paths are in `copy.skipped` of
-`summary.json`, and the copy exceeding `--max-project-mb` still stops the run.
+unreadable path, changed during copy), unless there is nothing to count; the
+paths are in `copy.skipped` of `summary.json`, and the copy exceeding
+`--max-project-mb` still stops the run.
 `--include PATTERN` (repeatable; a file name, or a project-relative path when it
 holds a slash; case ignored) takes back a path that a secret pattern skipped, such
 as `.env.example`. It never takes back `*.pem`, `*.key` or `id_*`, a

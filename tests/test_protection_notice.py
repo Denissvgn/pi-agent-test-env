@@ -79,7 +79,7 @@ class ProtectionNoticeTests(unittest.TestCase):
                      mock.patch.object(worker, 'control_dirs', return_value=(root / 'inbox', root / 'outbox')), \
                      mock.patch.object(worker, 'get_capabilities_manifest', return_value=''), \
                      mock.patch.object(worker, 'model_configuration', return_value=({}, {}, [], {})), \
-                     mock.patch.object(worker, 'agent_pi_arguments', return_value=[sys.executable, '-c', '']):
+                     mock.patch.object(worker, 'agent_pi_arguments', return_value=[sys.executable, '-c', 'import sys; sys.stdin.read()']):
                     worker.agent({'model': 'fixture-model'}, task)
                 prompt = (root / 'effective-prompt.txt').read_text()
                 self.assertIn(expected, prompt)

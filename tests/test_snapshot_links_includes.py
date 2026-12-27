@@ -135,10 +135,10 @@ class AcceptanceTests(unittest.TestCase):
         self.assertNotIn(SENTINEL, json.dumps(seen['summary']))
         self.assertNotIn(SENTINEL.encode(), contents(seen['workspace_path']))
 
-    def test_one_summary_line_even_when_nothing_was_skipped(self):
+    def test_no_summary_line_when_nothing_was_skipped(self):
         seen = run_project(lambda p: write(p / 'main.py'))
-        line, = self.lines(seen['stderr'])
-        self.assertIn('skipped 0 paths', line)
+        self.assertEqual(self.lines(seen['stderr']), [])
+        self.assertEqual(seen['summary']['copy']['skipped'], [])
 
     def test_a_pattern_that_matches_nothing_is_said_so(self):
         seen = run_project(standard_project, include=['.env.example', 'nothing-like-this', '../outside', '/etc/passwd'])
