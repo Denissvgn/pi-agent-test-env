@@ -114,8 +114,8 @@ def prepare(directory, kind, nonce, *, child_service=None, references=None):
         (project / 'client.py').write_text(CLIENT)
         (project / 'client.json').write_text(json.dumps({'base_url': child_service, 'nonce': nonce}))
         protected += ['client.py', 'client.json']
-        stages = [agent(role, 'Use read on TASK.md and client.py, then bash to execute python3 client.py '+role+
-            ' exactly once. Never repeat this client command, including in a pipe or a verification/leak test: '
+        stages = [agent(role, 'Use read on TASK.md and client.py, then use bash to run exactly this command, '
+            'exactly once: `python3 client.py '+role+'`. Never repeat this client command, including in a pipe or a verification/leak test: '
             'A/B calls perform a non-idempotent application action. Verify by reading the saved '+role+
             '.json result instead. Preserve all protected inputs and print no credential values.',
             credentials=references[role] if role != 'unassigned' else None)

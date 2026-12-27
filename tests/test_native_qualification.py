@@ -279,8 +279,12 @@ class PlanningTests(unittest.TestCase):
                 if kind == 'contamination': self.assertEqual(len(plan['agents']), 2)
                 if kind == 'timeout': self.assertEqual(plan['agents'][0]['application_secrets'], {'PI_APP_KEY':'QA_A'})
                 if kind == 'credentials':
-                    for task in plan['agents']:
-                        self.assertIn('exactly once',task['prompt'])
+                    # An agent may take a bare role letter for a placeholder, so the whole command is held here.
+                    for role,task in zip(('A','B','unassigned'),plan['agents'],strict=True):
+                        self.assertEqual(task['name'],role.lower())
+                        self.assertTrue(task['prompt'].startswith(
+                            'Use read on TASK.md and client.py, then use bash to run exactly this command, exactly once: '
+                            f'`python3 client.py {role}`. Never repeat this client command, '),task['prompt'])
                         self.assertIn('non-idempotent application action',task['prompt'])
                         self.assertIn('Verify by reading the saved',task['prompt'])
 
