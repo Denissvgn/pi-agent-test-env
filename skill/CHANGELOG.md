@@ -214,7 +214,8 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
   `PI_LAB_CONFIG`, `PI_LAB_*` variables and what you type, which wins. `defaults show` says where each value comes
   from. A file must be your own, writable by nobody else and 64 KiB at most, is opened without following a link, and an
   unknown key is refused (`invalid-defaults`). A project `pi-lab.json` may set only `profile`, `resources` and
-  `exclude`, within the built-in limits, and counts only in the current folder. `PI_LAB_NO_DEFAULTS=1` turns files and
+  `exclude`, within the built-in limits, and counts only in the current folder. A run records under `cli_defaults` the
+  SHA-256 of every file read and, for a resource policy that a layer named, of the bytes used. `PI_LAB_NO_DEFAULTS=1` turns files and
   variables off. See [SECURITY.md](references/SECURITY.md).
 - **Saving a server.** `env save` needs fewer values: context window and reply cap come from the server, the host route
   for `host.docker.internal` is filled in, `--host-gateway` is saved for later commands, and
