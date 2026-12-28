@@ -221,6 +221,8 @@ engine: `docker-remote` means the daemon is on another host, and
 the `docker` group and log in again, or use rootless Docker). Do not mount the Docker
 socket into a container to work around either.
 
+For a model that thinks before it answers, give `env save` a larger reply cap too: [A reply is cut at the reply cap](#a-reply-is-cut-at-the-reply-cap).
+
 ## A busy lock
 
 **What you see.** `host-admission-busy` (exit 2), or `run-busy` from `runs prune`,
@@ -249,13 +251,13 @@ was loaded with, or the reply cap plus the prompt does not fit the window.
 declared values. Pass the values that the server actually uses:
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" env save --base-url URL --model MODEL --context-window 32768 --max-tokens 10240
+python3 "$SKILL_DIR/scripts/pi_lab.py" env save --base-url URL --model MODEL --context-window 32768 --max-tokens 10240 &&
 python3 "$SKILL_DIR/scripts/pi_lab.py" env status --session ID
 ```
 
 Replace `32768` and `10240` with the context the server reports and a reply cap that fits
-it; do not guess them. A model that thinks before it answers needs a cap of about 10,240
-([below](#a-reply-is-cut-at-the-reply-cap)). A context value that is
+it; do not guess them. For a model that thinks before it answers, 10,240 was enough for the model
+that we tested; other models can need more ([below](#a-reply-is-cut-at-the-reply-cap)). A context value that is
 too small for the task makes the agent stop early, so do not lower it just to pass the
 check.
 
@@ -301,7 +303,7 @@ For an endpoint file that you give to `run --endpoint`, raise the `max_tokens` i
 
 On any window, Pi may lower the cap when the prompt leaves too little room for it.
 10,240 lowers the risk and does not remove it: a longer reply is still cut. The longest one that
-we measured had 9,032 tokens.
+we measured had 9,740 tokens.
 
 ## The model makes no tool calls
 

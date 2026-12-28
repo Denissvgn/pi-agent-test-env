@@ -136,6 +136,7 @@ class ModelServersPage(unittest.TestCase):
         self.assertGreater(len(commands), 8)
         for command in commands:
             command = command.removesuffix(')')  # the end of `export PI_LAB_SESSION=$(... env new-session)`
+            command = command.removesuffix(' &&')  # `&&` chains a line to the next one
             with self.subTest(command=command), contextlib.redirect_stderr(io.StringIO()):
                 lab.parser().parse_args(shlex.split(command))
 

@@ -22,18 +22,19 @@ LONE_OPTIONS = {
     'Rules for the parent': {'--allow-failed': ['apply'], '--endpoint': ['run'], '--in-place': ['run'],
                              '--platform': ['run'], '--yes': ['quickstart']},
     'Setup once (environment gate)': {'--base-url': ['quickstart'], '--host-gateway': ['env save'],
-                                      '--image-input': ['env save'], '--model': ['quickstart'],
+                                      '--image-input': ['env save'], '--context-window': ['env save'],
+                                      '--max-tokens': ['env save'],
                                       '--no-auth': ['quickstart', 'env save'],
                                       '--pi-version': ['quickstart', 'ensure-image'],
                                       '--reasoning-level': ['env save'], '--yes': ['quickstart']},
     'Delegate one task': {'--apply': ['delegate'], '--check': ['delegate'], '--format': ['delegate'],
                           '--protect': ['delegate'], '--run': ['status']},
     'Run a plan': {'--allow-check-network': ['run'], '--allow-setup-network': ['run'], '--in-place': ['run']},
-    'Controls and recovery': {'--retry-trial': ['experiment-resume']},
+    'Experiments': {'--retry-trial': ['experiment-resume']},
     'Read and report': {'--agent-text': ['report'], '--check': ['apply'], '--yes': ['runs prune']},
 }
 # Named twice in their section, all others once: an option that changes into another listed one is noticed too.
-TWICE = {('Setup once (environment gate)', '--no-auth'), ('Setup once (environment gate)', '--yes')}
+TWICE = {('Setup once (environment gate)', '--max-tokens'), ('Setup once (environment gate)', '--yes')}
 
 
 def command_options():
@@ -76,7 +77,7 @@ class SkillPageTests(unittest.TestCase):
         self.assertTrue(self.block_lines())
         for line in self.block_lines():
             with self.subTest(line=line):
-                tokens = shlex.split(line)
+                tokens = shlex.split(line.removesuffix(' &&'))  # `&&` chains a line to the next one
                 start = next(i for i, token in enumerate(tokens) if token.endswith('/pi_lab.py')) + 1
                 command = command_of(tokens[start:], commands)
                 self.assertTrue(command, 'unknown command')

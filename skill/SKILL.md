@@ -56,8 +56,8 @@ python3 SKILL_DIR/scripts/pi_lab.py env status --session SESSION_ID
 ```
 | Exit and state | What to do |
 |---|---|
-| 0 `ready` | Go on, without asking for the key or server again. No image yet: run the `quickstart` line below, with its `PI_LAB_SESSION`, without `--base-url`, `--model` and `--yes`. |
-| 10 `no-environment` | Tell the user you need the base URL of their model server, then run `quickstart`. |
+| 0 `ready` | Go on, without asking for the key or server again. No image yet: run the `quickstart` line below that has no `--base-url`, with its `PI_LAB_SESSION`. |
+| 10 `no-environment` | Tell the user you need the base URL of their model server, then set it up as described below this table. |
 | 11 `needs-confirmation` | Show the URL, model, context window and key variable name; ask: use it, or set up another? To use it, run `env confirm --session SESSION_ID`. |
 | 12 `broken` | Say what failed (`reason`, `detail`) and ask: fix it, or set up another? Do not pick another yourself. |
 
@@ -65,21 +65,29 @@ python3 SKILL_DIR/scripts/pi_lab.py env status --session SESSION_ID
 It takes the newest reviewed Pi, the qualified 1.12.0 (`--pi-version` names another).
 The user chooses the model: if they named none, list them with `env discover --base-url HOST_URL` (BASE_URL, with
 `127.0.0.1` in place of `host.docker.internal`) and ask. A model that the server does not list ends with `model-not-found`,
-which names the listed ones. Run this only after the user has named or approved both the server and the model:
+which names the listed ones.
+
+A model that thinks before it answers needs more than the reply cap of 4,096 tokens that `quickstart` saves: one reply that reaches
+the cap ends the run with `FAIL`. Ask whether the model thinks; if the user doesn't know, treat it as one that does.
+
+Run these only after the user has named or approved both the server and the model. For a model that thinks, with a context window
+of at least 32,768 tokens (`env discover` shows a reported one; with less, ask the user to load it with more first), run these lines, without `--yes`.
+```bash
+python3 SKILL_DIR/scripts/pi_lab.py env save --session SESSION_ID --base-url BASE_URL --model MODEL_ID --max-tokens 10240 &&
+PI_LAB_SESSION=SESSION_ID python3 SKILL_DIR/scripts/pi_lab.py quickstart
+```
+For a model that doesn't, or if a larger window isn't possible (then tell the user that a cut reply can end the run with `FAIL`):
 ```bash
 PI_LAB_SESSION=SESSION_ID python3 SKILL_DIR/scripts/pi_lab.py quickstart --base-url BASE_URL --model MODEL_ID --yes
 ```
-Add `--no-auth` for a server without a key. Without `--yes`, and with no terminal to ask on, it contacts nothing and
-exits 11; the confirm command that it prints keeps this session and is for after the user's yes. Exit 3 means the key is
-missing (see Keys): run it again once it is stored. Tell the user the saved context window and reply cap (`env status`
-shows them).
+Add `--no-auth` for a server without a key, and to `env save` also `--host-gateway` on Linux. With no approval for the session, no
+`--yes` and no terminal to ask on, `quickstart` contacts nothing and exits 11; the confirm command that it prints keeps this session
+and is for after the user's yes. A missing key is exit 3 (`env save`: `endpoint-auth-failed` or `missing-secret`, exit 12; see Keys): run it again once stored.
 
-If it stops with `context-unknown`, ask the user for both numbers (never take them from a model card), put them in place
-of the two example numbers, save with this (add `--no-auth` without a key, `--host-gateway` on Linux), and run the
-`quickstart` line again:
-```bash
-python3 SKILL_DIR/scripts/pi_lab.py env save --session SESSION_ID --base-url BASE_URL --model MODEL_ID --context-window 32768 --max-tokens 10240
-```
+Tell the user the saved context window and reply cap (`env status` shows them): a reply that reaches the cap is cut, and what a model
+thinks usually counts against it. If either way stops with `context-unknown`, ask the user for both numbers, the context window and the
+reply cap (never take them from a model card; suggest 10240 for a model that thinks). Run the `env save` line with
+`--context-window NUMBER --max-tokens NUMBER` in place of its `--max-tokens 10240`, then the `quickstart` line that follows it.
 The `env save` options `--image-input` (no smoke test checks it) and `--reasoning-level` need the user's word too. For another image or model,
 run `preflight` and `smoke`, and stop if either fails. Checking an image runs it: use only images from trusted sources.
 
@@ -98,7 +106,6 @@ check, it exits (10, 11, 12 or 2) before anything runs.
 With one check the default time limits add up to 35 minutes (agent 20, reviewer 10, check 5). Early on, stderr prints
 `Run evidence: RUN`; that path is RUN below. Until the process ends, poll it (before that line, `status` without
 `--run` may show an older run):
-
 ```bash
 python3 SKILL_DIR/scripts/pi_lab.py status --run RUN --format json
 ```
@@ -111,7 +118,6 @@ when the user asked for the change there.
 ## Run a plan
 
 Use a plan for your own stages, setup commands or budgets.
-
 ```bash
 python3 SKILL_DIR/scripts/pi_lab.py init-plan --project PROJECT --task "TASK" --check "TEST_COMMAND" --output PLAN
 python3 SKILL_DIR/scripts/pi_lab.py validate-plan --plan PLAN
@@ -121,11 +127,10 @@ python3 SKILL_DIR/scripts/pi_lab.py run --project PROJECT --plan PLAN --session 
 
 - PLAN is a new file. Read its prompts and commands before you run it: a plan is trusted input that runs commands.
   [The task brief](assets/task-brief.example.md) helps you write down the goal, checks and protected files.
-- `run` works on a copy, and results must stay outside PROJECT. Setup and checks have no network unless the plan
-  says `inherit` and you pass `--allow-setup-network` or `--allow-check-network`.
+- `run` works on a copy, prints `Run evidence: RUN` on stderr and one JSON result on stdout; results must stay outside PROJECT.
+  Setup and checks have no network unless the plan says `inherit` and you pass `--allow-setup-network` or `--allow-check-network`.
 - `--in-place` lets agents write the original project, ignored files included: only with permission and a backup.
   A stage's `cwd` is where it starts, not a limit on what it reaches. Never mount the Docker socket.
-- stderr prints `Run evidence: RUN`; stdout is one JSON result. Run it in the background.
 - PASS means the plan's checks passed. Reviewer text is not approval, and visible tests are limited evidence:
   read the findings and the diff before you recommend the change.
 - Before a change is merged through a GitHub pull request, or this package is released, follow PULL-REQUESTS.md.
@@ -133,7 +138,6 @@ python3 SKILL_DIR/scripts/pi_lab.py run --project PROJECT --plan PLAN --session 
 ## Experiments
 
 To compare prompts or models, fix the cases, scorer, repetitions and the one factor that differs, then freeze them.
-
 ```bash
 python3 SKILL_DIR/scripts/pi_lab.py validate-experiment --definition DEFINITION
 python3 SKILL_DIR/scripts/pi_lab.py experiment-prepare --definition DEFINITION --experiment-dir EXPERIMENT --session SESSION_ID
@@ -148,7 +152,7 @@ python3 SKILL_DIR/scripts/pi_lab.py experiment-report --experiment EXPERIMENT
   scorer after you see results: the first attempt stays primary, unless it was blocked before its agent started.
 - Under `bridge`, agents can find public solutions online: see [EXPERIMENTS.md](references/EXPERIMENTS.md).
 - Trials keep their run folders in `EXPERIMENT/runs/`: give one to `status --run`, which does not find them itself.
-- `experiment-run` exits 2 with `paused_by` (outage, busy lease): resume; `experiment-resume --retry-trial UUID` needs `max_attempts` 2+.
+- `experiment-run` exits 2 with `paused_by` (outage, busy lease): resume. `experiment-resume` runs only trials with no attempt; `--retry-trial UUID` adds a linked one and needs `max_attempts` 2+.
 - Exit 0 of `experiment-run` means collection ended, failed trials included. Read `comparison.json`,
   `trials.jsonl` and the linked results. Rates count every planned trial; report missing, retried and assisted ones
   apart. A tiny sample shows no improvement.
@@ -162,14 +166,11 @@ python3 SKILL_DIR/scripts/pi_lab.py steer --run RUN --message "MESSAGE"
 python3 SKILL_DIR/scripts/pi_lab.py experiment-resume --experiment EXPERIMENT --session SESSION_ID
 ```
 
-- `extend-budget` and `steer` act on a running stage and mark the run assisted: use them only when the user wants.
-  Steering starts after the current agent process ends.
-- `experiment-resume` runs only trials with no attempt. `--retry-trial TRIAL_UUID` adds a linked attempt.
+- `extend-budget` and `steer` act on a running stage and mark the run assisted: use them only when the user wants. Steering starts after the current agent process ends.
 - After a timeout, out-of-memory, login or network failure, keep the evidence and ask before raising a budget.
 - If another run holds the lock, wait (`run --lock-wait-seconds 300`); never bypass it. A run whose controller died
   is never sealed, so `status --watch` on it waits until you stop it.
-- Fix Docker or command-sandbox access on the host. Never give a container the Docker socket, or install packages
-  into the model server. After a killed run, CLEANUP.md lists what may be left.
+- Fix Docker or command-sandbox access on the host. Never give a container the Docker socket, or install packages into the model server.
 
 ## Read and report
 
@@ -198,7 +199,7 @@ Paths are relative to SKILL_DIR. Pages marked (experimental) need the user's opt
 
 - Read [PROJECTS](references/PROJECTS.md) to adapt a project; [TEST-CONTRACT](references/TEST-CONTRACT.md) to write a plan or judge a run.
 - Read [TROUBLESHOOTING](references/TROUBLESHOOTING.md) when blocked; [REASON-CODES](references/REASON-CODES.md) to decode a reason.
-- Read [GLOSSARY](references/GLOSSARY.md) for a term; [CLEANUP](references/CLEANUP.md) before deleting anything.
+- Read [GLOSSARY](references/GLOSSARY.md) for a term; [CLEANUP](references/CLEANUP.md) before deleting anything, and for what a killed run may leave.
 - Read [AUTOMATION](references/AUTOMATION.md) to drive the runner from a program: documents, exit codes, verdict and stop reasons.
 - Read [SUPPORT](references/SUPPORT.md) for platforms; [EXPERIMENTAL](references/EXPERIMENTAL.md) for what is experimental.
 - Read [MODEL-SERVERS](references/MODEL-SERVERS.md) to set up a model server, for first-run ceilings, and for CI.
@@ -208,13 +209,12 @@ Paths are relative to SKILL_DIR. Pages marked (experimental) need the user's opt
 - Read [PARALLEL-AGENTS](references/PARALLEL-AGENTS.md) for two trials at once; [INFERENCE-ENVIRONMENTS](references/INFERENCE-ENVIRONMENTS.md) for named servers.
 - Read [PI-COMPATIBILITY](references/PI-COMPATIBILITY.md) for Pi 0.87.1, reasoning, sampling; [PI-1.2.0](references/PI-1.2.0.md) for 1.2.0.
 - Read [PI-1.5.2](references/PI-1.5.2.md) for Pi 1.5.2; [PI-1.11.0](references/PI-1.11.0.md) for 1.11.0; [PI-1.12.0](references/PI-1.12.0.md) for 1.12.0, the qualified release.
-- Read [BROWSER](references/BROWSER.md) for browser tests.
-- Read [APPLICATION-CREDENTIALS](references/APPLICATION-CREDENTIALS.md) for app logins; [AGENT-PROFILES](references/AGENT-PROFILES.md) for the fixture tool.
-- Read [PULL-REQUESTS](references/PULL-REQUESTS.md) before a merge or release; [SOURCES](references/SOURCES.md) for upstream sources.
+- Read [BROWSER](references/BROWSER.md) for browser tests; [APPLICATION-CREDENTIALS](references/APPLICATION-CREDENTIALS.md) for app logins.
+- Read [AGENT-PROFILES](references/AGENT-PROFILES.md) for the fixture tool; [PULL-REQUESTS](references/PULL-REQUESTS.md) before a merge or release.
 - Read [APPLICATION-CLIENT](references/APPLICATION-CLIENT.md) (experimental) for typed app actions without keys in the agent.
 - Read [REGISTRY-RECOVERY](references/REGISTRY-RECOVERY.md) for registry errors and leftovers; experimental there: `leftovers`, `cleanup --run`, [untried states](QUALIFICATION.md#stability).
 - Read [APPLICATION-OWNER-CLEANUP](references/APPLICATION-OWNER-CLEANUP.md) (experimental) when an app helper is stuck.
 - Read [APPLICATION-OWNER-READER](references/APPLICATION-OWNER-READER.md) (experimental) to implement its proof reader.
 - Read [OWNER-CLEANUP-COMPATIBILITY](references/OWNER-CLEANUP-COMPATIBILITY.md) (experimental) for its proof formats.
 - Read [OPERATION-SDK](references/OPERATION-SDK.md) (experimental) for fixed library operations.
-- Example records: [outcomes](references/outcome-examples.json), [Pi 0.87.1](references/pi-0.87.1.examples.json).
+- Read [SOURCES](references/SOURCES.md) for upstream sources. Example records: [outcomes](references/outcome-examples.json), [Pi 0.87.1](references/pi-0.87.1.examples.json).

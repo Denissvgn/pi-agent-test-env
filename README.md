@@ -64,14 +64,14 @@ with the one command. `quickstart` alone saves a limit of 4,096 tokens per reply
 and a reply that reaches it makes the run `FAIL`. First load the model with a context window of at least 32,768 tokens:
 
 ```bash
-python3 skill/scripts/pi_lab.py env save --base-url http://host.docker.internal:8000/v1 --model MODEL_ID --max-tokens 10240
+python3 skill/scripts/pi_lab.py env save --base-url http://host.docker.internal:8000/v1 --model MODEL_ID --max-tokens 10240 &&
 python3 skill/scripts/pi_lab.py quickstart
 ```
 
 `MODEL_ID` is a name that your server lists; `env discover --base-url http://127.0.0.1:8000/v1`, run with `pi_lab.py` like the
 commands above, shows them. If your server needs a key, store it first with `secrets set PI_API_KEY`. To `env save`, add
 `--host-gateway` on Linux, `--no-auth` without a key, and `--context-window` with the loaded size if it stops with
-`context-unknown`. A reply over 10,240 tokens is still cut; the longest one that we measured had 9,032.
+`context-unknown`. A reply over 10,240 tokens is still cut; the longest one that we measured had 9,740.
 
 `host.docker.internal` is your machine, seen from a container. `quickstart` asks you to confirm the server and the model.
 Then it gets the image, tests whether the model can use tools, and lets it write a small Python function. The steps with the
