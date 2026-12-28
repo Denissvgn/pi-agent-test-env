@@ -228,14 +228,15 @@ input) and repeat the discovery:
 python3 "$SKILL_DIR/scripts/pi_lab.py" secrets set PI_API_KEY
 ```
 
-Take an exact model ID from the discovery. `32768` and `4096` are examples, not detected values: write the context
-that your server loaded, and a reply cap below it.
+Take an exact model ID from the discovery. `32768` and `10240` are examples, not detected values: write the context
+that your server loaded, and a reply cap below it. A model that thinks before it answers needs a
+[large cap](TROUBLESHOOTING.md#a-reply-is-cut-at-the-reply-cap).
 
 ```bash
 PI_MODEL='replace-with-an-exact-model-id-from-discovery'
 python3 "$SKILL_DIR/scripts/pi_lab.py" env save \
   --base-url "$CONTAINER_BASE_URL" --host-base-url "$HOST_BASE_URL" \
-  --model "$PI_MODEL" --context-window 32768 --max-tokens 4096
+  --model "$PI_MODEL" --context-window 32768 --max-tokens 10240
 ```
 
 You can leave out `--host-base-url` for `host.docker.internal`, and both limits when the server reports the context of

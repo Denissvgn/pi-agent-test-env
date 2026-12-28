@@ -457,8 +457,8 @@ of merging its lines.
 ## Release
 
 The [opt-in parallel-agent design](docs/design/parallel-agents.md) sets the fixed
-verification order; serial execution remains the default. Experimental schema-2
-selection requires its documented cohort, resource and qualification contract.
+verification order; serial execution remains the default. Schema-2 selection (parallel
+trials, stable in their qualified scope) requires its documented cohort, resource and qualification contract.
 
 Build release artifacts from the final reviewed tree and preserve published
 tags and assets when shipping a corrective patch version. A publishable build

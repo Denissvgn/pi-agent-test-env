@@ -632,8 +632,8 @@ image/model/configuration scope, not live downstream application acceptance or a
 | Application credential delivery | Offline secure-store/redaction regressions and fresh native Pi trials on both releases with isolated A/B/unassigned stages, independent disposable HTTP actor/effect readback, contamination stops and cleanup | Disposable authority and exact recorded configuration; live downstream application remains unqualified |
 | Sandboxed ARM64 browser admission | Native Chromium 154.0.8037.92 DOM/JS and observed Namespace/PID/network/seccomp-BPF state under the pinned chromium-userns policy, 12 October 2026 | Exact image sha256:48f4d11fb94abe894ca21420534652412c742440848bdc998dc3b19d8258b031 and Docker 29.8.1/kernel 7.0.14-linuxkit; no downstream application login/OIDC/API or new Pi participant qualification |
 | Packaging | Complete extracted manifests, resource hashes, offline regression suite and named-root standards validation | Structural/offline checks do not prove live execution |
-| Parent discovery | Codex CLI 0.144.6 catalog and selected content observed for the entry in version 4.0.1 | No automatic relevance selection or parent model turn claim |
-| Other parents | Antigravity CLI 1.2.9/1.3.1 observations for earlier entries; documented Claude and GUI layouts | Current Antigravity catalog/content unavailable through the authorized UI; Claude/GUI discovery unqualified |
+| Parent discovery | 27 December 2026, a package of the commit that 4.12.0 qualified: Claude Code 2.1.326, Codex CLI 0.177.3 and Antigravity CLI 1.5.31 each listed the skill, read `SKILL.md` and ran `validate-plan` in one session whose request named the skill | No claim that a program picks the skill by itself; command line programs only, not the apps or IDEs |
+| Earlier parent observations | Codex CLI 0.144.6 for the 4.0.1 entry; Antigravity CLI 1.2.9/1.3.1 for earlier entries; documented GUI layouts | Those entries only; desktop apps and IDEs unqualified |
 
 The credential/browser implementations and review corrections in 4.1.0/4.2.x
 changed runner bytes. Their historical evidence stays attached to its original

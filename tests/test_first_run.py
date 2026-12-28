@@ -784,7 +784,7 @@ class RecipeCommands(Machine):
                       match[0].replace('secrets set PI_API_KEY\n', stored), once, flags=re.MULTILINE)
         served = served.replace('PORT', str(self.port)).replace('MODEL_ID', 'my-model')
         if keyless:
-            served = served.replace('--max-tokens 4096', '--max-tokens 4096 --no-auth')
+            served = served.replace('--max-tokens 10240', '--max-tokens 10240 --no-auth')
         del self.environment['PI_API_KEY']
         done = self.shell(once + served + 'python3 "$SKILL_DIR/scripts/pi_lab.py" env status --no-check\n')
         self.assertEqual(json.loads(done.stdout[done.stdout.rindex('\n{') + 1:])['state'], 'ready')

@@ -72,7 +72,7 @@ After starting a server, in the same terminal, save it with the context window t
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" env discover --base-url http://127.0.0.1:PORT/v1
 python3 "$SKILL_DIR/scripts/pi_lab.py" env save --session "$PI_LAB_SESSION" --base-url http://host.docker.internal:PORT/v1 \
-  --model MODEL_ID --context-window 32768 --max-tokens 4096
+  --model MODEL_ID --context-window 32768 --max-tokens 10240
 python3 "$SKILL_DIR/scripts/pi_lab.py" preflight
 python3 "$SKILL_DIR/scripts/pi_lab.py" smoke
 ```
@@ -272,7 +272,8 @@ jobs:
   ([secure use](https://docs.github.com/en/actions/reference/security/secure-use), read 2026-12-22). The example starts
   by hand only; keep `pull_request` and `pull_request_target` out of it.
 - `model-server` in `runs-on` is a label that you give the runner. The endpoint file declares a context of 32768 tokens and
-  replies of 4096: copy and change it when your server has less. For a server on the runner's own machine add
+  replies of 4096: copy and change it when your server has less, and raise `max_tokens` to 10240 for a model that thinks
+  before it answers ([why](TROUBLESHOOTING.md#a-reply-is-cut-at-the-reply-cap)). For a server on the runner's own machine add
   `--host-gateway` to the last three commands. `--endpoint` skips the confirmation of a saved environment, so whoever
   sets `PI_BASE_URL` decides where the project text goes.
 - For a server without a key, set the secret to any value of at least eight characters.

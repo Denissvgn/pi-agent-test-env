@@ -78,7 +78,7 @@ If it stops with `context-unknown`, ask the user for both numbers (never take th
 of the two example numbers, save with this (add `--no-auth` without a key, `--host-gateway` on Linux), and run the
 `quickstart` line again:
 ```bash
-python3 SKILL_DIR/scripts/pi_lab.py env save --session SESSION_ID --base-url BASE_URL --model MODEL_ID --context-window 32768 --max-tokens 4096
+python3 SKILL_DIR/scripts/pi_lab.py env save --session SESSION_ID --base-url BASE_URL --model MODEL_ID --context-window 32768 --max-tokens 10240
 ```
 The `env save` options `--image-input` (no smoke test checks it) and `--reasoning-level` need the user's word too. For another image or model,
 run `preflight` and `smoke`, and stop if either fails. Checking an image runs it: use only images from trusted sources.
@@ -212,7 +212,7 @@ Paths are relative to SKILL_DIR. Pages marked (experimental) need the user's opt
 - Read [APPLICATION-CREDENTIALS](references/APPLICATION-CREDENTIALS.md) for app logins; [AGENT-PROFILES](references/AGENT-PROFILES.md) for the fixture tool.
 - Read [PULL-REQUESTS](references/PULL-REQUESTS.md) before a merge or release; [SOURCES](references/SOURCES.md) for upstream sources.
 - Read [APPLICATION-CLIENT](references/APPLICATION-CLIENT.md) (experimental) for typed app actions without keys in the agent.
-- Read [REGISTRY-RECOVERY](references/REGISTRY-RECOVERY.md) (experimental) for registry errors and leftover containers.
+- Read [REGISTRY-RECOVERY](references/REGISTRY-RECOVERY.md) for registry errors and leftovers; experimental there: `leftovers`, `cleanup --run`, [untried states](QUALIFICATION.md#stability).
 - Read [APPLICATION-OWNER-CLEANUP](references/APPLICATION-OWNER-CLEANUP.md) (experimental) when an app helper is stuck.
 - Read [APPLICATION-OWNER-READER](references/APPLICATION-OWNER-READER.md) (experimental) to implement its proof reader.
 - Read [OWNER-CLEANUP-COMPATIBILITY](references/OWNER-CLEANUP-COMPATIBILITY.md) (experimental) for its proof formats.
