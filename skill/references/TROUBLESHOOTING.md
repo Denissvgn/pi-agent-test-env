@@ -249,14 +249,59 @@ was loaded with, or the reply cap plus the prompt does not fit the window.
 declared values. Pass the values that the server actually uses:
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" env save --base-url URL --model MODEL --context-window 32768 --max-tokens 4096
+python3 "$SKILL_DIR/scripts/pi_lab.py" env save --base-url URL --model MODEL --context-window 32768 --max-tokens 10240
 python3 "$SKILL_DIR/scripts/pi_lab.py" env status --session ID
 ```
 
-Replace `32768` and `4096` with the context the server reports and a reply cap that fits
-it; do not guess them. A context value that is
+Replace `32768` and `10240` with the context the server reports and a reply cap that fits
+it; do not guess them. A model that thinks before it answers needs a cap of about 10,240
+([below](#a-reply-is-cut-at-the-reply-cap)). A context value that is
 too small for the task makes the agent stop early, so do not lower it just to pass the
 check.
+
+## A reply is cut at the reply cap
+
+**What you see.** `quickstart`, `run`, `smoke` or `delegate` ends with `FAIL`. `quickstart` prints a
+line such as `stage agent-2-reviewer ended the run (completed); the checks passed`.
+`status --run RUN` shows the verdict `agent_incomplete`, attribution `model`, reason `completed`.
+Neither says why. `RUN` is the run directory. Look for a cut reply:
+
+```bash
+grep '"length"' RUN/result.json
+```
+
+A match means that a reply reached the reply cap (`max_tokens`) and was cut. No match means
+another cause, for example a required tool that the agent did not use, or an empty last answer.
+
+**Why.** The reply cap limits each reply of the model. What a model thinks
+before it answers usually counts too, so a model that thinks at length needs a large cap. One cut reply
+makes its stage invalid, even when later replies and the check are fine: the runner does not call
+a stage complete if one of its replies was cut. `env save`, and so `quickstart`, chooses the
+smaller of 4,096 and one eighth of the context window when you name no cap.
+
+**What to do.** Load the model with a context window of at least 32,768 tokens, then save the
+environment again with a larger cap:
+
+```bash
+python3 "$SKILL_DIR/scripts/pi_lab.py" env save --base-url URL --model MODEL --max-tokens 10240
+```
+
+`env save` replaces the saved environment. So repeat the other options that you saved it with,
+such as `--host-gateway`, `--no-auth` or `--context-window`. The changed environment has to be
+confirmed again: `--session ID` or `PI_LAB_SESSION` confirms it while saving, and `quickstart`
+asks you otherwise. Then run again.
+
+For an endpoint file that you give to `run --endpoint`, raise the `max_tokens` in that file instead.
+
+| Context window of the model | `env save --max-tokens 10240` |
+|---|---|
+| 8,192 | refused with `invalid-endpoint`: the cap must be smaller than the window |
+| 16,384 | accepted without a warning; Pi lowers the cap as the prompt grows, so a reply can still be cut |
+| 32,768 or more | accepted |
+
+On any window, Pi may lower the cap when the prompt leaves too little room for it.
+10,240 lowers the risk and does not remove it: a longer reply is still cut. The longest one that
+we measured had 9,032 tokens.
 
 ## The model makes no tool calls
 

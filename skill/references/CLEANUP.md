@@ -6,8 +6,11 @@ skill. This page says what each holds and the command that empties it. Nothing h
 runs unless you run it. Every step that removes data says so.
 
 `pi_lab.py` stands for `python3 "$SKILL_DIR/scripts/pi_lab.py"`. The directories are
-the defaults of a user with `XDG_CONFIG_HOME` unset (`XDG_STATE_HOME` is not used); `PI_LAB_STATE_DIR`,
-`PI_LAB_CONFIG_DIR`, `PI_LAB_CATALOG_DIR` and `PI_LAB_SECRETS_DIR` replace them.
+the defaults of a user with `XDG_CONFIG_HOME` unset (`XDG_STATE_HOME` is not used).
+`PI_LAB_CONFIG_DIR`, `PI_LAB_CATALOG_DIR` and `PI_LAB_SECRETS_DIR` move the configuration folders.
+`PI_LAB_STATE_DIR` moves only `sessions/` and `gateway/`. The runs move with `PI_LAB_RESULTS_DIR`,
+`results_dir` in a defaults file or `run --results-dir`. The host lease and its registry move with
+`PI_LAB_LOCK_FILE` or `run --lock-file`.
 
 ## Locations
 

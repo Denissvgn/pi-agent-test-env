@@ -17,8 +17,7 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
     stream is retried and the stage passes, two dropped streams end the stage as `endpoint_error`, and an indexed
     profile with the field is refused before anything starts;
   - `registry-inspect` on a healthy registry, `registry-recover` after a killed owner left a running container, and
-    `registry-compact`, first with `--dry-run`, on released records and one unreleased one. `--help` still marks these
-    three commands `(experimental)`, because the help text is part of the qualified program.
+    `registry-compact`, first with `--dry-run`, on released records and one unreleased one.
 - **Experimental:** what was experimental in 4.11.0 stays so, apart from the cases above. That includes other values
   of `transient_retries` and other Pi releases with retries, the registry commands in any other state and automatic
   registry compaction. See [EXPERIMENTAL.md](references/EXPERIMENTAL.md).
@@ -32,6 +31,15 @@ Pi release changes from 1.5.2 to 1.12.0, so read [Upgrading from 4.11.0](#upgrad
   Nothing in such a folder is lost, because it holds nothing; a check that needs the folder fails. Put a file into every
   empty folder that has to stay. From reading its code, 4.11.0 behaves the same way. A fix is planned for a later
   release.
+- **Known limitation:** `quickstart`, and `env save` without `--max-tokens`, save a reply cap of at most 4,096 tokens.
+  A model that thinks before it answers can reach it. One cut reply makes its stage invalid, so a first run can end with
+  `FAIL` although its check passed. Save a larger cap first, with `env save ... --max-tokens 10240`, then run
+  `quickstart` without options. This needs a context window of at least 32,768 tokens, and a longer reply is still cut.
+  See [A reply is cut](references/TROUBLESHOOTING.md#a-reply-is-cut-at-the-reply-cap). A fix is planned for the next
+  release.
+- **Known limitation:** `--help` marks `registry-inspect`, `registry-recover` and `registry-compact` `(experimental)`,
+  also for the cases that are stable (see above), because the help text is part of the qualified program. A fix is
+  planned for the next release.
 
 ### Qualification
 

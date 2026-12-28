@@ -136,13 +136,25 @@ What a program does for each outcome:
 | Verdict outcome | Program does |
 |---|---|
 | `pass`, `pass_recovered`, `pass_assisted` | Go on. Accept the run by your own gate; `pass_recovered` and `pass_assisted` are not plain passes. |
-| `check_failed`, `agent_incomplete`, `protected_input_changed`, `turn_limit`, `token_limit`, `repeated_tool_call`, `agent_timeout`, `log_limit` | Change the model or the task, then start again. Do not run the same model unchanged again. |
+| `check_failed`, `agent_incomplete`, `protected_input_changed`, `turn_limit`, `token_limit`, `repeated_tool_call`, `agent_timeout`, `log_limit` | For `agent_incomplete` and `check_failed`, first rule out the two cases below this table. Then change the model or the task, and start again. Do not run the same model unchanged again. |
 | `endpoint_unreachable` | Retry later with the same model, within the bounded tries. |
 | `endpoint_error` | Call `preflight` once with the same inputs and act on its reason (see [Preflight reasons](#preflight-reasons)). A passing `preflight` means the error was transient: retry later, within the bounded tries. |
 | `endpoint_auth_failed` | Stop and report. A person stores the key. |
 | `setup_failed`, `out_of_memory` | Stop and report. Do not retry until the input changes. |
 | `blocked`, `infrastructure_fault` | Look at `infrastructure.reason`: a code in the first list below means retry later, bounded; any other code means stop and report. |
 | `cancelled` | Stop and report. A person or program cancelled the run, or stopped an agent with `steer --message TEXT --interrupt` (`verdict.reason` `interrupted`; `status` is then `FAIL`, exit 1). The model did not fail, so do not change it. |
+
+The attribution `model` does not prove that the model or the task is at fault. Two cases to rule out:
+
+- **A cut reply** (`agent_incomplete`). `grep '"length"' RUN/result.json` finds it: `"length"` stands in
+  `agents[].process.segments[].evidence.unsuccessful_messages`. A person raises the reply cap: [A reply is cut](TROUBLESHOOTING.md#a-reply-is-cut-at-the-reply-cap).
+- **A refused container.** When Docker refuses to start the container of one agent stage or check (`docker run`
+  exit code 125), the verdict can be `agent_incomplete` or `check_failed` with attribution `model`; 4.11.0 does the
+  same. In `result.json`, the row of that stage in `agents[]` or `checks[]` then has `process.exit_code` 125, and the
+  stage's `stderr.log` (of an agent: in its `segments/` folder) holds Docker's message. `process.container_state` is
+  missing when Docker did not create the container. When Docker created it but could not start it,
+  `container_state.ExitCode` is not 125 and `container_state.Error` holds the message. A check command that itself exits
+  with 125 has `container_state.ExitCode` 125. A person fixes Docker; then start again with the same model.
 
 A stage that continues after an interrupt has the outcome of the continued run, for example `pass_recovered`. When the
 interrupt stopped the agent and no continuation follows, the outcome is `cancelled`, unless an earlier row of the
