@@ -54,8 +54,8 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" run --format json --image IMAGE --project
 
 `smoke` runs its own plan in its own workspace, so `--project` and `--plan` are left out. `doctor` has no
 `--results-dir`. `doctor --probe-image` adds the rows `image-probe`, `pi-release-contract`, `tmp-writable` and
-`image-contract`. `doctor --skip-network` skips the host model-list probe. Pi 1.12.0 is the default, reviewed and not
-qualified; 1.5.2 is the qualified release.
+`image-contract`. `doctor --skip-network` skips the host model-list probe. Pi 1.12.0 is the default and the
+qualified release.
 
 ## Where the reason is
 
@@ -210,6 +210,9 @@ needs the results directory it passed to that call:
 3. Before any `cleanup` with `--yes`, look for `RUN_DIR/result.json`. If it is there and its `infrastructure.reason` is
    not `controller_lost`, the run had finished: judge it as any other run, with its `exit_code` field as the exit code.
    In every other case the run is lost.
+   A run with a native tool budget or a compiled application needs one more look: a `PASS` in `result.json` does not
+   count when `status --run RUN_DIR --format json` shows the run as `RUNNING`; report such a run as lost
+   ([why](REGISTRY-RECOVERY.md#when-an-application-helper-keeps-the-lease-blocked)).
 4. Clean up after a finished run and a lost one; either can leave containers.
    `cleanup --run RUN_DIR --results-dir RESULTS_DIR --lock-file LOCK_FILE --json` reports the managed Docker resources
    of that run as one `run_cleanup` document (`dry_run` true). Repeat it with `--yes` to remove them. Pass the lock file

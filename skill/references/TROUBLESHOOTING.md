@@ -288,12 +288,12 @@ changed afterwards, may lack it. The image contract does not check for `fd`, so
 of `ensure-image`, with a policy that builds:
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --image pi-agent-tests:core-1.5.2 --policy build --pi-version 1.5.2
-python3 "$SKILL_DIR/scripts/pi_lab.py" doctor --probe-image --image pi-agent-tests:core-1.5.2
+python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --image pi-agent-tests:core-1.12.0 --policy build --pi-version 1.12.0
+python3 "$SKILL_DIR/scripts/pi_lab.py" doctor --probe-image --image pi-agent-tests:core-1.12.0
 ```
 
 `--pi-version` has no default for a build: a build without it stops with
-`invalid-build-input`. `1.5.2` is the reviewed release that the current qualification
+`invalid-build-input`. `1.12.0` is the reviewed release that the current qualification
 covers; `ensure-image --help` lists the options of a build.
 
 Do not copy an `fd` binary into a project or into the image by hand. The build replaces

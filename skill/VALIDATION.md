@@ -7,6 +7,17 @@ See [QUALIFICATION.md](QUALIFICATION.md) for the current qualified scope and
 its limits. Dated live evidence below remains attached to its original executable
 and environment; offline checks do not establish live acceptance.
 
+## 4.12.0 release checks
+
+On the qualified commit `32901fd`, the repository's CI passed all of its jobs on
+27 December 2026: the static checks, the maintainer suite in containers on
+native Linux ARM64 and AMD64 together with the `endpoint-only` containment proof
+on each, and the build and verification of candidate release archives on macOS.
+CI runs Python 3.14 only; Python 3.12 and 3.13 are supported and were not run in
+CI. The release record itself (version, changelog, documentation and manifest)
+is later than that commit and is checked by CI on its own pull request. These are
+offline checks; the dated live evidence below is separate.
+
 ## 4.11.0 release checks
 
 At the time of the 4.11.0 release checks, the repository ran no hosted CI. The full maintainer suite passed on macOS for
@@ -95,6 +106,15 @@ Offline standards validation requires Python 3.11+ and uses disposable tooling
 with bundled, hash-locked dependencies outside the skill.
 
 ## Live evidence
+
+On 27 December 2026, the 4.12.0 release campaign passed 115 frozen cell oracles
+on native ARM64 for Pi 1.12.0 at executable head `32901fd`: 78 real-model and 37
+scripted cells, with 150 actual Pi segments (120 real-model/30 scripted). All 18
+coding pipelines were independently inspected, and owned physical/private cleanup
+and selected-key scans passed. Two earlier campaigns for this release, on 26 and
+27 December, failed and were not resumed. The campaign ran `registry-compact`; it does not
+exercise the other new commands and options. [QUALIFICATION.md](QUALIFICATION.md) records
+budgets, the earlier attempts and limits.
 
 On 15 November 2026, the 4.11.0 release campaign passed 110 frozen cell oracles
 on native ARM64 for Pi 1.5.2 at executable head `a241a0a`: 78 real-model

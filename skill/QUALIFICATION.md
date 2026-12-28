@@ -2,42 +2,115 @@
 
 ## Stability
 
-Version 4.11.0 is a stable release. Its stable scope is unchanged from 4.10.0:
-the capabilities qualified for 4.5.0, namely serial, parallel and indexed runs,
-legacy saved and explicit endpoints, frozen experiments, the reviewed fixture
-lookup integration, scoped application credentials and sandboxed browser tasks.
-Every child container now has a writable, non-executable `/tmp`. The release
-campaign below qualified that scope on native ARM64 with Pi 1.5.2 at executable
-head `a241a0aaa150d897c896595215e5a50b51a8a334`. Qualified support covers Pi
-1.5.2 only; the earlier reviewed releases stay deferred. The additions for
-programs that drive the runner unattended are experimental: the release campaign
-does not exercise them.
+Version 4.12.0 is a stable release. Its stable scope is that of 4.11.0, now on
+Pi 1.12.0: the capabilities qualified for 4.5.0, namely serial, parallel and
+indexed runs, legacy saved and explicit endpoints, frozen experiments, the
+reviewed fixture lookup integration, scoped application credentials and
+sandboxed browser tasks, with the writable, non-executable `/tmp`. The release
+campaign below qualified that scope on native ARM64 with Pi 1.12.0 at executable
+head `32901fdb1e901c1abf786a9bee58f683a620c9ff`. Qualified support covers Pi
+1.12.0 only; Pi 1.5.2, qualified with 4.11.0, is not qualified with 4.12.0.
 
-| Scope | Status for 4.11.0 |
+Two things are stable for the first time, each only as far as the campaign
+exercised it: one transient retry on a direct endpoint, and the registry
+commands in the three cases listed below. The other new commands and options of
+4.12.0 are not part of the qualified scope.
+
+| Scope | Status for 4.12.0 |
 |---|---|
-| Stable scope, native ARM64, Pi 1.5.2 | Qualified on 15 November 2026 for the recorded image, model and configuration |
-| Writable `/tmp` in child containers (4.11.0) | Part of the stable scope: present in every container of the release campaign |
+| Stable scope, native ARM64, Pi 1.12.0 | Qualified on 27 December 2026 for the recorded image, model and configuration |
+| Direct-endpoint `transient_retries` (4.9.1) | Experimental, except one retry (`transient_retries: 1`) on Pi 1.12.0, which is stable to this extent, tested with a scripted provider: a dropped first stream is retried and the stage passes its check; two dropped streams end the stage invalid as `endpoint_error` with the retries recorded as exhausted; an indexed profile with the field is refused before any launch. Other values, Pi 1.2.0, 1.5.2 and 1.11.0, and a retry against a real model server: offline tests only |
+| `registry-inspect`, `registry-recover` (4.6.1) and `registry-compact` (4.12.0), no model involved | Stable to this extent: inspection of a healthy registry changes nothing; recovery after a killed owner left a running container releases its records, writes its receipt and lets the next admission succeed; compaction, first with `--dry-run`, archives the released records, leaves the unreleased one untouched and lets the next admission succeed. `--help` still marks the three commands `(experimental)` |
+| Registry commands in states the campaign did not produce, and automatic registry compaction | Experimental; offline tests only |
 | Unattended-wrapper additions (4.11.0): `--network endpoint-only`, `verdict` and `usage_summary`, run budget options, lock holder report, run labels, `leftovers` and `cleanup --run` | Experimental; offline tests, and for `endpoint-only` the proof on Docker Desktop for macOS and on hosted Ubuntu 24.04 runners (ARM64 and AMD64), and a preflight, runs and their cleanup against a stub HTTP server on Docker Desktop for macOS, with no run with a real model. Not exercised by the release campaign, apart from `verdict` and `usage_summary` being recorded for every run |
-| Pi 1.12.0 | Reviewed after this release, not yet qualified: no campaign and no run with a model |
-| Pi 1.11.0 | Reviewed after this release, not qualified: no campaign |
+| The other new commands and options of 4.12.0, such as `quickstart`, `delegate`, `init-plan`, `diff`, `apply`, `report`, `runs`, `defaults`, `run --dry-run` and `ensure-image --from-image` | Not part of the qualified scope: offline tests only, not exercised by the release campaign, which turns defaults files off |
+| Protection of link targets inside protected paths, image input, the full context window | Not exercised by the release campaign |
+| Pi 1.11.0 | Reviewed, not qualified: no campaign |
+| Pi 1.5.2 | Qualified with 4.10.0 and 4.11.0; not qualified with 4.12.0 |
 | Pi 1.2.0 | Reviewed contract unchanged; deferred, last qualified for 4.9.1 on earlier code |
 | Pi 0.87.1 | Reviewed contract unchanged; deferred, last qualified for 4.5.0 on earlier code |
 | Native AMD64 | Unqualified, including the AMD64 `fd` build; the core image with the newest reviewed Pi, now 1.12.0, is verified in CI with a scripted model |
-| Host Python 3.10 and 3.11 | Deferred: the supported floor is 3.12 and release checks no longer run on them; `doctor` fails on them |
-| Repeated-tool-call guard (4.9.1) | Always on; stopped no stage in the release campaign, and its stop path is covered by offline tests |
-| Direct-endpoint `transient_retries` (4.9.1) | Experimental, for Pi 1.2.0, 1.5.2, 1.11.0 and 1.12.0; offline tests only, not exercised by the release campaign |
-| Compiled application client and native call budgets (4.6.0) | Experimental; partial native qualification on earlier Pi releases only, none on Pi 1.5.2; authenticated browser workflows unqualified |
-| `registry-inspect` and `registry-recover` (4.6.1) | Experimental; not exercised by the release campaign |
+| Host Python 3.10 and 3.11 | Not supported: the floor is 3.12 and `doctor` fails on them |
+| Repeated-tool-call guard (4.9.1) | Always on; in the release campaign it stopped one stage, in the cell built to test it; elsewhere the longest run of identical tool calls was one |
+| Compiled application client and native call budgets (4.6.0) | Experimental; partial native qualification on earlier Pi releases only, none on Pi 1.12.0; authenticated browser workflows unqualified |
 | Application owner cleanup (4.7.0) and legacy owner proof (4.8.0) | Experimental; synthetic conformance only, no real owner cleanup or replay |
 | Operation SDK | Experimental; fixture-only integration checks |
 
-As for 4.9.0 to 4.10.0, a dedicated `PI_LAB_LOCK_FILE` lease was used by every
+As for 4.9.0 to 4.11.0, a dedicated `PI_LAB_LOCK_FILE` lease was used by every
 phase of the release campaign. Experimental features are opt-in; report their
 results as unqualified until evidence covers the exact scope. Distinct backends,
 models or API protocols, downstream applications and the items under
 [Unqualified capabilities](#unqualified-capabilities) remain separate claims.
 
-## Stable 4.11.0 release campaign
+## Stable 4.12.0 release campaign
+
+On 27 December 2026, a fresh frozen native ARM64 campaign at executable head
+`32901fdb1e901c1abf786a9bee58f683a620c9ff` passed all 115 planned cell oracles
+for Pi 1.12.0: 78 real-model cells and 37 scripted ones. 106 cells have a run;
+9 scripted cells start no agent by design. Actual Pi execution comprised 150
+process segments, 120 real-model and 30 scripted, below the frozen ceiling of
+160. The campaign selected only Pi 1.12.0.
+
+It was not the first campaign for this release. Two earlier ones were run and
+failed, and neither was resumed. On 26 December, at
+`3ed7eed`, a reviewer stage ran out of turns: it had no `bash`, and the built-in
+prompt told it to run the tests. The prompt was fixed. On 27 December, at the
+head above, one connection to the model server on the direct route timed out
+after 10 seconds; no code changed, and nothing changed between that campaign and
+the one that passed. Before it, the wording of the credentials task in the
+campaign's fixtures had been corrected, because the model took a letter in a
+command for a placeholder. Several earlier frozen plans were never run.
+
+The matrix has the collections of the [4.10.0
+campaign](#historical-4100-release-campaign) and five scripted cells that are
+new: the loop guard, its control with changing results, a recovered retry, an
+exhausted retry and the refusal of retries with an indexed profile. On its
+dedicated lease it also ran the three registry cases of the table above. The two
+exact ARM64 image admissions (core and browser), the sandboxed DOM gate,
+token-bound routing and redaction, revocation, quarantine, physical overlap with
+FIFO admission, cancellation, owner-loss recovery and the predecessor-format
+check passed. Both images were built with Pi 1.12.0 from this release's image
+recipe, which builds on a pinned `node:24-trixie-slim`.
+
+The campaign used the model `unsloth/Qwen4-35B-A3B-GGUF` with two explicit
+credential profiles and a reply cap of 10,240 tokens. The design record
+`docs/design/indexed-inference-environments-implementation-plan.md` in the
+repository says at most 8192; this campaign deviates from it. The 4.11.0
+campaign used `unsloth/Qwen3.8-Flash-Next-GGUF`, so numbers of the two releases
+do not compare. Image input and the full context window were not exercised.
+
+The run took 4,127 seconds of a 26,880-second ceiling (7 hours 28 minutes). It
+charged 699 container launches and 90 networks, below the frozen 747/98
+ceilings. All 785 registered resources (695 containers and 90 networks) were
+confirmed absent, the private stores were removed, and evidence scans found no
+inference key. The agents' tool calls ended 683 times without and 24 times with
+an error. The two provider retries were those of the two scripted retry cells.
+The longest run of identical tool calls was 6 in the cell that tests the guard
+and 1 everywhere else. The gateway left 39 receipts, and 771 of its 772
+forwarded requests completed; the open one belongs to the scripted routing
+check. The legacy-endpoint cells connect to the model server directly, not
+through the gateway. Every run record carried `verdict` and `usage_summary`.
+
+All 18 coding pipelines were independently inspected, with protected inputs
+unchanged. Each of the 18 implementations equals an independent reference written
+from the task specification, on 21,534 cases each. 17 of the 18 reviewer texts
+hold small factual mistakes, 72 in all: 34 wrong line numbers, 12 wrong
+statements about commands, 11 wrong file lengths or numbers, 8 wrong results for
+characters, 4 inexact wordings, 2 wrong quotations of code and 1 wrong file name.
+They were accepted as advisory findings. No reviewer claims to have run something
+that it did not run, and every verdict agrees with the code. Reviewer text is not
+approval or a measurement of model-review quality.
+
+The scope limits recorded for 4.9.0 apply unchanged: these observations do not
+establish distinct-backend/model/API-protocol compatibility, provider/account
+independence, server-wide concurrency, performance improvements or live
+downstream application acceptance.
+
+These measurements retain their executable, harness and frozen inputs. The
+4.12.0 version metadata, documentation and manifest update changes package
+identity while preserving the tested executable and fixture bytes.
+
+## Historical 4.11.0 release campaign
 
 On 15 November 2026, a fresh frozen native ARM64 campaign at executable head
 `a241a0aaa150d897c896595215e5a50b51a8a334` passed all 110 planned cell oracles
@@ -376,7 +449,7 @@ files and unsupported authority still deny. Current filesystem observations
 cannot replace absent original facts.
 
 No real legacy owner cleanup, new SDK proof-read policy or downstream integration
-has been qualified for this candidate or 4.9.0 to 4.11.0; none of their
+has been qualified for this candidate or 4.9.0 to 4.12.0; none of their
 release campaigns exercised them. Exact final native/ARM64 Docker artifact
 checks and any real owner pilot/replay remain separate release gates. Earlier live measurements
 below retain their original executable/configuration identities; they are not
@@ -599,14 +672,14 @@ package metadata.
 ## Unqualified capabilities
 
 Application browser flows, comprehensive WebGL tests, native AMD64 execution,
-forced live OOM, image input, broader child integrations and unavailable parent
-discovery remain unqualified. On native AMD64 the core image is verified in CI
-with a scripted model, which is no qualification. Pi 0.87.1 was not requalified
-for 4.9.0 to 4.11.0, and Pi 1.2.0 was deferred for 4.10.0 and 4.11.0.
-Requested or observed reasoning/sampling settings do not establish server
-enforcement, weights identity, deterministic replay or inference timing.
-Container resource limits do not cap the model server or unrelated host
-processes.
+forced live OOM, image input, broader child integrations and automatic skill
+selection by a parent program remain unqualified. On native AMD64 the core image
+is verified in CI with a scripted model, which is no qualification. Pi 0.87.1
+was not requalified for 4.9.0 to 4.12.0, Pi 1.2.0 was deferred for 4.10.0 to
+4.12.0, and Pi 1.5.2 was not requalified for 4.12.0. Requested or observed
+reasoning/sampling settings do not establish server enforcement, weights
+identity, deterministic replay or inference timing. Container resource limits do
+not cap the model server or unrelated host processes.
 
 Pi's built-in `find` tool needs `fd` and cannot download it in offline runs.
 Images built from the 4.9.0 recipe or earlier have no `fd`, so `find` reports
@@ -614,7 +687,7 @@ Images built from the 4.9.0 recipe or earlier have no `fd`, so `find` reports
 reviewers fell back to `ls` and `grep` and completed. From 4.9.1 the supplied
 recipe installs a pinned upstream `fd` 10.5.0 instead: Debian bookworm's
 `fd-find` (8.6.0) predates `--no-require-git`, which `find` passes outside git
-repositories. The 4.9.1 to 4.11.0 release campaigns used it natively on ARM64;
+repositories. The 4.9.1 to 4.12.0 release campaigns used it natively on ARM64;
 the AMD64 build is unqualified: CI only installs and starts it. A reused image
 keeps its own tools, so grant `ls` and `grep` with `find` unless the image
 provides `fd` 8.7.0 or later.

@@ -1,4 +1,4 @@
-# Pi Agent Test Environment 4.11.0
+# Pi Agent Test Environment 4.12.0
 
 **English, project-adaptable, resource-bounded workflows for real local-LLM agents.**
 
@@ -13,22 +13,23 @@ Exact reviewed runtime contracts are Pi 0.87.1, 1.2.0, 1.5.2, 1.11.0 and 1.12.0.
 profile selection and compatibility limits, and the
 [1.5.2](references/PI-1.5.2.md), [1.11.0](references/PI-1.11.0.md) and
 [1.12.0](references/PI-1.12.0.md) references record what changed since. Pi 1.12.0, the default,
-is reviewed, not yet qualified. Old 0.87.1 profiles and evidence
+is the qualified release. Old 0.87.1 profiles and evidence
 remain intact; builds still require an explicit version.
 
 The supplied executor targets Linux ARM64/AMD64 containers and an OpenAI-compatible
 Chat Completions endpoint. Other project stacks need their own tested toolchains;
 this is not a promise that every language, OS, test runner, or model works unchanged.
 
-Version 4.11.0 is stable for the capabilities qualified in 4.5.0, and its
-release campaign covered native ARM64 with Pi 1.5.2 only; Pi 0.87.1 and 1.2.0
-were deferred from its qualification. The compiled application client,
-application owner cleanup and legacy owner proof, registry inspection/recovery,
-the operation SDK, direct-endpoint transient retries and the 4.11.0
-unattended-wrapper additions (`--network endpoint-only`, `verdict`,
+Version 4.12.0 is stable for the capabilities qualified in 4.5.0, and its
+release campaign covered native ARM64 with Pi 1.12.0 only; Pi 1.5.2, qualified
+with 4.11.0, is not qualified with this version. One transient retry on a direct
+endpoint and the registry inspection, recovery and compaction commands are stable
+only as far as the campaign exercised them. The compiled application client,
+application owner cleanup and legacy owner proof, the operation SDK and the
+4.11.0 unattended-wrapper additions (`--network endpoint-only`, `verdict`,
 `usage_summary`, run budget options, the lock holder report, `leftovers` and
-`cleanup --run`) are experimental. See the
-[stability scope](QUALIFICATION.md#stability).
+`cleanup --run`) are experimental. The other new commands and options of
+4.12.0 are not part of the qualified scope. See the [stability scope](QUALIFICATION.md#stability).
 
 Qualification is specific to the recorded image, Pi release, model and resource
 configuration. Native host-control checks use synthetic outcomes; repackaging

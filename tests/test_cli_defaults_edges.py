@@ -507,7 +507,7 @@ class Truth(Isolated):
         self.assertEqual(self.key(self.parsed('ensure-image'), 'resources')['sha256'], hashlib.sha256(typed.read_bytes()).hexdigest())
         text = (ROOT / 'references' / 'SECURITY.md').read_text()
         self.assertIn('a typed\n`--resources` is read where it is used, as before, and has no digest', text)
-        self.assertIn('for a resource policy that a layer named', (HERE.parent / 'changes' / 'defaults-from-files-and-environment.md').read_text())
+        self.assertIn('for a resource policy that a layer named', (ROOT / 'CHANGELOG.md').read_text().split('\n## 4.12.0\n')[1].split('\n## ')[0])
 
     def test_the_record_under_the_switch_says_that_a_session_is_in_use(self):
         os.environ['PI_LAB_NO_DEFAULTS'] = '1'
@@ -573,8 +573,8 @@ class NoHome(Isolated):
 
 class Documents(unittest.TestCase):
     def test_the_upgrade_note_names_the_abbreviations_that_became_ambiguous(self):
-        text = (HERE.parent / 'changes' / 'default-image-name-upgrade.md').read_text()
-        self.assertTrue(text.startswith('kind: upgrade-note'))
+        entry = (ROOT / 'CHANGELOG.md').read_text().split('\n## 4.12.0\n')[1].split('\n## ')[0]
+        text = entry.split('### Upgrading from 4.11.0\n')[1].split('\n### ')[0]
         for abbreviation in ('ensure-image --c', 'browser-check --c', 'run --co', 'apply --c'):
             self.assertIn(abbreviation, text)
 

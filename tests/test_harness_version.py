@@ -35,7 +35,10 @@ class HarnessVersionTests(unittest.TestCase):
         for version in ['1.2.9', '1.3.1', '3.0.0', '4.0.0', '4.0.1']:
             self.assertIn(version, antigravity)
         self.assertIn('unqualified', antigravity)
-        self.assertIn('current package has no new discovery qualification', antigravity)
+        # A later observation is dated, names its version and does not claim that a program picks the skill by itself.
+        for observation in ('Claude Code 2.1.326', 'Codex CLI 0.177.3', 'Antigravity CLI 1.5.31'):
+            self.assertRegex(observed, rf'(?m)^- {re.escape(observation)} \(27 December 2026\): .*named the skill')
+        self.assertIn('picks it by itself', ' '.join(observed.split()))
         self.assertNotIn('4.2.0', antigravity)
         self.assertIn('2026-10-07', self.guide)
 

@@ -7,10 +7,10 @@ every continuation. Unknown, ambiguous and prerelease versions are unsupported.
 Builds still require an explicit Pi pin; no latest release or fallback is selected.
 This page records what changed for this runner since the reviewed 1.11.0 contract
 ([PI-1.11.0.md](PI-1.11.0.md)); everything not listed here carries over unchanged.
-Coming from the qualified Pi 1.5.2, read that page first: almost every difference is there.
+Coming from Pi 1.5.2, qualified with 4.11.0, read that page first: almost every difference is there.
 
-**Pi 1.12.0 is reviewed, not yet qualified.** Pi 1.5.2 is the release that the last
-native campaign qualified; see [Qualification scope](#qualification-scope).
+**Pi 1.12.0 is the qualified release.** It was reviewed first and qualified by the native
+campaign of 27 December 2026; see [Qualification scope](#qualification-scope).
 
 ## Inspected upstream identity
 
@@ -38,8 +38,8 @@ containers without a network, the review took the live tool declarations from it
 Pi with the worker's arguments against a scripted server in the same container, on this
 image and on a 1.11.0 image. The runs used every built-in tool, one retried request, a
 refused connection and redirects. Requests, tool results and events were the same on both,
-apart from generated IDs, times and the order in which two parallel calls ended, and the
-evidence rules accepted the events. No model took part.
+apart from Pi's version in the `User-Agent` header, generated IDs, times and the order in
+which two parallel calls ended, and the evidence rules accepted the events. No model took part.
 
 ## Decision for each changed pinned file
 
@@ -101,10 +101,9 @@ image, whether it is a core or an application experiment.
 
 ## Qualification scope
 
-No native campaign has run on Pi 1.12.0, and no model has worked with it in this
-project. The review establishes adapter behavior only. A campaign on exact images has
-to pass before 1.12.0 can be called qualified. The built-in image name and
+The review above ran no model. The 4.12.0 native campaign then qualified the stable scope
+on Pi 1.12.0 on native ARM64 on 27 December 2026, with one model and configuration; that
+does not carry over to another model, server or image. The built-in image name and
 `quickstart` without `--pi-version` follow the newest reviewed release, and `quickstart`
-saves its image as the default; [SUPPORT.md](SUPPORT.md#pi-releases) has the commands
-for the qualified 1.5.2. Consult [QUALIFICATION.md](../QUALIFICATION.md) for actual
+saves its image as the default. Consult [QUALIFICATION.md](../QUALIFICATION.md) for actual
 completed evidence and limits.

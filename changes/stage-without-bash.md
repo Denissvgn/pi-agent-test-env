@@ -1,2 +1,0 @@
-kind: fixed
-An agent whose `tools` leave out `bash`, such as the reviewer of the bundled plans, is now told that it cannot run commands or tests, that this is intended, and that it judges by reading and reports what was not run. Its capabilities list names no command, browser or folder that it cannot use. Until now the built-in prompt asked it to run the required tests and listed `bash` and `python3` as available, so a reviewer could spend its turns on looking for a way to run them and end at its turn limit. The prompt of an agent with `bash` is unchanged.

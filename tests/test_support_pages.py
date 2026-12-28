@@ -267,9 +267,12 @@ class SupportPage(unittest.TestCase):
 
     def test_no_campaign_is_claimed_for_a_release_that_is_not_qualified(self):
         newest = release_contracts.RELEASES[-1]
-        if newest == qualified_release():
-            self.skipTest('the newest reviewed release is qualified')
         paragraph = next(part for part in read(self.PAGE).split('\n\n') if f'newest reviewed Pi release is {newest}' in part)
+        if newest == qualified_release():
+            # A qualified release has had its campaign: a page that still denies one was left behind. The paragraph
+            # that names it has nothing to deny, so any negation in it is one that was not taken out.
+            self.assertNotRegex(squash(paragraph), r"(?i)\b(?:no|not|none|never|unqualified|yet)\b|n't\b")
+            return
         for part in re.split(r'(?<=[.:;])\s+', squash(paragraph)):
             if 'campaign' in part:
                 self.assertRegex(part, r'(?i)\b(?:no|not|none)\b')

@@ -9,8 +9,8 @@ This page records what changed for this runner since the reviewed 1.5.2 contract
 ([PI-1.5.2.md](PI-1.5.2.md)); everything not listed here carries over unchanged.
 Pi 1.12.0 has its own contract; see [PI-1.12.0.md](PI-1.12.0.md).
 
-**Pi 1.11.0 is reviewed, not qualified.** Pi 1.5.2 is the release that the last
-native campaign qualified; see [Qualification scope](#qualification-scope).
+**Pi 1.11.0 is reviewed, not qualified.** No native campaign has run on it;
+the last one qualified Pi 1.12.0; see [Qualification scope](#qualification-scope).
 
 ## Inspected upstream identity
 
@@ -92,9 +92,9 @@ and `write.ts` files of the tools are unchanged.
   freezes nor overrides that prompt. Do not mix 1.5.2 and 1.11.0 runs in one comparison.
 - **Paths.** Pi no longer strips a leading `@` from a path or turns Unicode spaces into
   plain ones; it uses the path as written. `read`, `edit`, `grep`, `find` and `ls` try
-  other spellings only when nothing has the written name; for `edit` this is new, and
-  the workspace guard judges the written path only. `write` uses only the written one.
-  The [limits of that guard](SECURITY.md) are otherwise unchanged.
+  other spellings only when nothing has the written name; for `edit` this is new. `write`
+  uses only the written one. The workspace guard also judges the other spellings; see its
+  [rules and limits](SECURITY.md#files-and-program-execution).
 - **`find` patterns.** A relative pattern with `/` now starts at the search directory:
   `src/*.ts` no longer finds `pkg/src/c.ts`, and `**/src/*.ts` finds both. A leading `./`
   works. No bundled plan, prompt or check depends on the earlier rule. Check your own
@@ -132,5 +132,5 @@ No native campaign has run on Pi 1.11.0. The review establishes adapter behavior
 to pass before 1.11.0 can be called qualified. The built-in image name and
 `quickstart` without `--pi-version` follow the newest reviewed release, now 1.12.0, and `quickstart`
 saves its image as the default; [SUPPORT.md](SUPPORT.md#pi-releases) has the commands
-for the qualified 1.5.2. Consult [QUALIFICATION.md](../QUALIFICATION.md) for actual
+for the qualified 1.12.0. Consult [QUALIFICATION.md](../QUALIFICATION.md) for actual
 completed evidence and limits.

@@ -6,18 +6,18 @@ compatibility: "Python 3.12+ and a local Linux Docker daemon (Docker Engine 25.0
 ---
 # Delegate work to a local model with Pi
 
-Package version: 4.11.0. Instructions are in English.
+Package version: 4.12.0. Instructions are in English.
 
 Pi is a coding agent. This skill runs it in a locked-down Docker container against a model server that the user
 chooses. You are the parent agent: you set it up, start runs, read the results and report them.
 **To hand over one task, use `delegate`** ([below](#delegate-one-task)), after [Setup once](#setup-once-environment-gate).
 On a server the user has confirmed, you may delegate, run and report on your own; the rules say what needs the user.
 
-Version 4.11.0 is stable for the capabilities qualified in 4.5.0: serial, parallel and indexed runs, endpoint files,
+Version 4.12.0 is stable for the capabilities qualified in 4.5.0: serial, parallel and indexed runs, endpoint files,
 frozen experiments, the fixture lookup tool, application credentials and browser tasks. This release was tested on
-native ARM64 with Pi 1.5.2 only: Pi 0.87.1 and 1.2.0 were deferred and native AMD64 is unqualified. The built-in image
-name follows the newest reviewed Pi, now 1.12.0, which is reviewed but not yet qualified. A result never
-carries over to another image, model or configuration ([QUALIFICATION.md](QUALIFICATION.md#stability)). Use an
+native ARM64 with Pi 1.12.0 only, the newest reviewed release and the built-in image; Pi 1.5.2 is no longer qualified
+and native AMD64 is unqualified. `registry-compact` apart, new commands such as `delegate` were not in that test. A result
+never carries over to another image, model or configuration ([QUALIFICATION.md](QUALIFICATION.md#stability)). Use an
 experimental feature only when the user asks for it, and report what it produced as unqualified.
 
 ## When to use it, and when not
@@ -62,7 +62,7 @@ python3 SKILL_DIR/scripts/pi_lab.py env status --session SESSION_ID
 | 12 `broken` | Say what failed (`reason`, `detail`) and ask: fix it, or set up another? Do not pick another yourself. |
 
 `quickstart` saves and confirms the server, gets or builds an image, runs a tool-call smoke test and a demo, and keeps the image as your default.
-It takes the newest reviewed Pi, which is not qualified; `--pi-version 1.5.2` takes the qualified one.
+It takes the newest reviewed Pi, the qualified 1.12.0 (`--pi-version` names another).
 The user chooses the model: if they named none, list them with `env discover --base-url HOST_URL` (BASE_URL, with
 `127.0.0.1` in place of `host.docker.internal`) and ask. A model that the server does not list ends with `model-not-found`,
 which names the listed ones. Run this only after the user has named or approved both the server and the model:
@@ -148,7 +148,7 @@ python3 SKILL_DIR/scripts/pi_lab.py experiment-report --experiment EXPERIMENT
   scorer after you see results: the first attempt stays primary, unless it was blocked before its agent started.
 - Under `bridge`, agents can find public solutions online: see [EXPERIMENTS.md](references/EXPERIMENTS.md).
 - Trials keep their run folders in `EXPERIMENT/runs/`: give one to `status --run`, which does not find them itself.
-- `experiment-run` exits 2 with `paused_by` on an outage or a busy lease: use `experiment-resume --retry-trial UUID`.
+- `experiment-run` exits 2 with `paused_by` (outage, busy lease): resume; `experiment-resume --retry-trial UUID` needs `max_attempts` 2+.
 - Exit 0 of `experiment-run` means collection ended, failed trials included. Read `comparison.json`,
   `trials.jsonl` and the linked results. Rates count every planned trial; report missing, retried and assisted ones
   apart. A tiny sample shows no improvement.
@@ -207,7 +207,7 @@ Paths are relative to SKILL_DIR. Pages marked (experimental) need the user's opt
 - Read [EVALUATION-CONTRACT](references/EVALUATION-CONTRACT.md) for results, scores and `apply`; [EXPERIMENTS](references/EXPERIMENTS.md) for trials.
 - Read [PARALLEL-AGENTS](references/PARALLEL-AGENTS.md) for two trials at once; [INFERENCE-ENVIRONMENTS](references/INFERENCE-ENVIRONMENTS.md) for named servers.
 - Read [PI-COMPATIBILITY](references/PI-COMPATIBILITY.md) for Pi 0.87.1, reasoning, sampling; [PI-1.2.0](references/PI-1.2.0.md) for 1.2.0.
-- Read [PI-1.5.2](references/PI-1.5.2.md) for Pi 1.5.2; [PI-1.11.0](references/PI-1.11.0.md) for 1.11.0; [PI-1.12.0](references/PI-1.12.0.md) for 1.12.0, reviewed but not yet qualified.
+- Read [PI-1.5.2](references/PI-1.5.2.md) for Pi 1.5.2; [PI-1.11.0](references/PI-1.11.0.md) for 1.11.0; [PI-1.12.0](references/PI-1.12.0.md) for 1.12.0, the qualified release.
 - Read [BROWSER](references/BROWSER.md) for browser tests.
 - Read [APPLICATION-CREDENTIALS](references/APPLICATION-CREDENTIALS.md) for app logins; [AGENT-PROFILES](references/AGENT-PROFILES.md) for the fixture tool.
 - Read [PULL-REQUESTS](references/PULL-REQUESTS.md) before a merge or release; [SOURCES](references/SOURCES.md) for upstream sources.

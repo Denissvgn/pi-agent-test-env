@@ -8,7 +8,7 @@ The platform is the one of the Docker daemon, not the one `--platform` selects: 
 
 | Tier | Platform | What it means |
 |---|---|---|
-| Qualified with a real model | Native ARM64 (`linux/arm64`) | The release campaign ran the stable scope here with Pi 1.5.2. |
+| Qualified with a real model | Native ARM64 (`linux/arm64`) | The release campaign ran the stable scope here with Pi 1.12.0. |
 | Verified in CI with a scripted model | Native AMD64 (`linux/amd64`), core profile | Pi, its image and the runner are shown to work together, against a scripted model. It says nothing about a real model and is not a qualification. |
 | Not supported | Native Windows, remote Docker daemons, a root host user, Podman | Refused at the start; see below. |
 
@@ -38,24 +38,24 @@ The Operation SDK and the owner-cleanup helpers are experimental and have their 
 
 ## Pi releases
 
-The newest reviewed Pi release is 1.12.0. It is reviewed, not yet qualified: no campaign has run on it. The one release that is qualified is 1.5.2. The built-in image name and `quickstart` follow the newest reviewed release.
+The newest reviewed Pi release is 1.12.0. The one release that is qualified is 1.12.0. The built-in image name and `quickstart` follow the newest reviewed release.
 
-To work with the qualified release, name it to `quickstart`:
-
-```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" quickstart --base-url http://host.docker.internal:8000/v1 --pi-version 1.5.2
-```
-
-It uses and saves the image `pi-agent-tests:core-1.5.2`, so `run` and `delegate` take it, and says so when that replaces another saved default. Without `--pi-version` it takes the newest release, also after a run with it. To get only the image:
+`quickstart` takes the newest reviewed release by itself. To stay on the qualified release after a later review, name it:
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --pi-version 1.5.2
-export PI_LAB_IMAGE=pi-agent-tests:core-1.5.2
+python3 "$SKILL_DIR/scripts/pi_lab.py" quickstart --base-url http://host.docker.internal:8000/v1 --pi-version 1.12.0
 ```
 
-The variable makes `doctor`, `preflight`, `smoke`, `run` and `delegate` in that shell use the image, above every saved default. `ensure-image --pi-version` without `--image` names the image `pi-agent-tests:core-RELEASE`, also when `PI_LAB_IMAGE` or a saved `image` is a name for another release; that name stays as it is. A name with a registry in front, such as `localhost:5000/pi-agent-tests:core-1.5.2`, counts as your own name, and a name given with `--image` is taken as it is.
+It uses and saves the image `pi-agent-tests:core-1.12.0`, so `run` and `delegate` take it, and says so when that replaces another saved default. Without `--pi-version` it takes the newest release, also after a run with it. To get only the image:
 
-Earlier reviewed releases (0.87.1, 1.2.0, 1.5.2 and 1.11.0) stay selectable with their reviewed contracts. 0.87.1 and 1.2.0 are not qualified again, no campaign ran on 1.11.0, and no removal is scheduled. A release that has no reviewed contract is refused; nothing is substituted for it. The contracts are in [PI-COMPATIBILITY.md](PI-COMPATIBILITY.md), [PI-1.2.0.md](PI-1.2.0.md), [PI-1.5.2.md](PI-1.5.2.md), [PI-1.11.0.md](PI-1.11.0.md) and [PI-1.12.0.md](PI-1.12.0.md).
+```bash
+python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --pi-version 1.12.0
+export PI_LAB_IMAGE=pi-agent-tests:core-1.12.0
+```
+
+The variable makes `doctor`, `preflight`, `smoke`, `run` and `delegate` in that shell use the image, above every saved default. `ensure-image --pi-version` without `--image` names the image `pi-agent-tests:core-RELEASE`, also when `PI_LAB_IMAGE` or a saved `image` is a name for another release; that name stays as it is. A name with a registry in front, such as `localhost:5000/pi-agent-tests:core-1.12.0`, counts as your own name, and a name given with `--image` is taken as it is.
+
+Earlier reviewed releases (0.87.1, 1.2.0, 1.5.2 and 1.11.0) stay selectable with their reviewed contracts. 1.5.2 was qualified with 4.11.0 and is not qualified again for 4.12.0, 0.87.1 and 1.2.0 are not qualified again, no campaign ran on 1.11.0, and no removal is scheduled. A release that has no reviewed contract is refused; nothing is substituted for it. The contracts are in [PI-COMPATIBILITY.md](PI-COMPATIBILITY.md), [PI-1.2.0.md](PI-1.2.0.md), [PI-1.5.2.md](PI-1.5.2.md), [PI-1.11.0.md](PI-1.11.0.md) and [PI-1.12.0.md](PI-1.12.0.md).
 
 ## Host requirements
 

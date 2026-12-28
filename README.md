@@ -1,6 +1,6 @@
 # pi-agent-test-env
 
-[![Version](https://img.shields.io/badge/version-4.11.0-blue)](skill/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-4.12.0-blue)](skill/CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](#requirements)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skills-compatible-7B61FF)](skill/SKILL.md)
@@ -42,7 +42,7 @@ Read the [security rules](skill/references/SECURITY.md) before the first run, ab
 
 | Docker runs on | Support |
 |---|---|
-| ARM64, such as Apple Silicon | Tested with a real model on Pi 1.5.2 |
+| ARM64, such as Apple Silicon | Tested with a real model on Pi 1.12.0 |
 | AMD64 (Intel, AMD) | Tested in CI with a scripted model only |
 | Windows without WSL 2, Podman, a remote Docker host | Refused |
 
@@ -73,7 +73,7 @@ Run directory: /home/you/.local/state/pi-agent-test-env/runs/...
 ...
 ```
 
-The command also says that Pi 1.12.0 is reviewed, not qualified: [what that means](#stability-and-support). If a step stops, for
+The command uses Pi 1.12.0, the qualified release: [what that means](#stability-and-support). If a step stops, for
 example because the server needs a key, it prints a `Remedy:`. Do that and run the command again: it goes on with what is
 already set up. If `smoke` or the demo ends with `FAIL`, go to [Troubleshooting](#troubleshooting) instead; it also has the other usual cases.
 
@@ -167,19 +167,19 @@ The agent follows [SKILL.md](skill/SKILL.md), which also says what it must ask y
 
 ## Stability and support
 
-Version 4.11.0 is a stable release. This page describes the `main` branch, which is newer: the 4.11.0 archives do not have
-`quickstart`, `delegate`, `report`, `diff`, `apply` and `runs`.
+Version 4.12.0 is a stable release.
 
 | What | Status |
 |---|---|
 | Serial and parallel runs, indexed runs (with named environments), saved and explicit endpoints, frozen experiments (fixed inputs, repeated trials), fixture lookup (the example of an extra tool), application credentials, sandboxed browser tasks | Stable |
-| Pi 1.5.2, on ARM64 | Qualified: the release qualified for 4.11.0; choose it with `quickstart --pi-version 1.5.2` |
-| Pi 1.12.0 | The default. Reviewed, not qualified: its interface was checked, but no campaign has run it with a real model yet |
-| Pi 1.11.0, 1.2.0 and 0.87.1, and AMD64 | Not qualified for 4.11.0; you can still use them |
+| Pi 1.12.0, on ARM64 | Qualified: the release qualified for 4.12.0; it is the default |
+| One transient retry, registry inspection, recovery and compaction | Stable as far as the campaign exercised them |
+| The other new commands and options, such as `quickstart`, `delegate`, `diff` and `apply` | Not part of the qualified scope: offline tests only |
+| Earlier Pi releases (1.11.0, 1.5.2, 1.2.0, 0.87.1), and AMD64 | Not qualified for 4.12.0; you can still use them |
 | Some newer and special features | Experimental, not qualified: [the list](skill/references/EXPERIMENTAL.md) |
 
 Qualification holds only for the image, model and configuration in the [record](skill/QUALIFICATION.md). See also the
-[support policy](skill/references/SUPPORT.md) and the [upgrade notes](skill/CHANGELOG.md#upgrading-from-4100).
+[support policy](skill/references/SUPPORT.md) and the [upgrade notes](skill/CHANGELOG.md#upgrading-from-4110).
 
 ## Glossary
 
