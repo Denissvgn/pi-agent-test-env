@@ -251,7 +251,7 @@ was loaded with, or the reply cap plus the prompt does not fit the window.
 declared values. Pass the values that the server actually uses:
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" env save --base-url URL --model MODEL --context-window 32768 --max-tokens 10240
+python3 "$SKILL_DIR/scripts/pi_lab.py" env save --base-url URL --model MODEL --context-window 32768 --max-tokens 10240 &&
 python3 "$SKILL_DIR/scripts/pi_lab.py" env status --session ID
 ```
 

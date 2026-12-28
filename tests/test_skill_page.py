@@ -77,7 +77,7 @@ class SkillPageTests(unittest.TestCase):
         self.assertTrue(self.block_lines())
         for line in self.block_lines():
             with self.subTest(line=line):
-                tokens = shlex.split(line)
+                tokens = shlex.split(line.removesuffix(' &&'))  # `&&` chains a line to the next one
                 start = next(i for i, token in enumerate(tokens) if token.endswith('/pi_lab.py')) + 1
                 command = command_of(tokens[start:], commands)
                 self.assertTrue(command, 'unknown command')

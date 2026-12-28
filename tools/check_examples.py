@@ -53,7 +53,7 @@ def collect(source):
         for line in text.replace('\\\n', ' ').splitlines():
             if 'python3 ' not in line or 'pi_lab.py' not in line:
                 continue
-            command = line[line.index('python3 '):].split(' #', 1)[0].strip()
+            command = line[line.index('python3 '):].split(' #', 1)[0].strip().removesuffix('&&').rstrip()
             if command.endswith(')') and '$(' in line:
                 command = command[:-1]
             args = None

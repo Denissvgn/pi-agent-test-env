@@ -725,6 +725,8 @@ class SkillPageCommands(Machine):
         super().setUp()
         self.new, self.status, self.think, self.quick = page_blocks(self.PAGE, '## Setup once (environment gate)')
         self.save, self.approved = self.think.strip().splitlines()  # env save, then quickstart without options
+        self.assertTrue(self.save.endswith(' &&'), 'quickstart must not run when env save fails')
+        self.save = self.save.removesuffix(' &&')
         self.values = {'SKILL_DIR': str(SKILL), 'BASE_URL': self.base, 'MODEL_ID': 'my-model',
                        'PROJECT': shlex.quote(str(self.project)), '"TASK"': '"Add a function."',
                        '"TEST_COMMAND"': '"true"'}
@@ -767,6 +769,26 @@ class SkillPageCommands(Machine):
         self.assertEqual(self.confirmed(self.values['SESSION_ID']), (0, 'ready'))
         self.delegate()
 
+    def as_an_agent(self, block):
+        """The block in one shell without -e, as an agent's shell call or a paste runs it."""
+        for name, value in self.values.items():
+            block = re.sub(rf'(?<![A-Z_]){re.escape(name)}(?![A-Z_])', lambda match: value, block)
+        return subprocess.run(['/bin/sh', '-c', block], env=self.environment, cwd=self.top, capture_output=True,
+                              text=True, timeout=120)
+
+    def test_a_failed_save_stops_the_lines_and_leaves_the_earlier_server_alone(self):
+        self.start()
+        self.typed(self.quick)  # an earlier server that this session has approved
+        self.ran_on()
+        saved = (Path(self.environment['PI_LAB_CONFIG_DIR']) / 'endpoint.json').read_bytes()
+        self.values['MODEL_ID'] = 'not-listed'
+        done = self.as_an_agent(self.think)
+        self.assertEqual(done.returncode, 12, done.stdout + done.stderr)
+        self.assertIn('model-not-found', done.stdout)
+        self.assertEqual(self.ran_on(), set())  # no container ran
+        self.assertNotIn('1/7 ', done.stdout)
+        self.assertEqual((Path(self.environment['PI_LAB_CONFIG_DIR']) / 'endpoint.json').read_bytes(), saved)
+
 
 class SkillPageWithoutContext(SkillPageCommands):
     reports_context = False  # both ways stop with context-unknown, and the page's env save line takes both numbers
@@ -785,6 +807,19 @@ class SkillPageWithoutContext(SkillPageCommands):
         stopped = self.typed(self.quick, code=2)
         self.assertIn('[context-unknown]', stopped.stderr)
         self.save_with_numbers()
+
+    def test_a_failed_save_stops_the_lines_and_leaves_the_earlier_server_alone(self):
+        self.start()
+        self.typed(self.quick, code=2)
+        self.typed(self.save + ' --context-window 32768')  # an earlier server that this session has approved
+        saved = (Path(self.environment['PI_LAB_CONFIG_DIR']) / 'endpoint.json').read_bytes()
+        self.values['MODEL_ID'] = 'other-model'  # no context window is reported for it: env save fails
+        done = self.as_an_agent(self.think)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn('context-unknown', done.stdout)
+        self.assertEqual(self.ran_on(), set())
+        self.assertNotIn('1/7 ', done.stdout)
+        self.assertEqual((Path(self.environment['PI_LAB_CONFIG_DIR']) / 'endpoint.json').read_bytes(), saved)
 
     def test_the_lines_for_a_model_that_thinks_save_the_larger_cap_and_need_no_yes(self):
         self.start()

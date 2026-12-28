@@ -42,7 +42,7 @@ replace its synthetic values and register explicitly. An endpoint file for
 [assets/endpoint.example.json](../assets/endpoint.example.json). Do not copy real configuration into the project/build context.
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" env register --id builder-local --config /private/profile.json
+python3 "$SKILL_DIR/scripts/pi_lab.py" env register --id builder-local --config /private/profile.json &&
 python3 "$SKILL_DIR/scripts/pi_lab.py" env confirm --id builder-local --session "$SESSION"
 python3 "$SKILL_DIR/scripts/pi_lab.py" env status --id builder-local --session "$SESSION"
 ```

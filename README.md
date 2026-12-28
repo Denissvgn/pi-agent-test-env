@@ -64,7 +64,7 @@ with the one command. `quickstart` alone saves a limit of 4,096 tokens per reply
 and a reply that reaches it makes the run `FAIL`. First load the model with a context window of at least 32,768 tokens:
 
 ```bash
-python3 skill/scripts/pi_lab.py env save --base-url http://host.docker.internal:8000/v1 --model MODEL_ID --max-tokens 10240
+python3 skill/scripts/pi_lab.py env save --base-url http://host.docker.internal:8000/v1 --model MODEL_ID --max-tokens 10240 &&
 python3 skill/scripts/pi_lab.py quickstart
 ```
 

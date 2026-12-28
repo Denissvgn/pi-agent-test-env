@@ -72,8 +72,8 @@ After starting a server, in the same terminal, save it with the context window t
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" env discover --base-url http://127.0.0.1:PORT/v1
 python3 "$SKILL_DIR/scripts/pi_lab.py" env save --session "$PI_LAB_SESSION" --base-url http://host.docker.internal:PORT/v1 \
-  --model MODEL_ID --context-window 32768 --max-tokens 10240
-python3 "$SKILL_DIR/scripts/pi_lab.py" preflight
+  --model MODEL_ID --context-window 32768 --max-tokens 10240 &&
+python3 "$SKILL_DIR/scripts/pi_lab.py" preflight &&
 python3 "$SKILL_DIR/scripts/pi_lab.py" smoke
 ```
 

@@ -71,18 +71,18 @@ A model that thinks before it answers needs more than the reply cap of 4,096 tok
 the cap ends the run with `FAIL`. Ask whether the model thinks; if the user doesn't know, treat it as one that does.
 
 Run these only after the user has named or approved both the server and the model. For a model that thinks, with a context window
-of at least 32,768 tokens (`env discover` shows a reported one), run these two lines and leave out `--yes`: `env save --session` records the approval.
+of at least 32,768 tokens (`env discover` shows a reported one; with less, ask the user to load it with more first), run these lines, without `--yes`.
 ```bash
-python3 SKILL_DIR/scripts/pi_lab.py env save --session SESSION_ID --base-url BASE_URL --model MODEL_ID --max-tokens 10240
+python3 SKILL_DIR/scripts/pi_lab.py env save --session SESSION_ID --base-url BASE_URL --model MODEL_ID --max-tokens 10240 &&
 PI_LAB_SESSION=SESSION_ID python3 SKILL_DIR/scripts/pi_lab.py quickstart
 ```
-For a model that doesn't, or with a smaller window (then tell the user that a cut reply can end the run with `FAIL`):
+For a model that doesn't, or if a larger window isn't possible (then tell the user that a cut reply can end the run with `FAIL`):
 ```bash
 PI_LAB_SESSION=SESSION_ID python3 SKILL_DIR/scripts/pi_lab.py quickstart --base-url BASE_URL --model MODEL_ID --yes
 ```
 Add `--no-auth` for a server without a key, and to `env save` also `--host-gateway` on Linux. With no approval for the session, no
 `--yes` and no terminal to ask on, `quickstart` contacts nothing and exits 11; the confirm command that it prints keeps this session
-and is for after the user's yes. A missing key is exit 3 (`env save`: `missing-secret`, see Keys): run it again once it is stored.
+and is for after the user's yes. A missing key is exit 3 (`env save`: `endpoint-auth-failed` or `missing-secret`, exit 12; see Keys): run it again once stored.
 
 Tell the user the saved context window and reply cap (`env status` shows them): a reply that reaches the cap is cut, and what a model
 thinks usually counts against it. If either way stops with `context-unknown`, ask the user for both numbers, the context window and the
