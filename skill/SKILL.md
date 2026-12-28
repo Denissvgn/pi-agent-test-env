@@ -57,7 +57,7 @@ python3 SKILL_DIR/scripts/pi_lab.py env status --session SESSION_ID
 | Exit and state | What to do |
 |---|---|
 | 0 `ready` | Go on, without asking for the key or server again. No image yet: run the `quickstart` line below that has no `--base-url`, with its `PI_LAB_SESSION`. |
-| 10 `no-environment` | Tell the user you need the base URL of their model server, then run `quickstart`. |
+| 10 `no-environment` | Tell the user you need the base URL of their model server, then set it up as described below this table. |
 | 11 `needs-confirmation` | Show the URL, model, context window and key variable name; ask: use it, or set up another? To use it, run `env confirm --session SESSION_ID`. |
 | 12 `broken` | Say what failed (`reason`, `detail`) and ask: fix it, or set up another? Do not pick another yourself. |
 
