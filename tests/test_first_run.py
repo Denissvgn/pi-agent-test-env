@@ -723,7 +723,8 @@ class SkillPageCommands(Machine):
 
     def setUp(self):
         super().setUp()
-        self.new, self.status, self.quick, self.save = page_blocks(self.PAGE, '## Setup once (environment gate)')
+        self.new, self.status, self.think, self.quick = page_blocks(self.PAGE, '## Setup once (environment gate)')
+        self.save, self.approved = self.think.strip().splitlines()  # env save, then quickstart without options
         self.values = {'SKILL_DIR': str(SKILL), 'BASE_URL': self.base, 'MODEL_ID': 'my-model',
                        'PROJECT': shlex.quote(str(self.project)), '"TASK"': '"Add a function."',
                        '"TEST_COMMAND"': '"true"'}
@@ -752,20 +753,45 @@ class SkillPageCommands(Machine):
         for option in ('--base-url BASE_URL', '--model MODEL_ID', '--yes'):
             self.assertIn(' ' + option, again)
             again = again.replace(' ' + option, '')
+        self.assertEqual(again.strip(), self.approved)
         self.assertNotIn('saved default image was', self.typed(again).stdout)  # nothing is replaced again
+
+    def saved_cap(self):
+        return json.loads((Path(self.environment['PI_LAB_CONFIG_DIR']) / 'endpoint.json').read_text())['max_tokens']
+
+    def test_the_lines_for_a_model_that_thinks_save_the_larger_cap_and_need_no_yes(self):
+        self.start()
+        self.assertNotIn('--yes', self.think)
+        self.typed(self.think)  # no terminal here: the approval that env save recorded has to be enough
+        self.assertEqual(self.saved_cap(), 10240)
+        self.assertEqual(self.confirmed(self.values['SESSION_ID']), (0, 'ready'))
+        self.delegate()
 
 
 class SkillPageWithoutContext(SkillPageCommands):
-    reports_context = False  # quickstart stops with context-unknown, and the page's env save block follows
+    reports_context = False  # both ways stop with context-unknown, and the page's env save line takes both numbers
+
+    def save_with_numbers(self):
+        self.assertIn('`--context-window NUMBER --max-tokens NUMBER`', self.PAGE)
+        line = self.save.replace(' --max-tokens 10240', ' --context-window 32768 --max-tokens 10240')
+        self.assertNotEqual(line, self.save)
+        self.typed(line)
+        self.typed(self.approved)
+        self.assertEqual(self.confirmed(self.values['SESSION_ID']), (0, 'ready'))
+        self.delegate()
 
     def test_the_blocks_set_the_server_up_and_delegate_a_task(self):
         self.start()
         stopped = self.typed(self.quick, code=2)
         self.assertIn('[context-unknown]', stopped.stderr)
-        self.typed(self.save)
-        self.typed(self.quick)
-        self.assertEqual(self.confirmed(self.values['SESSION_ID']), (0, 'ready'))
-        self.delegate()
+        self.save_with_numbers()
+
+    def test_the_lines_for_a_model_that_thinks_save_the_larger_cap_and_need_no_yes(self):
+        self.start()
+        stopped = self.typed(self.think, code=2)
+        self.assertIn('context-unknown', stopped.stdout)
+        self.save_with_numbers()
+        self.assertEqual(self.saved_cap(), 10240)
 
 
 class RecipeCommands(Machine):
