@@ -150,10 +150,11 @@ The attribution `model` does not prove that the model or the task is at fault. T
   `agents[].process.segments[].evidence.unsuccessful_messages`. A person raises the reply cap: [A reply is cut](TROUBLESHOOTING.md#a-reply-is-cut-at-the-reply-cap).
 - **A refused container.** When Docker refuses to start the container of one agent stage or check (`docker run`
   exit code 125), the verdict can be `agent_incomplete` or `check_failed` with attribution `model`; 4.11.0 does the
-  same. In `result.json`, the row of that stage in `agents[]` or `checks[]` then has `process.exit_code` 125 and no
-  `process.container_state`, and the stage's `stderr.log` (of an agent: in its `segments/` folder) holds Docker's
-  message. A person fixes Docker; then start again with the same model. A check command that itself exits with 125 has
-  a `container_state`.
+  same. In `result.json`, the row of that stage in `agents[]` or `checks[]` then has `process.exit_code` 125, and the
+  stage's `stderr.log` (of an agent: in its `segments/` folder) holds Docker's message. `process.container_state` is
+  missing when Docker did not create the container. When Docker created it but could not start it,
+  `container_state.ExitCode` is not 125 and `container_state.Error` holds the message. A check command that itself exits
+  with 125 has `container_state.ExitCode` 125. A person fixes Docker; then start again with the same model.
 
 A stage that continues after an interrupt has the outcome of the continued run, for example `pass_recovered`. When the
 interrupt stopped the agent and no continuation follows, the outcome is `cancelled`, unless an earlier row of the

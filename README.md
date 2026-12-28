@@ -59,9 +59,9 @@ cd pi-agent-test-env
 python3 skill/scripts/pi_lab.py quickstart --base-url http://host.docker.internal:8000/v1
 ```
 
-**Does your model think before it answers?** Run these two commands instead. `quickstart` alone saves a limit of 4,096 tokens
-per reply (less for a context window under 32,768), and a reply that reaches it makes the run `FAIL`. First load the model
-with a context window of at least 32,768 tokens:
+**Does your model think before it answers?** Run these two commands in place of the last line above. If you don't know, start
+with the one command. `quickstart` alone saves a limit of 4,096 tokens per reply (less for a context window under 32,768),
+and a reply that reaches it makes the run `FAIL`. First load the model with a context window of at least 32,768 tokens:
 
 ```bash
 python3 skill/scripts/pi_lab.py env save --base-url http://host.docker.internal:8000/v1 --model MODEL_ID --max-tokens 10240
@@ -139,7 +139,7 @@ python3 skill/scripts/pi_lab.py doctor
 | `endpoint-unreachable`, `base-url-loopback` | Use `host.docker.internal`, not `localhost`. On Linux the server must also listen on [an address that containers reach](skill/references/MODEL-SERVERS.md#from-a-container-to-the-server). `doctor` asks from your machine only; `preflight` asks from a container. |
 | `model-not-found`, `context-unknown`, or several models are listed | Name one of the listed models with `--model`. If the server does not tell its context size, [save it yourself](skill/references/TROUBLESHOOTING.md#context-window-too-small), then run `quickstart` without options. |
 | `missing-session`, `environment-needs-session` (exit code 2), `environment-needs-confirmation` (11 from `delegate` and `quickstart`, else 2) | This terminal does not know that you confirmed the server. Run the `export` line again. If you have none, because the quickstart did not pass, run `quickstart` without options: it asks you again, and prints the line when it passes. |
-| `stage ... ended the run (completed)`, even with `the checks passed` | Probably a cut reply. `grep '"length"' RUN/result.json` shows it (`RUN` is the folder in the `Remedy:` line). Then [save a larger reply cap](skill/references/TROUBLESHOOTING.md#a-reply-is-cut-at-the-reply-cap). |
+| `stage ... ended the run (completed)`, even with `the checks passed` | Probably a cut reply. `grep '"length"' RUN/result.json` shows it (`RUN` is the folder in the `Remedy:` line). Then [save a larger reply cap](skill/references/TROUBLESHOOTING.md#a-reply-is-cut-at-the-reply-cap). If it finds nothing, see the next row. |
 | `FAIL` in `smoke`, the demo or your task | If the model made no proper tool calls in `smoke`, turn them on in the server or take [another model](skill/references/TROUBLESHOOTING.md#the-model-makes-no-tool-calls). If the check of the demo or your task failed, read the logs in `check-1-acceptance/` of the run directory. |
 
 All codes: [Troubleshooting guide](skill/references/TROUBLESHOOTING.md).
