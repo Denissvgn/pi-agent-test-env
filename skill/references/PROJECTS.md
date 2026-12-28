@@ -145,7 +145,8 @@ host (the Docker version and platform gates), environment (`env discover`, `env 
 release or the one of `--pi-version`, under the name `pi-agent-tests:core-RELEASE`,
 profile core, the native platform and `assets/resources/low-impact.json`),
 preflight, smoke and run. The newest reviewed release, 1.12.0, is the qualified one
-([SUPPORT.md](SUPPORT.md#pi-releases)). Each step
+([SUPPORT.md](SUPPORT.md#pi-releases)). A model that thinks before it answers needs a larger
+reply cap than quickstart saves: [A reply is cut at the reply cap](TROUBLESHOOTING.md#a-reply-is-cut-at-the-reply-cap). Each step
 runs the existing command in the same process. The first step that fails ends the command
 with that step's exit code, reason and remedy: 10 with no saved environment and no
 `--base-url`, 2 when the server lists several models and `--model` is missing, 3 when the

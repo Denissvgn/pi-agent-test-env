@@ -221,6 +221,8 @@ engine: `docker-remote` means the daemon is on another host, and
 the `docker` group and log in again, or use rootless Docker). Do not mount the Docker
 socket into a container to work around either.
 
+For a model that thinks before it answers, give `env save` a larger reply cap too: [A reply is cut at the reply cap](#a-reply-is-cut-at-the-reply-cap).
+
 ## A busy lock
 
 **What you see.** `host-admission-busy` (exit 2), or `run-busy` from `runs prune`,
