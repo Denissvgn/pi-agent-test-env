@@ -1,9 +1,14 @@
 """Frozen native harness contracts; these fixtures never launch Docker or a model."""
+import contextlib
 import importlib.util
+import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -15,6 +20,64 @@ import experiments
 import pi_lab as lab
 import release_contracts
 import secret_store
+
+
+class BatchCopyReportingTests(unittest.TestCase):
+    def test_batch_and_cli_report_only_actionable_copy_output(self):
+        release = release_contracts.RELEASES[-1]
+        batch = next(row for row in qualification.matrix([release]) if row['kind'] == 'coding')
+        manifest = {'images': {'core-' + release: {'id': 'sha256:' + 'a' * 64}}}
+        endpoint = {'base_url': 'http://example.invalid/v1', 'model': 'fixture-model',
+                    'api_key_env': 'TEST_API_KEY', 'context_window': 32768, 'max_tokens': 1024}
+
+        def add_excluded_file(definition, folder):
+            excluded = folder / 'case0' / 'project' / 'node_modules'
+            excluded.mkdir()
+            (excluded / 'example.txt').write_text('excluded')
+            return definition
+
+        for transform in (None, add_excluded_file):
+            with self.subTest(nonempty=transform is not None), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                qualification.controls.atomic(root / 'worker.json', qualification.WORKER)
+                authority = SimpleNamespace(endpoint=endpoint, config={}, write=lambda: None)
+                with mock.patch.dict(lab.OUTPUT, format='text'), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    folder, experiment = qualification.definition(root, batch, manifest, authority, transform=transform)
+
+                cli_experiment = root / 'cli-experiment'
+                command = [sys.executable, str(lab.ROOT / 'scripts' / 'pi_lab.py'), 'experiment-prepare',
+                           '--definition', str(folder / 'definition.json'), '--endpoint', str(folder / 'endpoint.json'),
+                           '--experiment-dir', str(cli_experiment)]
+                environment = {'HOME': str(root), 'PATH': os.defpath, 'PYTHONDONTWRITEBYTECODE': '1'}
+                cli = subprocess.run(command, cwd=root, env=environment, capture_output=True, text=True, timeout=30)
+                self.assertEqual(cli.returncode, 0, cli.stderr)
+                self.assertEqual(json.loads(cli.stdout)['planned'], batch['cells'])
+                self.assertEqual(cli.stderr, stderr.getvalue())
+                if transform is None:
+                    self.assertEqual(cli.stderr, '')
+                else:
+                    line, = cli.stderr.splitlines()
+                    self.assertIn('Snapshot: skipped 1 path (1 excluded name)', line)
+                    self.assertNotIn(str(root), line)
+
+                original = folder / 'case0' / 'project'
+                files = ('SPEC.md', 'slug.py', 'tests/test_slug.py')
+                expected_bytes = sum(len((original / name).read_bytes()) for name in files)
+                expected_skipped = ['node_modules'] if transform is not None else []
+                for prepared in (experiment, cli_experiment):
+                    metadata, _ = experiments.verify(prepared, lab)
+                    source = prepared / 'inputs' / 'sources' / 'case0'
+                    copied = metadata['source_receipts']['case0']['copy']
+                    actual_paths = {path.relative_to(source).as_posix() for path in source.rglob('*') if path.is_file()}
+                    self.assertEqual(actual_paths, set(files))
+                    for name in files:
+                        self.assertEqual((source / name).read_bytes(), (original / name).read_bytes())
+                    self.assertEqual(copied, {'copied_bytes': expected_bytes, 'skipped': expected_skipped})
+
+                failed = subprocess.run(command, cwd=root, env=environment, capture_output=True, text=True, timeout=30)
+                self.assertEqual(failed.returncode, 2, failed.stderr)
+                self.assertIn('Experiment destination already exists', failed.stderr)
+                self.assertNotIn(str(root), failed.stderr)
 
 
 class QualificationTests(unittest.TestCase):
