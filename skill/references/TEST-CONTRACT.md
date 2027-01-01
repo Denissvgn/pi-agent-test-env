@@ -153,10 +153,28 @@ scoring, task_result, assistance and protected_inputs dimensions; summary.json i
 the progress/compatibility view. Unknown workspace, score and counts stay null.
 Finalization cannot overwrite a sealed failed result with a later success. Unsafe/
 unavailable evidence storage emits sanitized structured stderr with the attempt
-ID and no fallback project write. Run/smoke missing secrets return BLOCKED/2;
-doctor/secrets still use their specific exit-3 diagnostic convention. Full scorer
-and segment behavior is implemented; exact historical/native scope and current
-hardening gates are recorded separately in VALIDATION.md.
+ID and no fallback project write.
+
+| Phase or result | `run` and `smoke` exit | Recorded outcome |
+|---|---|---|
+| Argument or evidence destination refusal | 2 | Evidence-free `BLOCKED` document |
+| Prerequisite failure or launch refusal before any agent ran | 2 | `BLOCKED` |
+| Missing key for an explicit endpoint | 3 | `BLOCKED` with `missing-secret` |
+| Refusal after an agent ran, or a failed agent or check | 1 | `FAIL` |
+| Unexpected runner exception classified as internal | 70 | `BLOCKED` before any agent ran, `FAIL` after launch |
+| Evidence finalization failure | 2 | Evidence-free `BLOCKED` document |
+| Signal that stops a run in progress | 2 | `INTERRUPTED` |
+| Signal outside the run, including after the seal | 130 | Command interrupt. A completed run keeps its sealed result. |
+| Successful autonomous run | 0 | `PASS` |
+| Successful run with recovery or assistance | 1 | `RECOVERED` or `ASSISTED` |
+
+For new runs the result and verdict carry the same command exit as the JSON stderr
+failure, when emitted. `termination.process_exit_code` and stage process receipts
+preserve the observed child status separately. Sealed results with a dedicated
+command exit carry `infrastructure.command_failure` alongside the matching
+reason and error digest. Experiment readers derive the exit from this classification
+and continue to accept older records with their original stage-derived exit.
+The full precedence is in [EVALUATION-CONTRACT.md](EVALUATION-CONTRACT.md).
 
 ## Ordered protocol evidence
 

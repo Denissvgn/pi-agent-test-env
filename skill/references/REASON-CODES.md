@@ -35,11 +35,11 @@ and paste the output between the markers.
   not expect is `internal-error`. A class name is never a reason. For an
   `internal-error` that is not a `LabError` or `ControlError`,
   `infrastructure.error_class` holds the class name, and nothing else, in
-  `result.json`. On the terminal an unmapped `ValueError` or `OSError` prints
-  `BLOCKED [internal-error] (ValueError): message` with exit code 2, any other
-  unexpected class prints `INTERNAL [ClassName]: message` with exit code 70, and
-  an error that names its own code prints `BLOCKED [code]: message`; `runs prune` prints
-  `INCOMPLETE [prune-incomplete]: message` when it had begun.
+  `result.json`. On the terminal an unmapped `ValueError` or `OSError` keeps the
+  class after `[internal-error]`. Another unexpected class prints
+  `INTERNAL [ClassName]: message` with exit code 70. Other errors show their code,
+  as in `BLOCKED [code]: message` or `FAIL [code]: message` for a failed run after
+  launch. `runs prune` prints `INCOMPLETE [prune-incomplete]: message` when it had begun.
 
 With `--format json` (every command that has the option: `run`, `smoke`, `preflight`,
 `doctor`, `ensure-image`, `env`, `status`, `delegate`, `quickstart`, `diff`, `apply`,
@@ -53,6 +53,9 @@ its `document_type` names it (`run_result`, `preflight_report`, `doctor_report`,
 `run` checks its command line before it takes the host lease and refuses a mistake with
 exit code 2 and the code of its cause, without a run directory; the stdout document is
 then the failure document of a `run_result`. `status --watch` ends with the exit code of the sealed run.
+For a new `run` or `smoke` failure, the stderr failure object's `exit_code` agrees with the command exit and
+the corresponding `run_result`. The [durable outcome table](TEST-CONTRACT.md#durable-outcomes) covers the
+case of a command interrupted after its result was sealed.
 `diff` and `apply` take `--format json` too: stdout is then one document (`run_diff`,
 `run_apply`), also when the command fails after its options were accepted. In text
 format they print text only. `runs list`, `runs show` and `runs prune` do the same

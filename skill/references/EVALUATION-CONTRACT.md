@@ -126,17 +126,18 @@ Result `status` and CLI exit are derived in this order at finalization:
 | Condition | Status | Exit |
 |---|---|---|
 | Explicit user cancellation (including during scoring) | `INTERRUPTED` | 2 |
-| Infrastructure/preparation prevents any planned agent launch | `BLOCKED` | 2 |
-| Infrastructure fails after launch; termination other than completed; invocation invalid/not_started; protected inputs changed/unknown; scoring other than completed; task fail/partial/unknown | `FAIL` | 1 |
+| Infrastructure/preparation prevents any planned agent launch | `BLOCKED` | 2, or 3 for a missing key or 70 for an unexpected runner exception |
+| Infrastructure fails after launch; termination other than completed; invocation invalid/not_started; protected inputs changed/unknown; scoring other than completed; task fail/partial/unknown | `FAIL` | 1, or 70 for an unexpected runner exception |
 | All remaining gates pass, invocation recovered | `RECOVERED` | 1 |
 | All remaining gates pass, assistance assisted | `ASSISTED` | 1 |
 | Infrastructure ready, every planned invocation verified, completed normally, autonomous, inputs unchanged, scoring completed and task pass | `PASS` | 0 |
 
 `RECOVERED`/`ASSISTED` deliberately return 1 so consumers treating zero as a clean
 autonomous success cannot accidentally accept assisted results. A retry may earn
-its own PASS/0 but cannot change the primary outcome or denominator. Worker
-timeout 124 and Pi's actual exits belong in segment/process records, not in place
-of the orchestration exit. A command-only check can satisfy mechanical schema-1
+its own PASS/0 but cannot change the primary outcome or denominator. Result and
+verdict `exit_code` carry the orchestration exit. Segment and process records
+carry child statuses such as worker timeout 124 and Pi's actual exit code.
+A command-only check can satisfy mechanical schema-1
 acceptance with exit 0 under a declared scorer adapter, but has null score/test
 counts and cannot supply numeric quality or test-discovery claims.
 
@@ -199,10 +200,10 @@ Precedence, first match wins:
 A failed record that no row names is `infrastructure_fault` with the reason
 `unclassified`: an unknown failure is never attributed to the model.
 
-Rows 2 to 6 share the runs that stop before any agent stage. Such a run keeps
-status `BLOCKED` and exit 2 whatever its outcome: a failed endpoint preflight is
-an endpoint outcome and a failed setup command is `setup_failed`, each with exit
-code 2 in the verdict. `blocked` is the rest, with a preflight that answered
+Rows 2 to 6 cover runs that can stop before any agent stage. Such a run keeps
+status `BLOCKED` and uses the exit in the finalization table. A failed endpoint
+preflight and a failed setup command each have exit 2, with an endpoint outcome
+and `setup_failed` respectively. `blocked` is the rest, with a preflight that answered
 `model-not-found` or `context-too-small`: the server answered, so the endpoint
 file or the loaded model has to change. Its phase is taken from
 `infrastructure.phase`: `image`, `preflight` and `setup` keep their name and
@@ -282,11 +283,11 @@ or cleanup state that cannot be trusted is `experiment-state-unsafe`; all three 
 code, is `internal-error`. A class name is never recorded as a reason. For an
 `internal-error` that is not a `LabError` or `ControlError` the record also carries
 `infrastructure.error_class`, the class name alone and never a message, so that a bug
-report still says what was raised. The terminal line keeps the class too: a
-`ValueError` or `OSError` that the runner did not map prints
-`BLOCKED [internal-error] (ValueError): message` with exit code 2, any other
-unexpected class prints `INTERNAL [ClassName]: message` with exit code 70, and an error
-that names its own code prints `BLOCKED [code]: message` with no class.
+report still says what was raised. The terminal line for an unmapped `ValueError`
+or `OSError` keeps the class after `[internal-error]`. Another unexpected class
+prints `INTERNAL [ClassName]: message` with exit code 70. An error that names its
+own code prints that code with the outcome, as in `BLOCKED [code]: message` before
+launch or `FAIL [code]: message` after an agent ran.
 Records of earlier releases, which hold class names as reasons, are still read as
 described above. The endpoint reasons are marked `endpoint` in the table but are not
 attributed through this section, because row 4 names them before row 2 applies. For a

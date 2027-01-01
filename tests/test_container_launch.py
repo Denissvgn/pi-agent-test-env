@@ -195,6 +195,13 @@ class ContainerLaunchTests(unittest.TestCase):
         self.assert_next_admitted(agents=2)
         self.assertEqual([json.loads(entry.read_text())['status'] for entry in entries], ['released', 'released'])
 
+    def test_an_agent_launch_refusal_in_text_keeps_dockers_exit_separate(self):
+        self.common[-1] = 'text'
+        completed, result, _, _ = self.execute({'dev': 'refused'})
+        self.assertIn('BLOCKED [docker-error] phase=agent', completed.stderr)
+        self.assertEqual((completed.returncode, result['verdict']['exit_code'],
+                          result['termination']['process_exit_code']), (2, 2, 125))
+
     def test_standalone_preflight_uses_the_docker_reason(self):
         self.environment['FAKE_DOCKER_STAGE_OUTCOMES'] = '{"preflight":"created-exit1"}'
         completed = self.cli('preflight', '--endpoint', 'endpoint.json', *self.common)

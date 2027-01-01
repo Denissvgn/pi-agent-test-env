@@ -569,11 +569,12 @@ def sealed_result(root,intent):
         or not isinstance(value['termination'].get('reason'),str)):
         raise ExperimentStateError('Malformed sealed attempt termination/infrastructure')
     try:
-        derived=outcomes.status(value)
         rows=value['agents']+value['checks']
         valid_rows=isinstance(value['agents'],list) and isinstance(value['checks'],list) and all(
             isinstance(row,dict) and isinstance(row.get('process'),dict) for row in rows)
+        derived=outcomes.status(value)
     except (KeyError,TypeError):raise ExperimentStateError('Malformed sealed attempt result') from None
+    except ValueError:derived=None
     if not valid_rows or type(value.get('exit_code')) is not int or derived!=(value['status'],value['exit_code']):raise ExperimentStateError('Inconsistent sealed attempt outcome')
     return value
 

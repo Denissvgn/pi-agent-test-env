@@ -2687,6 +2687,15 @@ def require_profile_admitted(profile: dict, release: str) -> None:
     except ValueError as exc: raise LabError(str(exc), 'unsupported-agent-profile') from exc
 
 
+def run_failure_without_result(record, exc, phase):
+    """Report a command failure when this invocation cannot return a sealed result."""
+    failure = classify_failure(exc, phase)
+    code = _print_failure(exc, failure)
+    emit_document(outcomes.fallback(record, phase, failure['reason'], status=failure['status'], exit_code=code),
+                  indent=None)
+    return code
+
+
 @secret_store.diagnostic_scope()
 def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity=None):
     """Run under ordinary admission or an explicitly bound existing native lease.
@@ -2703,13 +2712,10 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
     initial=copy.deepcopy(initial_record) if initial_record is not None else outcomes.initial()
     try:attempt=outcomes.Attempt(args,initial)
     except (OSError,ValueError,controls.ControlError) as exc:
-        report=outcomes.fallback(initial,'evidence_destination','evidence_destination_unavailable')
-        emit_failure(LabError(str(exc),'evidence_destination_unavailable'),phase='evidence_destination')
-        emit_document(report,indent=None)
-        return 2
+        return run_failure_without_result(initial, LabError(str(exc), 'evidence_destination_unavailable'),
+                                          'evidence_destination')
     failure = None
-    internal_error = False
-    process_code = None
+    held_by = ''
     args._attempt_root=attempt.root
     args._attempt_identity={k:attempt.record[k] for k in ('run_id','attempt_id')}
     import resources;resources.describe_holder(run_id=attempt.record['run_id'])
@@ -2717,14 +2723,18 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
     kept=None    # why a sealed pass without its proof could not be taken back
     def record_error(error):
         """Write into the record how the run ended early; the first error stays."""
-        nonlocal ended
+        nonlocal ended, failure, held_by
         if ended is not None or attempt.sealed is not None:return
         ended=error
         _observe_last_process(attempt)
         private=getattr(args,'_parallel_session',None)
         if not isinstance(error,KeyboardInterrupt):
             secret_store.remember_secrets(getattr(args, '_application_values', ()))
-            attempt.fail(error)
+            failure = classify_failure(error, attempt.record['infrastructure']['phase'])
+            # These command-level errors have dedicated exits. Other refusals use the sealed run outcome.
+            command_failure = failure['reason'] if failure['exit_code'] in (EXIT_NEEDS_SECRET, 70) else None
+            attempt.fail(error, command_failure=command_failure)
+            held_by = _busy_holder(attempt.record['infrastructure'], error)
         elif private is not None and private.owner_lost and not private.cancelled:
             attempt.record['controller_interruption']={'kind':'controller_lost','scope':'private admission owner channel closed'}
             attempt.record['infrastructure'].update(status='failed',reason='controller_lost')
@@ -2792,7 +2802,6 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
             emit_document(attempt.finalize(),ensure_ascii=False)
             raise
         record_error(exc)
-        if kept is None and isinstance(ended,Exception):failure=ended
         if (attempt.sealed is None and isinstance(ended,KeyboardInterrupt) and not attempt.record.get('controller_interruption')
                 and getattr(args,'score_after_cancel',False) and attempt.record['scoring']['status']=='skipped'):
             try:
@@ -2805,40 +2814,27 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
     except Exception as exc:
         if attempt.sealed is not None and ended is None and kept is None:
             # Complete, with its proof, so its files stay as they are; the lease failed after it.
-            code=emit_failure(exc,phase='admission')
-            emit_document(outcomes.fallback(attempt.record,'admission',outcomes.failure_fields(exc,admission_diagnostic(exc))['reason']),indent=None)
-            return code
+            return run_failure_without_result(attempt.record, exc, 'admission')
         record_error(exc)
-        if kept is None:failure=exc
     if kept is not None:
-        emit_failure(LabError('The run is no pass, whatever its result.json says: its owner proof could not be published, and the result '
-                              f'could not be taken back. Later runs under its lease are refused. Run: {printable(str(attempt.root))}',
-                              'evidence_finalization_failed'),
-                     phase='finalization')
-        emit_document(outcomes.fallback(attempt.record,'finalization','evidence_finalization_failed'),indent=None)
-        return 2
-    if failure is not None:
-        held_by=_busy_holder(attempt.record['infrastructure'],failure)
-        terminal = {}
-        if isinstance(failure, ContainerStartError):
-            status, exit_code = outcomes.status(attempt.record)
-            terminal = {'outcome': status, 'exit_code': exit_code}
-        code = emit_failure(failure, phase=attempt.record['infrastructure']['phase'], held_by=held_by, **terminal)
-        internal_error = code == 70
-        process_code = EXIT_NEEDS_SECRET if code == EXIT_NEEDS_SECRET else None
+        return run_failure_without_result(attempt.record, LabError(
+            'The run is no pass, whatever its result.json says: its owner proof could not be published, and the result '
+            f'could not be taken back. Later runs under its lease are refused. Run: {printable(str(attempt.root))}',
+            'evidence_finalization_failed'), 'finalization')
     try:report=attempt.finalize()
     except (OSError,ValueError,controls.ControlError) as exc:
-        report=outcomes.fallback(attempt.record,'finalization','evidence_finalization_failed')
-        emit_failure(LabError(str(exc),'evidence_finalization_failed'),phase='finalization')
-        emit_document(report,indent=None)
-        return 2
+        return run_failure_without_result(attempt.record, LabError(str(exc), 'evidence_finalization_failed'),
+                                          'finalization')
+    if failure is not None:
+        failure['exit_code'] = report['exit_code']
+        if failure['kind'] == 'blocked':
+            failure['status'] = report['status']
+        _print_failure(ended, failure, held_by=held_by)
     if not json_output() and not getattr(args,'_wrapped_run',False):
         for line in reply_diagnostics.text_lines(report,reply_diagnostics.findings(report)):
             note(line)
     emit_document(report,ensure_ascii=False)
-    if internal_error:
-        return 70
-    return process_code if process_code is not None else report['exit_code']
+    return report['exit_code']
 
 
 def _observe_last_process(attempt):
@@ -5068,7 +5064,7 @@ def classify_failure(exc, phase=None) -> dict:
             failure.update(phase=exc.phase, launch={'stage': exc.stage, 'process': exc.process})
         return failure
     # An unexpected exception keeps its class name on the terminal; the saved record keeps a code.
-    return {'kind': 'internal', 'status': 'INTERNAL', 'exit_code': 70, 'reason': reasons.INTERNAL_ERROR, 'phase': None,
+    return {'kind': 'internal', 'status': 'INTERNAL', 'exit_code': 70, 'reason': reasons.INTERNAL_ERROR, 'phase': phase,
             'message': str(exc), 'remedy': reasons.remedy(reasons.INTERNAL_ERROR), 'class': type(exc).__name__}
 
 
@@ -5083,14 +5079,18 @@ def emit_failure(exc, *, phase=None, held_by='', outcome=None, exit_code=None):
     Text: the BLOCKED or INTERNAL line and its remedy on stderr. JSON: one object on stderr.
     A note about a command that ends otherwise gives `outcome` and `exit_code`, the status and the exit code
     the command ends with: the line and the object carry them in place of the failure's own."""
+    failure = classify_failure(exc, phase)
+    if exit_code is not None:
+        failure = {**failure, 'status': outcome or failure['status'], 'exit_code': exit_code}
+    return _print_failure(exc, failure, held_by=held_by)
+
+
+def _print_failure(exc, failure, *, held_by=''):
     redactor = application_credentials.Redactor(secret_store.diagnostic_secrets())
 
     def sanitize(text):
         return failure_text(text, redactor)
 
-    failure = classify_failure(exc, phase)
-    if exit_code is not None:
-        failure = {**failure, 'status': outcome or failure['status'], 'exit_code': exit_code}
     if json_output():
         if failure['kind'] == 'admission':
             held_by = _busy_holder({**failure['diagnostic'], 'error_digest': outcomes.error_digest(exc)}, exc)
@@ -5142,8 +5142,8 @@ def failure_document(op: str, failure: dict) -> dict | None:
     redactor = application_credentials.Redactor(secret_store.diagnostic_secrets())
     if kind == 'run_result':
         # The same record as an evidence-free run result: status, reason and exit code of the failure.
-        document = outcomes.fallback(outcomes.initial(), 'command', failure['reason'])
-        document.update(status=failure['status'], exit_code=failure['exit_code'])
+        document = outcomes.fallback(outcomes.initial(), 'command', failure['reason'],
+                                     status=failure['status'], exit_code=failure['exit_code'])
         return redactor.value(document)
     document = {'schema': 1, 'document_type': kind, 'status': failure['status'],
                 'reason': failure['reason'], 'remedy': failure['remedy'] or None,

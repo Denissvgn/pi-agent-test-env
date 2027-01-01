@@ -92,13 +92,18 @@ code.
 | 70 | Internal error of the runner. | Stop and report it. Do not change the model or options to get past it. |
 | 130 | A signal stopped `ensure-image`, `doctor`, `preflight`, `cleanup` or `leftovers`, or arrived when a `run` was already complete. | Stop. The document, where there is one, has `status` `INTERRUPTED`; the one of a complete `run` has its result and its own `exit_code`. |
 
-A run that is signalled during a stage exits 2, not 130: its `status` is `INTERRUPTED`, its `verdict` is `cancelled`
-with attribution `operator`, and the exit code of the stage process is `termination.process_exit_code` (130).
+A run that is signalled during a stage exits 2 with `status` `INTERRUPTED` and `verdict.outcome` `cancelled`
+with attribution `operator`. The stage's exit 130 is recorded in `termination.process_exit_code`.
 Codes 10 to 12 come from `env status`, `quickstart` and `delegate`; `run`, `smoke` and `preflight` report the same
-states with their reason and exit 2. A run that is refused or blocked before its stages is `BLOCKED` with exit 2: an
-invalid plan, a refused network mode, a results directory that cannot be written, a missing Docker, or a busy lease. A
-missing key is exit 3 for `run` and `smoke` too, although `exit_code` in their document and `verdict` says 2: go by the
-exit code of the process. With the saved environment they report a missing key as `environment-broken` and exit 2.
+states with their reason and exit 2. Invalid plans, refused networking, unavailable evidence destinations, missing
+Docker and busy leases give `BLOCKED` and exit 2. A missing key for an explicit endpoint gives `BLOCKED` and exit 3.
+With a saved environment it gives `environment-broken` and exit 2.
+
+For `run` and `smoke`, the result's `exit_code`, `verdict.exit_code` when sealed, and the stderr failure object's
+`exit_code` when emitted match the command exit. An `INTERNAL` diagnostic can accompany a `BLOCKED` or `FAIL` run
+result with exit 70. When a signal stops the command after sealing, exit 130 describes the interrupt and the sealed
+document describes the completed run. Older results retain their recorded exit codes. The stage and Docker process
+codes remain in their receipts and `termination.process_exit_code` when observed.
 
 ## Verdict
 

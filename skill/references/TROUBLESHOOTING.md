@@ -1,8 +1,9 @@
 # Troubleshooting
 
-Find the code first. A blocked or failed command prints `BLOCKED [code]: message`
-or `INTERNAL [ClassName]: message`; a command run with `--format json` (for example `doctor --format json`) prints the object that carries the
-same code in `reason`. The message is for people and may change; the code does not.
+Find the code first. A blocked or failed command can print `BLOCKED [code]: message`,
+`FAIL [code]: message` or `INTERNAL [ClassName]: message`. With `--format json`,
+read `reason` in the failure object or the reason field in the command's document.
+The code is stable across changes to the message.
 The first table lists every code with its attribution (who has to act), meaning and
 default remedy. The sections after it cover the situations that the table alone does
 not explain. `pi_lab.py` stands for `python3 "$SKILL_DIR/scripts/pi_lab.py"`.
