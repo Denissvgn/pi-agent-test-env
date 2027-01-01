@@ -75,8 +75,8 @@ def register(subparsers):
     parser.add_argument('--host-gateway', action='store_true',
                         help='Map host.docker.internal to host-gateway on Linux (default: no extra host mapping)')
     parser.add_argument('--network', default='bridge',
-                        help='Select container networking (default: %(default)s). Use none, endpoint-only via the '
-                             'model relay, or an existing Docker network.')
+                        help='Select container networking (default: %(default)s). Use none, endpoint-only (experimental) '
+                             'via the model relay, or an existing Docker network.')
     parser.add_argument('--exclude', action='append', default=[],
                         help='Exclude an additional name glob from the project snapshot. Repeatable '
                              '(default: built-in exclusions only).')

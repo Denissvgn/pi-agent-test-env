@@ -79,6 +79,20 @@ class CommandHelpTests(unittest.TestCase):
         self.assertIn('No reviewed Pi release accepts a numeric budget.',
                       ' '.join(env_commands['save'].format_help().split()))
 
+    def test_only_the_endpoint_only_network_value_is_marked_experimental(self):
+        for name in ('preflight', 'smoke', 'run', 'delegate'):
+            with self.subTest(command=name):
+                _, help_text = _action_and_help((name,), '--network')
+                self.assertIn('(default: bridge). Use none, endpoint-only (experimental) '
+                              'via the model relay, or an existing Docker network.', help_text)
+                self.assertEqual(help_text.lower().count('experimental'), 1)
+
+    def test_run_help_marks_the_run_budget_options_experimental(self):
+        for option in ('--max-turns', '--max-total-tokens', '--agent-timeout-seconds'):
+            with self.subTest(option=option):
+                _, help_text = _action_and_help(('run',), option)
+                self.assertIn('Experimental.', help_text)
+
 
 NO_VALUE = 'the parser default is None or empty, and the text names what the code does instead'
 HOST_VALUE = 'the parser default is computed from the host or resource policy at run time'

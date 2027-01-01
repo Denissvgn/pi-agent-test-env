@@ -4552,7 +4552,7 @@ def parser():
             q.add_argument('--endpoint', help='Use this endpoint JSON for direct inference (default: saved, session-confirmed environment)')
             q.add_argument('--session', help='Use this session for environment confirmation (default: PI_LAB_SESSION)')
             q.add_argument('--network', default='bridge',
-                           help='Select container networking (default: %(default)s). Use none, endpoint-only '
+                           help='Select container networking (default: %(default)s). Use none, endpoint-only (experimental) '
                                 'via the model relay, or an existing Docker network.')
             q.add_argument('--allow-host-network', action='store_true',
                            help='Permit host or container:<id> networking (default: refuse both)')
@@ -4577,11 +4577,11 @@ def parser():
                 q.add_argument('--compiled-plan',
                                help='Run this frozen application plan.json (default: unset). Use --project with an isolated workspace.')
                 q.add_argument('--max-turns', type=int,
-                               help='Set every agent stage turn ceiling to 1–100 (default: keep plan values)')
+                               help='Experimental. Set every agent stage turn ceiling to 1–100 (default: keep plan values)')
                 q.add_argument('--max-total-tokens', type=int,
-                               help='Set every agent stage token ceiling to 1–10000000 (default: keep plan values)')
+                               help='Experimental. Set every agent stage token ceiling to 1–10000000 (default: keep plan values)')
                 q.add_argument('--agent-timeout-seconds', type=int,
-                               help='Set every agent stage timeout to 1–3600 seconds (default: keep plan values)')
+                               help='Experimental. Set every agent stage timeout to 1–3600 seconds (default: keep plan values)')
             q.add_argument('--in-place', action='store_true',
                            help='Run against the original project files (default: use an isolated copy)'
                            if name == 'run' else 'Request an in-place workspace (default: off). Smoke always makes a fresh workspace.')
