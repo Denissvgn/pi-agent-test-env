@@ -671,7 +671,16 @@ class IgnoredSigintEntryPointTests(unittest.TestCase):
                     # pi_lab.py: cli() owns the interrupt path and returns 130.
                     self.assertEqual(install + 1, statements.index('sys.exit(cli())'))
                     body = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'cli')
-                    self.assertTrue(ast.unparse(body.body[0]).startswith('OUTPUT.update('))
+                    entry_point = f'{path.name}:cli()'
+                    decorators = [ast.unparse(decorator) for decorator in body.decorator_list]
+                    self.assertEqual(decorators, ['secret_store.diagnostic_scope()'],
+                                     f'{entry_point} must use only @secret_store.diagnostic_scope() '
+                                     'before entering the interrupt-protected body')
+                    first = body.body[0]
+                    self.assertTrue(isinstance(first, ast.Expr) and isinstance(first.value, ast.Call)
+                                    and ast.unparse(first.value.func) == 'OUTPUT.update',
+                                    f'{entry_point} must start with an OUTPUT.update(...) call before the '
+                                    f'interrupt try block, found {ast.unparse(first)!r}')
                     self.assertIsInstance(body.body[1], ast.Try)
                     exit_text = 'return 130'
                 else:
