@@ -833,25 +833,62 @@ class ReadmeQuickstart(Machine):
         self.run_recipe('my-model')
 
 
+MODEL_SERVERS_PAGE = (SKILL / 'references' / 'MODEL-SERVERS.md').read_text()
+RECIPE_SETUP, RECIPE_SERVED = page_blocks(MODEL_SERVERS_PAGE, '## Recipes')[:2]
+
+
+def recipe_script(port, *, keyless):
+    once = RECIPE_SETUP.replace('/path/to/the/skill', str(SKILL))
+    # A person types the key at the hidden prompt; here it comes on standard input.
+    stored = '' if keyless else f"secrets set PI_API_KEY --stdin <<'END'\n{KEY}\nEND\n"
+    once = re.sub(r'^python3 .* secrets set PI_API_KEY\n', lambda match: stored and
+                  match[0].replace('secrets set PI_API_KEY\n', stored), once, flags=re.MULTILINE)
+    served = RECIPE_SERVED.replace('PORT', str(port)).replace('MODEL_ID', 'my-model')
+    if keyless:
+        served = served.replace('--max-tokens 10240', '--max-tokens 10240 --no-auth')
+    # Keep the test's status query in the AND list so it cannot hide a failed preflight.
+    return once + served.rstrip() + ' &&\npython3 "$SKILL_DIR/scripts/pi_lab.py" env status --no-check\n'
+
+
+class RecipePreflightFailure(unittest.TestCase):
+    def test_preflight_failure_stops_the_recipe_and_status_in_both_authentication_modes(self):
+        for keyless in (False, True):
+            with self.subTest(keyless=keyless), tempfile.TemporaryDirectory() as directory:
+                top = Path(directory)
+                python = top / 'python3'
+                python.write_text(r'''#!/bin/sh
+case "$2" in
+    env) command="env $3";;
+    *) command=$2;;
+esac
+printf '%s\n' "$command" >> calls
+case "$command" in
+    'env new-session') printf '%s\n' pl-00000000000000aa;;
+    preflight) exit 23;;
+    'env status') printf '\n{"state":"ready"}\n';;
+esac
+''')
+                python.chmod(0o755)
+                done = subprocess.run(['/bin/sh', '-ec', recipe_script(8000, keyless=keyless)], cwd=top,
+                                      env={'PATH': str(top), 'HOME': str(top)}, capture_output=True, text=True,
+                                      timeout=120)
+                calls = (top / 'calls').read_text().splitlines()
+                expected = ['ensure-image', 'env new-session']
+                if not keyless:
+                    expected.append('secrets')
+                expected.extend(['env discover', 'env save', 'preflight'])
+                self.assertEqual((done.returncode, calls), (23, expected), done.stdout + done.stderr)
+
+
 class RecipeCommands(Machine):
     """MODEL-SERVERS.md: the commands of the runner around a recipe. The stub stands where the recipe's server would;
     the server programs themselves (llama-server, vllm, ollama, lms) are not run."""
-    PAGE = (SKILL / 'references' / 'MODEL-SERVERS.md').read_text()
 
     def typed_from_top(self, keyless):
-        once, served = page_blocks(self.PAGE, '## Recipes')[:2]
-        self.assertIn(f'ensure-image --pi-version {NEWEST}\n', once)
-        once = once.replace('/path/to/the/skill', str(SKILL))
-        self.assertIn('secrets set PI_API_KEY\n', once)
-        # A person types the key at the hidden prompt; here it comes on standard input.
-        stored = '' if keyless else f"secrets set PI_API_KEY --stdin <<'END'\n{KEY}\nEND\n"
-        once = re.sub(r'^python3 .* secrets set PI_API_KEY\n', lambda match: stored and
-                      match[0].replace('secrets set PI_API_KEY\n', stored), once, flags=re.MULTILINE)
-        served = served.replace('PORT', str(self.port)).replace('MODEL_ID', 'my-model')
-        if keyless:
-            served = served.replace('--max-tokens 10240', '--max-tokens 10240 --no-auth')
+        self.assertIn(f'ensure-image --pi-version {NEWEST}\n', RECIPE_SETUP)
+        self.assertIn('secrets set PI_API_KEY\n', RECIPE_SETUP)
         del self.environment['PI_API_KEY']
-        done = self.shell(once + served + 'python3 "$SKILL_DIR/scripts/pi_lab.py" env status --no-check\n')
+        done = self.shell(recipe_script(self.port, keyless=keyless))
         self.assertEqual(json.loads(done.stdout[done.stdout.rindex('\n{') + 1:])['state'], 'ready')
         self.assertEqual(self.names(), {NAME + NEWEST: NEWEST})
         self.assertEqual(self.ran_on(), {NEWEST})
@@ -867,7 +904,7 @@ class RecipeCommands(Machine):
 
     def test_the_address_in_the_output_has_no_slash_at_its_end(self):
         """What the page says about the secret PI_BASE_URL of the CI example."""
-        self.assertIn('Store `PI_BASE_URL` without a slash at the end.', self.PAGE)
+        self.assertIn('Store `PI_BASE_URL` without a slash at the end.', MODEL_SERVERS_PAGE)
         given = f'http://127.0.0.1:{self.port}/v1/'
         self.pi('ensure-image', '--pi-version', NEWEST)
         done = self.pi('preflight', '--endpoint', str(SKILL / 'assets' / 'endpoint.example.json'),
