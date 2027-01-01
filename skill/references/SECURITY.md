@@ -43,6 +43,22 @@ network activity, not inference or all external routing. No automatic destinatio
 allowlist exists outside the `endpoint-only` network mode described below. Child
 outbox telemetry/acks remain untrusted observations.
 
+The Bash guard recognizes direct `python3 -c` and Python with a quoted here-document
+for simple reads of literal paths. Use `open(...).read()` or import `Path` from
+`pathlib` and use `read_text()` or `read_bytes()`. A snippet can print the data or
+copy it with `open(..., "w").write(...)`, `write_text()` or `write_bytes()`. File
+outputs and redirects must resolve into `/workspace` or the configured `TMPDIR`,
+and the stage's mount permissions still apply. The guard checks both the
+normalized path and the original spelling, following directory links before
+interpreting any parent components (`..`) that come after them. It checks a relative
+destination from the current directory, including after a literal `cd /path &&`.
+Use an absolute writable destination when the working directory is under `/opt`.
+Use `python3 -I` for `pathlib` imports so the working directory stays out of Python's
+import search path. Computed paths, unquoted here-documents, script files
+and more complex shell or Python expressions fall outside this check. They remain
+subject to the ordinary guard, which refuses opaque Python from a protected
+working directory.
+
 A default run mounts a copied project, not the original. Review snapshot omissions:
 the run prints one stderr line with the number of skipped paths by class, or none when
 there is nothing to count, and records them under `copy` in `summary.json`. The snapshot
