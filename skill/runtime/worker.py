@@ -946,7 +946,12 @@ def agent(config, task):
         resume.write_bytes(_application_read(task['resume_session'],32*1024*1024) if application else Path(task['resume_session']).read_bytes())
         args += ['--session',str(resume)]
     else:args += ['--session-id',task['session_id']]
-    p=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+    child_env=os.environ.copy()
+    if config.get('transient_retries'):
+        child_env['PI_LAB_PROVIDER_RETRY_LIMIT']=str(config['transient_retries'])
+    else:
+        child_env.pop('PI_LAB_PROVIDER_RETRY_LIMIT',None)
+    p=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True,env=child_env)
     cancelled=False
     interrupt_requested=False
     def stop_for_user(signum,frame):

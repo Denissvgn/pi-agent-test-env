@@ -305,6 +305,27 @@ must contain the SHA-256 of the frozen `manifest.json` as
 `freeze` makes no native call, so it also checks that the campaign still fits
 changed code before any collection.
 
+For reviewed Pi releases that support transient retries, the indexed campaign
+freezes one extra provider request per real direct saved, explicit or serial
+cell. This adds at most 12 requests per eligible release. Pi classifies the
+provider or transport error and uses the existing backoff within the original
+stage and collection deadlines. Endpoint preflight, health checks, gateway
+routes and the scripted fault lanes keep their own policies. At finish, the
+campaign recounts direct retries from the sealed primaries and their traces.
+An unreported token total on a replaced error stays unknown in the retained
+measurement. The direct oracle requires usage on all other responses and checks
+the sum of reported tokens and the actual turn count against the frozen caps.
+
+Run `python3 tests/scripted_direct_retries.py --pi /path/to/pi` with the newest
+reviewed Pi in an offline ARM64 environment that allows loopback. The fixture
+compares request counts, retry schedules, started replacements and assistant
+stops for clean, dropped-stream, timeout-response, permanent refusal and
+interruption cases. It checks the retry ceiling with delayed output and runs
+recovered traces through the direct primary and finish accounting checks.
+Live direct-route qualification requires a new approved
+campaign and its own evidence. Keep the approved manifest, direct endpoint
+settings, primary ledger, segment traces and any failed batch evidence together.
+
 Campaigns use the shared host lease and registry by default. When that registry
 is blocked by retained ownership or lacks headroom (the indexed campaign reserves
 up to 845 records of the 8,192 limit for one release and 1,676 for two), pass

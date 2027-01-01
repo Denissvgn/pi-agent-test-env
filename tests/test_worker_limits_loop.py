@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -65,6 +66,73 @@ class WorkerLimitsLoopTests(unittest.TestCase):
         self.assertEqual(ack['budget_revision'], 2)
         self.assertEqual(task['_budget_revision'], 2)
         self.assertEqual(task['max_turns'], 42)
+
+    def test_delayed_output_cannot_give_child_another_retry(self):
+        child = '''
+import { appendFileSync, existsSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+const [guardFile, marker, delaying] = process.argv.slice(1);
+let onStart;
+const {default: guard} = await import(guardFile);
+guard({on(event, callback) {
+    if (event === 'agent_start') onStart = callback;
+}});
+function dispatch(number) {
+    onStart();
+    appendFileSync(marker, String(number));
+}
+dispatch(0);
+console.log(JSON.stringify({type: 'auto_retry_start'}));
+dispatch(1);
+console.log(JSON.stringify({type: 'auto_retry_start'}));
+for (let i = 0; i < 200 && !existsSync(delaying); i++) await sleep(10);
+if (!existsSync(delaying)) process.exit(1);
+dispatch(2);
+'''
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            inbox = root / 'inbox'; inbox.mkdir()
+            outbox = root / 'outbox'; outbox.mkdir()
+            marker = root / 'requests'
+            delaying = root / 'output-delayed'
+            task = {'pi_release': '1.2.0', 'release_contract': release_contracts.identity('1.2.0'),
+                    'tools': ['read'], 'max_turns': 12, 'max_total_tokens': 128000, 'timeout_seconds': 10,
+                    'session_id': 'fixture', 'prompt': 'Reply with OK.', 'cwd': '.'}
+            endpoint = {'model': 'fixture-model', 'base_url': 'http://127.0.0.1:8080/v1',
+                        'context_window': 32768, 'max_tokens': 1024, 'transient_retries': 1}
+            command = ['node', '--input-type=module', '-e', child,
+                       (ROOT/'skill/runtime/workspace-boundary.mjs').as_uri(), str(marker), str(delaying)]
+
+            class DelayedOutput:
+                def __init__(self, stream):
+                    self.buffer = self
+                    self.stream = stream.buffer
+                    self.schedules = 0
+
+                def write(self, data):
+                    self.schedules += data.count(b'auto_retry_start')
+                    self.stream.write(data)
+
+                def flush(self):
+                    if self.schedules == 2 and not delaying.exists():
+                        delaying.touch()
+                        time.sleep(.5)
+                    self.stream.flush()
+
+            with (root / 'stdout').open('w+') as stdout, (root / 'stderr').open('w+') as stderr, \
+                 contextlib.redirect_stdout(DelayedOutput(stdout)), contextlib.redirect_stderr(stderr), \
+                 mock.patch.dict(os.environ, {'PI_CODING_AGENT_DIR': str(root / 'agent')}), \
+                 mock.patch.object(worker, 'execute', return_value='1.2.0'), \
+                 mock.patch.object(worker, 'select_cwd', return_value=str(root)), \
+                 mock.patch.object(worker, 'control_dirs', return_value=(inbox, outbox)), \
+                 mock.patch.object(worker, 'get_capabilities_manifest', return_value=''), \
+                 mock.patch.object(worker, 'agent_pi_arguments', return_value=command):
+                code = worker.agent(endpoint, task)
+            self.assertEqual(code, 124)
+            self.assertTrue(delaying.exists())
+            self.assertEqual(marker.read_text(), '01')
+            self.assertEqual((root / 'stdout').read_text().count('auto_retry_start'), 2)
+            self.assertIn('transient provider retry budget exhausted', (root / 'stderr').read_text())
 
 
 if __name__ == '__main__':

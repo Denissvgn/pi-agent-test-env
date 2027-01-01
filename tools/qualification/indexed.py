@@ -12,6 +12,7 @@ sys.path[:0]=[str(SKILL/'scripts'),str(SKILL/'runtime'),str(HERE)]
 import application_credentials,experiments,fixtures,indexed_contract,indexed_experiments
 import inference_catalog,parallel as predecessor,pi_contract,pi_lab as lab,pi_release,provenance,registry_lanes
 import release_contracts,resources,secret_store,service,stage_control as controls
+from evidence import analyze
 from tool_repetition import REPEATED_TOOL_CALL_LIMIT
 
 WORKER=predecessor.WORKER
@@ -20,6 +21,8 @@ CONCURRENCY={**copy.deepcopy(predecessor.CONCURRENCY),'scheduler':'parallel-tria
 # last is one direct run against a mode of service.py; an indexed profile carrying the field launches nothing.
 GUARD_CELLS=('repeated-tool-call','changing-results','retry-recovered','retry-exhausted','indexed-retries-refused')
 RETRY_CELLS=('retry-recovered','retry-exhausted')
+DIRECT_MODEL_LANES=('legacy-saved','legacy-explicit','legacy-serial')
+LEGACY_LANES=(*DIRECT_MODEL_LANES,'legacy-parallel')
 SERVICE_MODES={'repeated-tool-call':'repeated-tool-call','changing-results':'changing-results',
                'retry-recovered':'drop-first-stream','retry-exhausted':'drop-two-streams'}
 
@@ -49,6 +52,23 @@ def browser_gates(manifest):
 def guard_cells(release):
     """The guard and retry cells of one release; a Pi release without reviewed retries has no retry runs."""
     return [kind for kind in GUARD_CELLS if kind not in RETRY_CELLS or release in pi_contract.TRANSIENT_RETRY_RELEASES]
+
+
+def direct_retry_policy(rows):
+    batches = {
+        row['id']: {
+            'per_cell': int(row['release'] in pi_contract.TRANSIENT_RETRY_RELEASES),
+            'cells': row['cells'],
+        }
+        for row in rows if row['real_model'] and row['lane'] in DIRECT_MODEL_LANES
+    }
+    return {
+        'batches': batches,
+        'additional_requests_ceiling': sum(row['per_cell'] * row['cells'] for row in batches.values()),
+        'preflight_retries': 0,
+        'sdk_retries': 0,
+        'base_delay_ms': pi_contract.TRANSIENT_RETRY_BASE_DELAY_MS,
+    }
 
 
 def matrix(releases=None):
@@ -98,7 +118,7 @@ def launch_derivation(rows=None):
             details.append({'id':row['id'],'containers':containers,'networks':0,'broker_mode':'legacy-direct'});continue
         stages=3 if row['kind']=='credentials' else 2 if row['kind']=='coding' else 1
         parallel=row['collection']=='B' or row['lane']=='legacy-parallel'
-        indexed=row['lane'] not in ('legacy-saved','legacy-explicit','legacy-serial','legacy-parallel')
+        indexed=row['lane'] not in LEGACY_LANES
         # Discovery/boundary explicitly add one setup stage per cell.
         setup=1 if row['kind'] in ('discovery','boundary') else 0
         containers=row['cells']*(4+setup+(stages-1)+(1 if row['kind']=='browser' else 0))+row['segments_ceiling']
@@ -144,8 +164,13 @@ def positive_usage(record):
     total=record.get('measurement',{}).get('usage',{}).get('categories',{}).get('total',{}).get('reported')
     if type(total) is not int or total<=0:raise RuntimeError('Required provider usage is missing or placeholder')
     for agent in record.get('agents',[]):
-        process=agent['process'];tokens=process.get('stage_reported_tokens');turns=process.get('stage_turns')
-        if type(tokens) is not int or not 0<tokens<=128000 or type(turns) is not int or not 0<turns<=12:raise RuntimeError('Frozen positive stage token/turn limits unverified')
+        process=agent['process']
+        positive_stage_limits(process.get('stage_reported_tokens'),process.get('stage_turns'))
+
+
+def positive_stage_limits(tokens,turns):
+    if type(tokens) is not int or not 0<tokens<=128000 or type(turns) is not int or not 0<turns<=12:
+        raise RuntimeError('Frozen positive stage token/turn limits unverified')
 
 
 def dedicated_lease(lock_file,root):
@@ -180,7 +205,7 @@ def freeze(root,profiles_file,images_file,session,lock_file=None,releases=None):
             name=kind+'-'+release;entry=images[name]
             if entry.get('platform')!='linux/arm64' or not isinstance(entry.get('id'),str) or not __import__('re').fullmatch('sha256:[a-f0-9]{64}',entry['id']):raise ValueError('Recorded native ARM64 image identity required')
             selected[name]={'id':entry['id'],'platform':'linux/arm64'}
-    rows=matrix(releases);counts=campaign_counts(rows);launch_derivation(rows);identity=str(uuid.uuid4());root.mkdir(mode=0o700,parents=True)
+    rows=matrix(releases);counts=campaign_counts(rows);launches=launch_derivation(rows);identity=str(uuid.uuid4());root.mkdir(mode=0o700,parents=True)
     private=Path(tempfile.mkdtemp(prefix='pi-indexed-qualification-')).resolve();store=private/'store';store.mkdir(mode=0o700)
     catalog=inference_catalog.Catalog(lab.normalize_endpoint,private/'catalog',store)
     original=inference_catalog.Catalog(lab.normalize_endpoint,private/'source-catalog')
@@ -196,10 +221,11 @@ def freeze(root,profiles_file,images_file,session,lock_file=None,releases=None):
             'private_root':str(private),'catalog':str(catalog.root),'store':str(store),'profiles':bindings,
             'scope':raw['scope'],'deployment_limits':raw['deployment_limits'],'worker_resources':WORKER,'concurrency':CONCURRENCY,
             'batches':rows,**{k:v for k,v in counts.items() if k!='coding_pipelines'},
-            'launch_derivation':launch_derivation(rows),'docker_launches_ceiling':launch_derivation(rows)['whole']['containers'],
+            'launch_derivation':launches,'docker_launches_ceiling':launches['whole']['containers'],
+            'direct_provider_retries':direct_retry_policy(rows),
             'registry_capacity':{'committed_records_limit':predecessor.ownership_registry.MAX_RECORDS,
                 'transient_records_limit':predecessor.ownership_registry.MAX_TRANSIENT_RECORDS,
-                'new_records_ceiling':sum(launch_derivation(rows)['whole'][key] for key in ('containers','networks'))},
+                'new_records_ceiling':sum(launches['whole'][key] for key in ('containers','networks'))},
             'registry_lanes':registry_lanes.planned(lease),
             'infrastructure_seconds_ceiling':1200,'infrastructure_active_seconds':960,'A_seconds':10800,'B_seconds':14400,
             'cleanup_seconds_ceiling':240,'whole_seconds':26880,'automatic_retries':0,
@@ -211,7 +237,8 @@ def freeze(root,profiles_file,images_file,session,lock_file=None,releases=None):
         controls.atomic(root/'worker.json',WORKER,0o444);controls.atomic(root/'manifest.json',manifest,0o444)
         controls.atomic(root/'integrity.json',{'manifest_sha256':hashlib.sha256((root/'manifest.json').read_bytes()).hexdigest(),'worker_sha256':hashlib.sha256((root/'worker.json').read_bytes()).hexdigest()})
         controls.atomic(root/'state.json',{'phase':'frozen','attempted_batches':[],'batches':[],'segments':0,'remaining_not_run':[r['id'] for r in rows]})
-        return {'qualification':str(root),'releases':list(releases),'planned_cells':counts['planned_cells'],'segments_ceiling':counts['segments_ceiling'],'launches':manifest['launch_derivation']['whole'],'registry_lanes':manifest['registry_lanes'],'source':manifest['source']['runner'],'scope':raw['scope']}
+        return {'qualification':str(root),'releases':list(releases),'planned_cells':counts['planned_cells'],'segments_ceiling':counts['segments_ceiling'],'launches':launches['whole'],'registry_lanes':manifest['registry_lanes'],'source':manifest['source']['runner'],'scope':raw['scope'],
+                'direct_retry_requests_ceiling':manifest['direct_provider_retries']['additional_requests_ceiling']}
     except BaseException:
         shutil.rmtree(private);raise
 
@@ -219,11 +246,18 @@ def freeze(root,profiles_file,images_file,session,lock_file=None,releases=None):
 def verify(root):
     root=Path(root).resolve();manifest=experiments.read_json(root/'manifest.json');integrity=experiments.read_json(root/'integrity.json')
     if integrity['manifest_sha256']!=hashlib.sha256((root/'manifest.json').read_bytes()).hexdigest() or integrity['worker_sha256']!=hashlib.sha256((root/'worker.json').read_bytes()).hexdigest():raise ValueError('Frozen intent changed')
+    state=experiments.read_json(root/'state.json')
+    if 'approved_manifest_sha256' in state and state['approved_manifest_sha256']!=integrity['manifest_sha256']:
+        raise ValueError('Campaign manifest differs from its approval')
     rows=matrix(manifest_releases(manifest))
-    if manifest['source']!=pi_release.source_identity() or manifest['batches']!=rows or manifest['launch_derivation']!=launch_derivation(rows):raise ValueError('Frozen source or matrix changed')
+    launches=launch_derivation(rows)
+    if manifest['source']!=pi_release.source_identity() or manifest['batches']!=rows or manifest['launch_derivation']!=launches:raise ValueError('Frozen source or matrix changed')
+    if (type(manifest.get('automatic_retries')) is not int or manifest['automatic_retries']!=0
+            or provenance.digest(manifest.get('direct_provider_retries'))!=provenance.digest(direct_retry_policy(rows))):
+        raise ValueError('Frozen retry policy changed')
     expected_capacity={'committed_records_limit':predecessor.ownership_registry.MAX_RECORDS,
         'transient_records_limit':predecessor.ownership_registry.MAX_TRANSIENT_RECORDS,
-        'new_records_ceiling':sum(launch_derivation(rows)['whole'][key] for key in ('containers','networks'))}
+        'new_records_ceiling':sum(launches['whole'][key] for key in ('containers','networks'))}
     if manifest.get('registry_capacity')!=expected_capacity:raise ValueError('Frozen registry capacity changed')
     if manifest.get('registry_lanes')!=registry_lanes.planned(manifest.get('lock_file')):raise ValueError('Frozen registry lanes changed')
     if original_inventory(manifest)!=manifest['original_store_inventory']:raise ValueError('Operator credential store changed')
@@ -231,7 +265,7 @@ def verify(root):
     # Select exactly the frozen lease in-process; an ambient override cannot redirect it.
     if manifest.get('lock_file'):os.environ['PI_LAB_LOCK_FILE']=manifest['lock_file']
     else:os.environ.pop('PI_LAB_LOCK_FILE',None)
-    return root,manifest,experiments.read_json(root/'state.json')
+    return root,manifest,state
 
 
 def helper(workers,scripted=False):
@@ -240,9 +274,18 @@ def helper(workers,scripted=False):
     return value
 
 
+def direct_endpoint(manifest,batch):
+    entry = manifest['direct_provider_retries']['batches'][batch['id']]
+    chosen = 'b' if batch['lane']=='legacy-explicit' else 'a'
+    endpoint = copy.deepcopy(manifest['profiles'][chosen]['configuration']['endpoint'])
+    if entry['per_cell']:
+        endpoint['transient_retries'] = entry['per_cell']
+    return endpoint
+
+
 def builder(root,batch,manifest,authority):
     lane=batch['lane'];parallel=batch['collection']=='B' or lane=='legacy-parallel'
-    indexed=lane not in ('legacy-saved','legacy-explicit','legacy-serial','legacy-parallel')
+    indexed=lane not in LEGACY_LANES
     catalog=inference_catalog.Catalog(lab.normalize_endpoint,manifest['catalog'],manifest['store'])
     if not batch['real_model']:
         endpoint={'base_url':authority.child+'/v1','host_base_url':authority.host+'/v1','model':'qualification-diagnostic','context_window':32768,'max_tokens':1024,'reasoning':False}
@@ -279,8 +322,9 @@ def builder(root,batch,manifest,authority):
                 if len(next(iter(maps.values())))>1:variant['inference_bindings']=maps
                 else:variant['inference_env']=chosen
             else:
-                chosen='a' if lane in ('legacy-saved','legacy-serial','legacy-parallel') else 'b'
-                endpoint=catalog.select(chosen)['configuration']['endpoint'];path=folder/('legacy-'+str(number)+'.json');controls.atomic(path,endpoint);variant['endpoint']=str(path)
+                endpoint=(direct_endpoint(manifest,batch) if lane in DIRECT_MODEL_LANES
+                          else catalog.select('a')['configuration']['endpoint'])
+                path=folder/('legacy-'+str(number)+'.json');controls.atomic(path,endpoint);variant['endpoint']=str(path)
         if batch['cells']==3:value['variants']=value['variants'][:1]
         return value
     direct=lane in ('indexed-single','legacy-saved','legacy-explicit','standalone-roles')
@@ -315,13 +359,16 @@ def run_standalone(root,batch,manifest,authority,deadline):
             else:
                 # Only the disposable legacy namespace is mutated. Preserve the
                 # operator default and prove indexed catalog mutations cannot reroute it.
-                endpoint=catalog.select('a')['configuration']['endpoint'];lab_env.save_environment(endpoint)
+                endpoint=experiments.read_json(variant['endpoint']);lab_env.save_environment(endpoint)
                 lab_env.confirm_session(manifest['session'],lab_env.fingerprint_of(endpoint))
             invoked=predecessor.invoke(root,label,argv,min(1800,deadline-time.monotonic()),qualification_environment(root,manifest,'A'))
             run,result=pi_release.run_result(folder/'standalone-runs'/label)
             if invoked['exit_code']!=0 or result['status']!='PASS' or result.get('invocation',{}).get('status')!='verified':raise RuntimeError('Standalone positive invocation failed')
             if result['protected_inputs']['status']!='unchanged' or result['task_result']['status']!='pass':raise RuntimeError('Standalone independent oracle failed')
-            positive_usage(result)
+            if batch['id'] in manifest['direct_provider_retries']['batches']:
+                direct_retry_record(run,result,direct_endpoint(manifest,batch),batch['release'])
+            else:
+                positive_usage(result)
             count=len(list((run/'stages').glob('*/segments/*.json')))
             expected=2 if batch['lane']=='standalone-roles' else 1
             if count!=expected or len(result['agents'])!=expected:raise RuntimeError('Standalone segment accounting mismatch')
@@ -449,6 +496,119 @@ def retries(agent,evidence):
     count=agent.get('provider_retries',0)
     if type(count) is not int:raise RuntimeError('Provider retry count is not an integer')
     return [(b['allowed'],b['attempts']) for b in budgets],count
+
+
+def direct_retry_record(run,record,endpoint,release):
+    """Recount provider retries from the sole primary segment's trace."""
+    if (record.get('run_id')!=run.name or record.get('sealed') is not True
+            or record.get('status')!='PASS' or record.get('exit_code')!=0
+            or record['invocation']['status']!='verified' or record.get('inference_admission')):
+        raise RuntimeError('Direct primary did not pass with verified direct invocation')
+    expected=copy.deepcopy(endpoint)
+    observed=copy.deepcopy(record['endpoint'])
+    routes=observed.pop('routes',{})
+    expected_routes={name:expected.pop(name) for name in ('base_url','host_base_url')}
+    if ({name:routes.get(name,{}).get('url') for name in expected_routes}!=expected_routes or observed!=expected):
+        raise RuntimeError('Direct primary endpoint differs from the frozen endpoint')
+    agent,process,evidence=one_stage(record)
+    segment,=process['segments']
+    if (agent['logs']!='agent-1-smoke' or segment.get('ordinal')!=1
+            or segment.get('command_id') is not None or segment.get('continues_segment_id') is not None
+            or not controls.valid_id(segment.get('segment_id')) or not controls.valid_id(segment.get('stage_id'))):
+        raise RuntimeError('Direct primary must contain one original smoke segment')
+    stage=run/'stages'/segment['stage_id']/'segments'
+    receipt=stage/(segment['segment_id']+'.json')
+    trace=run/agent['logs']/'segments'/segment['segment_id']/'stdout.jsonl'
+    settings=trace.with_name('emitted-agent-settings.json')
+    for path in (receipt,trace,settings):
+        if not path.is_file() or any(parent.is_symlink() for parent in (path,*path.parents) if parent.is_relative_to(run)):
+            raise RuntimeError('Direct primary segment evidence missing or linked')
+    if list((run/'stages').glob('*/segments/*.json'))!=[receipt] or experiments.read_json(receipt)!=segment:
+        raise RuntimeError('Direct primary segment evidence differs from the sealed result')
+    limit=endpoint.get('transient_retries',0)
+    _,configured,_,_=pi_contract.model_configuration(endpoint,release)
+    if provenance.digest(experiments.read_json(settings).get('retry'))!=provenance.digest(configured['retry']):
+        raise RuntimeError('Direct primary emitted retry settings differ from the frozen policy')
+    recounted=analyze(trace,endpoint['model'],[],segment['process']['exit_code'],release=release,provider_retries=limit)
+    retained,=evidence
+    fields=('provider_retries','provider_retry_replays','provider_retry_unreported_totals',
+            'unsuccessful_messages','events','usage')
+    budgets,count=retries(agent,evidence)
+    if (not recounted['agent_invocation_verified'] or not 0<=count<=limit
+            or budgets!=[(limit,count)] or process.get('evidence',{}).get('provider_retries')!=count
+            or (limit and ('provider_retries' not in agent or recounted['provider_retry_replays']!=count))
+            or any(retained.get(key)!=recounted.get(key) for key in fields)):
+        raise RuntimeError('Direct primary provider retry evidence is inconsistent')
+    totals=recounted['usage']['categories']['total']
+    if totals['missing_messages']!=recounted.get('provider_retry_unreported_totals',0):
+        raise RuntimeError('Required provider usage is missing outside a replaced request')
+    for measurement in (record.get('measurement',{}),process):
+        if measurement.get('usage',{}).get('categories',{}).get('total')!=totals:
+            raise RuntimeError('Direct primary usage differs from its trace')
+    turns=recounted['events'].get('turn_start')
+    expected={'stage_reported_tokens':totals['reported'],'reported_tokens_counted':totals['known_sum'],'stage_turns':turns}
+    if provenance.digest({key:process[key] for key in expected if key in process})!=provenance.digest(expected):
+        raise RuntimeError('Direct primary stage accounting differs from its trace')
+    positive_stage_limits(totals['known_sum'],turns)
+    return {'run_id':run.name,'attempts':count,'trace_sha256':hashlib.sha256(trace.read_bytes()).hexdigest(),
+            'result_sha256':hashlib.sha256((run/'result.json').read_bytes()).hexdigest()}
+
+
+def direct_retry_accounting(root,batch,manifest):
+    folder=root/'batches'/batch['id']
+    if folder.is_symlink() or folder.parent.is_symlink():
+        raise RuntimeError('Linked direct batch inventory')
+    if batch['lane']=='legacy-serial':
+        exp=folder/'experiment'
+        rows=experiments.ledger_rows(exp,lab)
+        if len(rows)!=batch['cells'] or any(len(row['attempts'])!=1 for row in rows):
+            raise RuntimeError('Direct serial requires one primary attempt per frozen cell')
+        attempts=[row['attempts'][0] for row in rows]
+        if any(a['attempt_index']!=1 or a['retry_of_attempt_id'] is not None or a['result'] is None for a in attempts):
+            raise RuntimeError('Direct serial attempt is missing or replayed')
+        records={a['result']['run_id']:a['result'] for a in attempts}
+        runs=predecessor.canonical_runs(exp/'runs')
+        if set(records)!={run.name for run in runs}:
+            raise RuntimeError('Direct serial retained run inventory differs from its ledger')
+    else:
+        runs=[]
+        folders=folder/'standalone-runs'
+        if folders.is_symlink():
+            raise RuntimeError('Linked direct standalone inventory')
+        groups={batch['id']+'-baseline-'+str(i) for i in range(batch['cells'])}
+        if {path.name for path in folders.iterdir()}!=groups:
+            raise RuntimeError('Direct standalone run groups differ from the frozen cells')
+        for group in sorted(groups):
+            primary=predecessor.canonical_runs(folders/group/'runs')
+            if len(primary)!=1:
+                raise RuntimeError('Direct standalone requires one primary per frozen cell')
+            runs.extend(primary)
+        if any((run/'result.json').is_symlink() for run in runs):
+            raise RuntimeError('Linked direct standalone result')
+        records={run.name:experiments.read_json(run/'result.json') for run in runs}
+    if len(runs)!=batch['cells'] or len(records)!=len(runs) or any((run/'result.json').is_symlink() for run in runs):
+        raise RuntimeError('Direct primary run inventory is incomplete or linked')
+    endpoint=direct_endpoint(manifest,batch)
+    return [direct_retry_record(run,records[run.name],endpoint,batch['release']) for run in runs]
+
+
+def finish_direct_retries(root,manifest,state):
+    batches=manifest['direct_provider_retries']['batches']
+    retained=[result for result in state.get('batches',[]) if result['id'] in batches]
+    saved={result['id']:result.get('direct_provider_retries') for result in retained}
+    if len(retained)!=len(batches) or set(saved)!=set(batches):
+        raise RuntimeError('Missing or duplicate direct retry batch evidence')
+    total=0
+    for batch in manifest['batches']:
+        if batch['id'] not in batches:
+            continue
+        accounting=direct_retry_accounting(root,batch,manifest)
+        if provenance.digest(saved[batch['id']])!=provenance.digest(accounting):
+            raise RuntimeError('Retained direct retry accounting changed after collection')
+        total+=sum(row['attempts'] for row in accounting)
+    if total>manifest['direct_provider_retries']['additional_requests_ceiling']:
+        raise RuntimeError('Frozen direct provider retry ceiling exceeded')
+    return total
 
 
 def guard_oracle(kind,record,observation):
@@ -765,9 +925,9 @@ def infrastructure(root):
 def collect_phase(root,collection):
     root,manifest,state=verify(root);expected='infrastructure_qualified' if collection=='A' else 'A_qualified'
     if state['phase']!=expected:raise ValueError('Fixed order or no-retry gate')
+    state['phase']=collection+'_collecting';state.setdefault('cell_outcomes',[]);controls.atomic(root/'state.json',state)
     enter_phase(root,manifest,collection,manifest[collection+'_seconds']);deadline=experiments.read_json(root/'budget.json')['phase_deadline']
     folder=root/('authority-'+collection);folder.mkdir();authority=authority_owner(folder,manifest);scripted=None
-    state['phase']=collection+'_collecting';state.setdefault('cell_outcomes',[]);controls.atomic(root/'state.json',state)
     try:
         authority.start()
         for batch in [r for r in manifest['batches'] if r['collection']==collection]:
@@ -787,7 +947,9 @@ def collect_phase(root,collection):
                 result={'id':batch['id'],'passed':True,'real_model':True,'planned':batch['cells'],'attempted':batch['cells'],'segments':predecessor.count_segments(exp)}
             else:
                 result=predecessor.run_batch(root,batch,manifest,authority,deadline,definition_builder=builder,session=manifest['session'])
-            if batch['real_model'] and batch['lane'] not in ('indexed-single','legacy-saved','legacy-explicit','standalone-roles'):
+            if batch['id'] in manifest['direct_provider_retries']['batches']:
+                result['direct_provider_retries']=direct_retry_accounting(root,batch,manifest)
+            elif batch['real_model'] and batch['lane'] not in ('indexed-single','legacy-saved','legacy-explicit','standalone-roles'):
                 exp=root/'batches'/batch['id']/'experiment'
                 for row in experiments.ledger_rows(exp,lab):positive_usage(row['attempts'][0]['result'])
             if result['segments']>batch['segments_ceiling']:raise RuntimeError('Batch segment ceiling')
@@ -858,6 +1020,7 @@ def finish(root,inspection):
     if time.monotonic()>=experiments.read_json(root/'budget.json')['whole_deadline']:raise TimeoutError('Whole qualification deadline')
     if state['segments']!=state.get('observed_segments'):raise RuntimeError('Budget counter and retained segments differ')
     if state['segments']!=manifest['expected_segments'] or state['segments']>manifest['segments_ceiling']:raise RuntimeError('Expected real/scripted segment accounting not established')
+    direct_retries=finish_direct_retries(root,manifest,state)
     catalog=inference_catalog.Catalog(lab.normalize_endpoint,manifest['catalog'],manifest['store'])
     keys=[catalog.admit(binding,manifest['session']) for binding in manifest['profiles'].values()]
     # Scan only retained evidence; private authority/store is outside it.
@@ -866,9 +1029,44 @@ def finish(root,inspection):
     if matches:raise RuntimeError('Known inference authority found in retained evidence')
     inventory=original_inventory(manifest)
     if inventory!=manifest['original_store_inventory']:raise RuntimeError('Operator credential store changed')
-    shutil.rmtree(manifest['private_root']);state.update(phase='qualified',private_namespace_removed=True,known_key_matches=0)
+    shutil.rmtree(manifest['private_root']);state.update(phase='qualified',private_namespace_removed=True,known_key_matches=0,direct_retry_requests=direct_retries)
     controls.atomic(root/'state.json',state)
-    return {'phase':'qualified','releases':list(manifest_releases(manifest)),'cells':manifest['planned_cells'],'segments':state['segments'],'scope':manifest['scope']}
+    return {'phase':'qualified','releases':list(manifest_releases(manifest)),'cells':manifest['planned_cells'],'segments':state['segments'],'scope':manifest['scope'],'direct_retry_requests':direct_retries}
+
+
+def run_campaign(root,approval_path):
+    root,_,state=verify(root)
+    if state['phase']!='frozen' or 'approved_manifest_sha256' in state:
+        raise ValueError('Campaign already started. Freeze a new root and obtain new approval')
+    with experiments.controller_lock(root):
+        root,manifest,state=verify(root)
+        if state['phase']!='frozen' or 'approved_manifest_sha256' in state:
+            raise ValueError('Campaign already started. Freeze a new root and obtain new approval')
+        approval=experiments.read_json(approval_path)
+        manifest_sha256=hashlib.sha256((root/'manifest.json').read_bytes()).hexdigest()
+        if approval.get('approved_manifest_sha256')!=manifest_sha256 or approval.get('older_clients_quiesced') is not True:
+            raise ValueError('Exact frozen approval and quiescence required')
+        state['approved_manifest_sha256']=manifest_sha256
+        controls.atomic(root/'state.json',state)
+        phase='infrastructure'
+        try:
+            infrastructure(root)
+            phase='A';collect_phase(root,phase)
+            phase='B';collect_phase(root,phase)
+            targets=inspection_targets(root,manifest)
+            controls.atomic(root/'coding-inspection-targets.json',targets)
+            return {'phase':'B_qualified','requires_independent_coding_inspection':True,'targets':str(root/'coding-inspection-targets.json')}
+        except BaseException as exc:
+            # A failed campaign retains its ledger. Remove disposable authorities
+            # only after the registry-matched physical cleanup confirms absence.
+            root,manifest,state=verify(root)
+            state.update(phase='blocked',reason=type(exc).__name__)
+            cleanup=state.get(phase+'_cleanup',{})
+            if (state.get('cleanup_error') is None
+                    and (cleanup.get('confirmed_absent') or cleanup.get('no_owned_dispatch'))
+                    and Path(manifest['private_root']).exists()):
+                shutil.rmtree(manifest['private_root']);state['private_namespace_removed']=True
+            controls.atomic(root/'state.json',state);raise
 
 
 def main():
@@ -887,20 +1085,9 @@ def main():
         except CeilingRefused as exc:freeze_parser.error(str(exc))
     elif args.op=='finish':value=finish(args.root,args.inspection)
     elif args.op=='inspect':
-        root,manifest,state=verify(args.root);value={'phase':state['phase'],'cells':manifest['planned_cells'],'segments_ceiling':manifest['segments_ceiling'],'launches':manifest['launch_derivation']['whole'],'scope':manifest['scope']}
-    else:
-        root,manifest,state=verify(args.root);approval=experiments.read_json(args.approval)
-        if approval.get('approved_manifest_sha256')!=hashlib.sha256((root/'manifest.json').read_bytes()).hexdigest() or approval.get('older_clients_quiesced') is not True:raise ValueError('Exact frozen approval and quiescence required')
-        try:
-            infrastructure(root);collect_phase(root,'A');collect_phase(root,'B')
-            targets=inspection_targets(root,manifest);controls.atomic(root/'coding-inspection-targets.json',targets)
-            value={'phase':'B_qualified','requires_independent_coding_inspection':True,'targets':str(root/'coding-inspection-targets.json')}
-        except BaseException:
-            # A failed campaign retains its immutable ledger. Remove disposable
-            # authorities only after registry-matched physical cleanup succeeds.
-            root,manifest,state=verify(root)
-            if state.get('cleanup_error') is None and Path(manifest['private_root']).exists():shutil.rmtree(manifest['private_root']);state['private_namespace_removed']=True
-            controls.atomic(root/'state.json',state);raise
+        root,manifest,state=verify(args.root);value={'phase':state['phase'],'cells':manifest['planned_cells'],'segments_ceiling':manifest['segments_ceiling'],'launches':manifest['launch_derivation']['whole'],'scope':manifest['scope'],
+            'direct_retry_requests_ceiling':manifest['direct_provider_retries']['additional_requests_ceiling']}
+    else:value=run_campaign(args.root,args.approval)
     print(json.dumps(value,indent=2))
 
 if __name__=='__main__':

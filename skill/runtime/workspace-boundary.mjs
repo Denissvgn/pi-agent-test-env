@@ -1321,6 +1321,14 @@ export function isBlockedCommand(command, cwd = "/workspace", env = process.env)
   });
 }
 
+function stopRetryRun(message, code) {
+  try {
+    fs.writeSync(2, message + "\n");
+  } finally {
+    process.exit(code);
+  }
+}
+
 /**
  * Pi Extension: Workspace Boundary Guard.
  * Write/edit tool calls may target only the project workspace or TMPDIR. Bash
@@ -1334,6 +1342,24 @@ export function isBlockedCommand(command, cwd = "/workspace", env = process.env)
  */
 export default function (pi) {
   const WORKSPACE_ROOT = path.resolve("/workspace");
+
+  const retryLimit = process.env.PI_LAB_PROVIDER_RETRY_LIMIT;
+  if (retryLimit !== undefined) {
+    const limit = Number(retryLimit);
+    if (!Number.isInteger(limit) || limit < 1) {
+      stopRetryRun("PI_LAB_LIMIT: invalid transient provider retry budget", 2);
+    }
+
+    // Print mode supplies one prompt. With compaction and cache warming off,
+    // each later low-level run is a retry. Pi awaits agent_start before the
+    // first request in that run. Ordinary tool turns stay inside the same run.
+    let runs = 0;
+    pi.on("agent_start", () => {
+      if (++runs > 1 + limit) {
+        stopRetryRun("PI_LAB_LIMIT: transient provider retry budget exhausted", 124);
+      }
+    });
+  }
 
   pi.on("tool_call", (event, ctx) => {
     const cwd = ctx?.cwd || process.cwd() || WORKSPACE_ROOT;

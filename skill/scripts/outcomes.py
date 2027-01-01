@@ -252,7 +252,9 @@ def _provider_errors(process):
     errors=stops.count('error') if isinstance(stops,list) else 0
     retries=trace.get('provider_retries')
     if isinstance(retries,dict) and retries.get('allowed') and type(retries.get('attempts')) is int:
-        errors-=min(max(retries['attempts'],0),errors)
+        replays=trace.get('provider_retry_replays',retries['attempts'])
+        if type(replays) is int:
+            errors-=min(max(replays,0),errors)
     return errors
 
 
