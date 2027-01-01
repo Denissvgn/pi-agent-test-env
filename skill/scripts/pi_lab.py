@@ -49,6 +49,7 @@ import ownership_registry
 import browser_security
 import pr_review_gate
 import lab_env
+import container_route
 import stage_control as controls
 import input_rules
 import workspace_patch
@@ -1177,10 +1178,13 @@ def load_endpoint_document(path: Path) -> dict:
     return json.loads(path.expanduser().read_text())
 
 
-def load_endpoint(path: Path, recorded=False, templates=None) -> dict:
+def load_endpoint(path: Path, recorded=False, templates=None, *, for_host_probe=False) -> dict:
     """The validated endpoint of a file. The names of its `${NAME}` templates are added to the list `templates`."""
     document = load_endpoint_document(path)
     endpoint = normalize_endpoint(document, recorded)
+    if for_host_probe and 'host_base_url' not in document:
+        # A host probe needs to distinguish an omitted route from an explicit copy of base_url.
+        del endpoint['host_base_url']
     if templates is not None:
         templates += input_rules.templates(document)
     return endpoint
@@ -3764,13 +3768,24 @@ def _cmd_patch_session(args):
         raise LabError(str(exc),'unsafe-workspace-patch') from exc
 
 
+def host_probe_base_url(endpoint: dict) -> str:
+    """Choose the host probe route without altering the endpoint used by a run."""
+    if 'host_base_url' in endpoint:
+        return endpoint['host_base_url']
+    base_url = endpoint['base_url']
+    if sys.platform == 'darwin':
+        with contextlib.suppress(ValueError):
+            return container_route.host_route(base_url)
+    return base_url
+
+
 def host_endpoint_check(endpoint: dict, key: str, timeout: float = 10.0) -> tuple[str, str, str]:
     """GET /models from the host. Returns (status, detail, reason). Container reachability is
     confirmed separately by `preflight`; a host pass does not prove the child can connect."""
     from http.client import HTTPException
     from urllib.error import HTTPError, URLError
     from urllib.request import ProxyHandler, Request
-    base=endpoint.get('host_base_url',endpoint['base_url'])
+    base = host_probe_base_url(endpoint)
     try:
         req = Request(base.rstrip('/') + '/models', headers={'Authorization': key_rules.authorization(key)})
         with no_redirects.opener(ProxyHandler({})).open(req, timeout=timeout) as response:
@@ -4215,9 +4230,9 @@ def cmd_doctor(args) -> int:
     if endpoint_path:
         try:
             templates = []
-            endpoint = load_endpoint(input_path(Path(endpoint_path)), templates=templates)
+            endpoint = load_endpoint(input_path(Path(endpoint_path)), templates=templates, for_host_probe=True)
             refuse_stored_key_in_templates(endpoint, templates, getattr(args, 'secrets_dir', None))
-            add('endpoint-file', 'ok', f'{endpoint_path}: {endpoint["model"]} at host {endpoint.get("host_base_url",endpoint["base_url"])}; child {endpoint["base_url"]}')
+            add('endpoint-file', 'ok', f'{endpoint_path}: {endpoint["model"]} at host {host_probe_base_url(endpoint)}; child {endpoint["base_url"]}')
         except (LabError, controls.ControlError, ValueError, OSError) as exc:
             endpoint = None
             add('endpoint-file', 'fail', f'{endpoint_path}: {exc}', exc.reason if isinstance(exc, LabError) else

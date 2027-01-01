@@ -518,7 +518,12 @@ after acceptance.
 ## Separate host discovery and child serving routes
 
 Endpoint `base_url` remains the child serving route. Optional `host_base_url`
-defaults to it and is used by saved-environment health and host diagnostics.
+is used by saved-environment health and host diagnostics. On macOS, when an
+endpoint file omits `host_base_url`, `doctor` probes Docker host names
+(`host.docker.internal` and `gateway.docker.internal`) at `127.0.0.1` with the
+same scheme, port and path. Other hosts and Linux endpoint files use
+`base_url` when the override is absent. `preflight` checks the child route
+from the container.
 
 For a server on this host, save `--base-url http://host.docker.internal:8000/v1`.
 `env save` then checks it at `http://127.0.0.1:8000/v1`, unless `--host-base-url` names
