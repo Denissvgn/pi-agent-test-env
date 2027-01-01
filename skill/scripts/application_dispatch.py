@@ -262,6 +262,9 @@ def execute(args,attempt,lab):
         if not credentials.workspace_inspected_clean(workspace,credentials.Redactor(args._application_values)):
             shutil.rmtree(workspace)
         raise
+    from application_owner_cleanup import check_initial_workspace
+    summary['infrastructure']['phase']='plan'
+    check_initial_workspace(workspace)
     summary['infrastructure']['phase']='host';summary['host']=lab.require_host(args)
     lab.require_platform_features(args,lab.required_features(args))
     if not application_execution._same_policy(args.resource_report['effective'],plan['runtime']['resources']):

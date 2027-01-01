@@ -2889,19 +2889,25 @@ def _execute_suite(args,attempt,smoke=False):
     summary['network']=egress.admit(sys.modules[__name__],args,endpoint,admitted_plan)
     args.frozen_browser_security = browser_security.freeze(args, runroot / 'browser-security')
     summary['browser_security'] = args.frozen_browser_security
-    summary['infrastructure']['phase']='image'
-    image = probe_image(args, args.image);summary['image']=image
-    args.release_contract = admit_image(image)
-    args.observed_pi_version = args.release_contract['release']
-    summary['release_contract'] = args.release_contract
-    require_event_contract(args.event_contract, args.observed_pi_version)
-    reasoning_receipt=model_receipt(endpoint,args.observed_pi_version)
-    require_profile_admitted(profile, args.observed_pi_version)
-    if indexed:
-        for binding in indexed.bindings.values():pi_contract.model_configuration(binding['configuration']['endpoint'],args.observed_pi_version)
-    summary['reasoning']=reasoning_receipt
-    summary['provenance']=provenance.execution(upstream_endpoint,image,ROOT)
-    attempt.persist()
+
+    def observe_runtime():
+        summary['infrastructure']['phase']='image'
+        image = probe_image(args, args.image);summary['image']=image
+        args.release_contract = admit_image(image)
+        args.observed_pi_version = args.release_contract['release']
+        summary['release_contract'] = args.release_contract
+        require_event_contract(args.event_contract, args.observed_pi_version)
+        summary['reasoning']=model_receipt(endpoint,args.observed_pi_version)
+        require_profile_admitted(profile, args.observed_pi_version)
+        if indexed:
+            for binding in indexed.bindings.values():pi_contract.model_configuration(binding['configuration']['endpoint'],args.observed_pi_version)
+        summary['provenance']=provenance.execution(upstream_endpoint,image,ROOT)
+        attempt.persist()
+        return image
+
+    proof_workspace = not args.in_place and any('max_tool_calls' in task for task in (admitted_plan or {}).get('agents', []))
+    if not proof_workspace:
+        image = observe_runtime()
     if project is not None:require_project_directory(project)
     secret_store_outside(project, args)
     summary['infrastructure']['phase']='plan'
@@ -2954,6 +2960,11 @@ def _execute_suite(args,attempt,smoke=False):
             if redactor.contains(json.dumps(plan, ensure_ascii=False).encode()) or not application_credentials.workspace_inspected_clean(workspace, redactor):
                 shutil.rmtree(workspace)
                 raise LabError('Credential-bearing or uninspectable plan/snapshot; no worker dispatched', 'application-credentials')
+        if proof_workspace:
+            from application_owner_cleanup import check_initial_workspace
+            check_initial_workspace(workspace)
+            image = observe_runtime()
+            summary['infrastructure']['phase']='plan'
         summary['provenance']['agent_profile']={'id':profile['id'],'sha256':agent_profiles.identity(profile),'assets':{a['target']:a['sha256'] for a in profile['assets']}}
         check_project_contract(workspace, plan)
         save(runroot / 'plan.json', plan)

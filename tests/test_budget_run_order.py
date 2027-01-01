@@ -94,6 +94,7 @@ class Runs(Lease):
     def run_once(self, stage=lambda: None, helpers=1, released=True):
         """(exit code, run directory) of one run whose agent stage uses `helpers` application helpers, then does `stage`."""
         def fake(args, image, run, workspace, label, operation, **unused):
+            self.stages.append(label)
             (run / label).mkdir()
             if operation[0] == 'agent':
                 self.launched = True
@@ -110,6 +111,7 @@ class Runs(Lease):
             lab.save(run / label / 'process.json', {'exit_code': 0, 'cleanup_confirmed': True})
             return {'exit_code': 0, 'cleanup_confirmed': True}
         self.launched = False
+        self.stages = []
         with contextlib.ExitStack() as stack:
             results.mocked_suite(stack)
             stack.enter_context(mock.patch.object(lab, 'run_stage', side_effect=fake))
@@ -118,6 +120,7 @@ class Runs(Lease):
             stack.enter_context(contextlib.redirect_stderr(self.stderr))
             stack.enter_context(mock.patch.dict(lab.OUTPUT, format='json'))
             code = lab.run_suite(self.args)
+            self.image_probes = lab.probe_image.call_count
         return code, (self.results / 'latest').resolve()
 
     def result(self, root):

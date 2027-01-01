@@ -19,11 +19,16 @@ import uuid
 import ownership_registry as ownership
 import registry_diagnostics as diagnostics
 import stage_control as controls
+from diagnostics import LabError
+from untrusted import printable
 
 MAX_BYTES = 4 * 1024 * 1024
 MAX_REFERENCES = 128
 MAX_AGGREGATE_BYTES = 16 * 1024 * 1024
 MAX_ENTRIES = 4096
+MAX_INVENTORY_FILE_MIB = 16
+MAX_INVENTORY_TOTAL_MIB = 256
+MIB = 1024 * 1024
 REQUEST_FIELDS = {'schema', 'document_type', 'subject', 'shape', 'controller', 'launchers',
                   'snapshot', 'stages', 'extra_private_roots'}
 INVOCATION_FIELDS = {'schema', 'document_type', 'pid', 'argv', 'cwd', 'runroot',
@@ -1173,35 +1178,57 @@ def _runtime_basis(registry, record, *, reader=None):
             'custody_directory_identity': custody['directory_identity']}
 
 
-def _inventory(root, *, exclude=()):
+def _inventory(root, *, exclude=(), preflight=False):
     """Bound a retained clean snapshot without following links or special files."""
     result = []; budget = [0]; total = [0]
+    file_limit = MAX_INVENTORY_FILE_MIB * MIB
+
+    def check(value, condition, detail, relative=None):
+        if not value and preflight:
+            location = f' at {printable(relative)}' if relative is not None else ''
+            raise LabError(f'Initial workspace cannot be recorded by the owner proof{location}: {detail}',
+                           'owner-proof-workspace-unsupported') from None
+        require(value, condition)
+
     def walk(fd, prefix=''):
-        names = sorted(os.listdir(fd)); budget[0] += len(names)
-        require(budget[0] <= MAX_ENTRIES, 'inventory_unbounded')
+        try:
+            names = _bounded_names(fd, MAX_ENTRIES, budget)
+        except ownership.RegistryError:
+            check(False, 'inventory_unbounded', f'more than {MAX_ENTRIES:,} entries in the workspace')
         for name in names:
             relative = prefix + name
             if any(root / relative == p for p in exclude):continue
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            require(info.st_uid == os.getuid() and not stat.S_IMODE(info.st_mode) & 0o022, 'unsafe_path')
-            require(info.st_dev == root_device, 'sensitive_identity_mismatch')
+            check(not stat.S_ISLNK(info.st_mode), 'unsafe_path', 'symbolic links are unsupported', relative)
+            check(info.st_uid == os.getuid(), 'unsafe_path', 'entry must be owned by the runner user', relative)
+            check(not stat.S_IMODE(info.st_mode) & 0o022, 'unsafe_path', 'entry is writable by group or others', relative)
+            check(info.st_dev == root_device, 'sensitive_identity_mismatch', 'entry is on another filesystem', relative)
             if stat.S_ISDIR(info.st_mode):
                 child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                 try:
-                    require(identity(os.fstat(child)) == identity(info), 'sensitive_identity_mismatch')
+                    check(identity(os.fstat(child)) == identity(info), 'sensitive_identity_mismatch',
+                          'directory changed during inspection', relative)
                     result.append({'path': relative, 'directory': True}); walk(child, relative + '/')
-                    require(identity(os.stat(name, dir_fd=fd, follow_symlinks=False)) == identity(info), 'sensitive_identity_mismatch')
+                    check(identity(os.stat(name, dir_fd=fd, follow_symlinks=False)) == identity(info),
+                          'sensitive_identity_mismatch', 'directory changed during inspection', relative)
                 finally:os.close(child)
             else:
-                require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 16 * 1024 * 1024, 'unsafe_path')
-                total[0] += info.st_size; require(total[0] <= 256 * 1024 * 1024, 'inventory_unbounded')
+                check(stat.S_ISREG(info.st_mode), 'unsafe_path', 'entry is not a regular file', relative)
+                check(info.st_nlink == 1, 'unsafe_path', 'hard links are unsupported', relative)
+                check(info.st_size <= file_limit, 'unsafe_path', f'file exceeds {MAX_INVENTORY_FILE_MIB} MiB', relative)
+                total[0] += info.st_size
+                check(total[0] <= MAX_INVENTORY_TOTAL_MIB * MIB, 'inventory_unbounded',
+                      f'workspace exceeds {MAX_INVENTORY_TOTAL_MIB} MiB')
                 leaf = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
                 with os.fdopen(leaf, 'rb') as stream:
-                    require(identity(os.fstat(stream.fileno())) == identity(info), 'sensitive_identity_mismatch')
-                    body = stream.read(16 * 1024 * 1024 + 1); after = os.fstat(stream.fileno())
-                    require(len(body) == info.st_size and (after.st_size, after.st_mtime_ns, after.st_ctime_ns)
-                            == (info.st_size, info.st_mtime_ns, info.st_ctime_ns), 'sensitive_identity_mismatch')
-                require(identity(os.stat(name, dir_fd=fd, follow_symlinks=False)) == identity(info), 'sensitive_identity_mismatch')
+                    check(identity(os.fstat(stream.fileno())) == identity(info), 'sensitive_identity_mismatch',
+                          'file changed during inspection', relative)
+                    body = stream.read(file_limit + 1); after = os.fstat(stream.fileno())
+                    check(len(body) == info.st_size and (after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+                          == (info.st_size, info.st_mtime_ns, info.st_ctime_ns), 'sensitive_identity_mismatch',
+                          'file changed during inspection', relative)
+                check(identity(os.stat(name, dir_fd=fd, follow_symlinks=False)) == identity(info),
+                      'sensitive_identity_mismatch', 'file changed during inspection', relative)
                 result.append({'path': relative, 'bytes': len(body), 'sha256': hashlib.sha256(body).hexdigest()})
     fd = directory(root)
     try:
@@ -1209,6 +1236,15 @@ def _inventory(root, *, exclude=()):
         walk(fd)
     finally:os.close(fd)
     return result
+
+
+def check_initial_workspace(workspace):
+    """Check proof eligibility before dispatch, without recording custody or deleting files."""
+    try:
+        _inventory(workspace, preflight=True)
+    except (OSError, ownership.RegistryError, RecursionError):
+        raise LabError('Initial workspace (.) could not be inspected safely for the owner proof',
+                       'owner-proof-workspace-unsupported') from None
 
 
 def _validate_runtime(registry, record, receipt, *, reader=None):

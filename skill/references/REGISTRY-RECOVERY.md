@@ -278,10 +278,18 @@ the run directory, every operation under the lease ends with `host-registry-unsa
 to 4.11.0 left the lease like that after every run with an application helper, also after one
 that passed.
 
-The proof has limits. None is published when the copy of the project in the run directory ends up
-with a symbolic or hard link, a file that the group or others can write, a file over 16 MiB, more than
-4,096 entries or more than 256 MiB. Such a run ends as `FAIL` with this reason, or stays `INTERRUPTED`, and blocks
-the lease as well: run such a project without a tool budget, or under a lease of its own.
+Before a native tool budget or compiled application starts a stage, the runner checks the actual
+workspace copy against the owner proof's rules. Entries must belong to the runner user and be on the
+workspace filesystem. Symbolic links, hard links, special files, and entries writable by the group or
+others are unsupported. The workspace may contain up to 4,096 entries and 256 MiB of file data, with
+at most 16 MiB per file. A refusal with `owner-proof-workspace-unsupported` gives a workspace-relative
+path or the limit where available. Fix the entry, exclude it from the copy with `--exclude`, or use a
+smaller checkout. Retry with the same lease. This refusal leaves no application helper custody record.
+The compiled application's credential checks also apply.
+
+The runner checks custody again at the end of the run. Growth or changes during a run can still leave
+its workspace or retained evidence outside what the proof can record. If the proof cannot be published,
+the run fails or stays `INTERRUPTED`, and the lease blocks later runs.
 
 A runner that is killed between the seal and the proof leaves a `result.json` that says `PASS`, and a blocked lease.
 That result does not count: `status` and `runs list` show such a run as `RUNNING`, and `report`, `diff` and `apply`

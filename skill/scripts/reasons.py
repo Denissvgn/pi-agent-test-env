@@ -306,6 +306,10 @@ TABLE = (
            'The project copy exceeds the size limit.',
            ('Add --exclude patterns for generated or vendored files, stage a smaller checkout, or '
             'raise --max-project-mb if the host can afford it.')),
+    Reason('owner-proof-workspace-unsupported', CONFIGURATION,
+           'The initial workspace cannot be recorded by the application helper owner proof.',
+           ('Fix the reported path or its read access, or reduce the copied tree with --exclude or a smaller checkout, '
+            'then rerun using the same lease.')),
     Reason('network-not-allowed', CONFIGURATION,
            'A setup or check stage asks for network access that was not allowed.',
            ('Review the stage and pass --allow-setup-network or --allow-check-network only if it '
