@@ -104,7 +104,7 @@ DESCRIPTIVE_DEFAULTS = {
         'hidden terminal prompt unless --from-file is set', 'endpoint key or PI_API_KEY',
         '--base-url, with 127.0.0.1 in place of host.docker.internal',
         'the context that the server reports for the model',
-        'the smaller of 4096 and one eighth of the context window', 'active stage', 'active stage selection', 'active stage, if any',
+        'active stage', 'active stage selection', 'active stage, if any',
         'latest run in --results-dir', 'all runs', 'relative --file path or its basename',
         'by project kind; required for a generic project', './pi-plan.json',
     ),

@@ -59,22 +59,17 @@ cd pi-agent-test-env
 python3 skill/scripts/pi_lab.py quickstart --base-url http://host.docker.internal:8000/v1
 ```
 
-**Does your model think before it answers?** Run these two commands in place of the last line above. If you don't know, start
-with the one command. `quickstart` alone saves a limit of 4,096 tokens per reply (less for a context window under 32,768),
-and a reply that reaches it makes the run `FAIL`. First load the model with a context window of at least 32,768 tokens:
+`host.docker.internal` is your machine, seen from a container. If the server lists several models, add `--model MODEL_ID`
+with the exact ID shown by `quickstart`. Have `PI_API_KEY` set in the shell or stored with `secrets set PI_API_KEY`
+before starting. Add `--no-auth` for a server that accepts requests without a key. `quickstart` asks you to confirm the
+server and the model. Use `--yes` for a previously approved server and model in a non-interactive shell.
 
-```bash
-python3 skill/scripts/pi_lab.py env save --base-url http://host.docker.internal:8000/v1 --model MODEL_ID --max-tokens 10240 &&
-python3 skill/scripts/pi_lab.py quickstart
-```
+For a new environment, a loaded context window of at least 32,768 tokens gives each reply up to 10,240 tokens. Below
+32,768, the cap is one eighth of the window rounded down, up to 4,096 tokens. Thinking and long prompts can still lead to
+cut replies. `quickstart` reuses matching saved settings. If the server omits its loaded context, see
+[how to declare it](skill/references/TROUBLESHOOTING.md#context-window-too-small).
 
-`MODEL_ID` is a name that your server lists; `env discover --base-url http://127.0.0.1:8000/v1`, run with `pi_lab.py` like the
-commands above, shows them. If your server needs a key, store it first with `secrets set PI_API_KEY`. To `env save`, add
-`--host-gateway` on Linux, `--no-auth` without a key, and `--context-window` with the loaded size if it stops with
-`context-unknown`. A reply over 10,240 tokens is still cut; the longest one that we measured had 9,740.
-
-`host.docker.internal` is your machine, seen from a container. `quickstart` asks you to confirm the server and the model.
-Then it gets the image, tests whether the model can use tools, and lets it write a small Python function. The steps with the
+After confirmation, `quickstart` gets the image, tests whether the model can use tools, and lets it write a small Python function. The steps with the
 model can be silent for minutes: the tool test may take up to 10 minutes, the demo up to 35, and the first image build comes on top. A pass
 ends like this (`...` marks what is left out):
 

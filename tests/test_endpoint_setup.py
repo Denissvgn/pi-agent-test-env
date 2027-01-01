@@ -332,16 +332,21 @@ class HostMappingTests(CommandLine):
 class DefaultLimitTests(CommandLine):
     CONTAINER = ('--base-url', 'http://model-server:8080/v1')
 
-    def test_limits_that_are_left_out_come_from_the_server(self):
-        for reported, limits, context, cap in ((65536, (), 65536, 4096), (8192, (), 8192, 1024), (65536, ('--max-tokens', '512'), 65536, 512),
-                                               (65536, ('--context-window', '16384'), 16384, 2048)):
+    def test_defaults_follow_the_reported_or_declared_context(self):
+        cases = (
+            (65536, (), 65536, 10240, 'default for a context window of at least 32768 tokens'),
+            (8192, (), 8192, 1024, 'one eighth of the context window'),
+            (65536, ('--max-tokens', '512'), 65536, 512, None),
+            (65536, ('--context-window', '16384'), 16384, 2048, 'one eighth of the context window'),
+        )
+        for reported, limits, context, cap, cap_source in cases:
             with self.subTest(reported=reported, limits=limits):
                 server = self.server(entry={'max_model_len': reported})
                 done = self.save(*self.CONTAINER, '--host-base-url', server.url, limits=limits)
                 report = self.assertSaved(done)
                 self.assertEqual((self.stored()['context_window'], self.stored()['max_tokens']), (context, cap))
                 for option, field, value, source in (('--context-window', 'context_window', context, 'max_model_len'),
-                                                     ('--max-tokens', 'max_tokens', cap, 'one eighth of the context window')):
+                                                     ('--max-tokens', 'max_tokens', cap, cap_source)):
                     chosen = option not in limits
                     self.assertEqual(field in report['defaults'], chosen)
                     self.assertEqual(f'{option} is not given: {value} (' in done.stderr, chosen)
@@ -350,7 +355,7 @@ class DefaultLimitTests(CommandLine):
                         self.assertIn(source, report['defaults'][field]['source'])
                         self.assertIn(source, done.stderr)
 
-    def test_an_unknown_context_is_refused_and_both_options_are_named(self):
+    def test_an_unknown_context_is_refused_with_recovery_advice(self):
         silent = self.server(entry={'meta': {'n_ctx_train': 131072}})  # what a model was trained for is not what is loaded
         telling = self.server(entry={'max_model_len': 65536})
         for server, extra, key in ((silent, (), KEY), (silent, ('--max-tokens', '512'), KEY), (silent, ('--no-auth',), ''),
@@ -358,8 +363,10 @@ class DefaultLimitTests(CommandLine):
             with self.subTest(extra=extra):
                 done = self.save(*self.CONTAINER, '--host-base-url', server.url, *extra, limits=(), PI_API_KEY=key)
                 report = self.assertRefused(done, 'context-unknown')
-                self.assertIn('--context-window', report['detail'])
-                self.assertIn('--max-tokens', report['detail'])
+                why = 'it is not asked with --no-verify' if '--no-verify' in extra else 'the server does not report it'
+                self.assertIn(why, report['detail'])
+                self.assertIn('--context-window', report['next'])
+                self.assertIn('Use --max-tokens to set the reply cap explicitly.', report['next'])
                 self.assertFalse((self.root / 'secrets').exists())
         self.assertEqual(telling.requests, [])  # --no-verify sends no request
 
@@ -368,7 +375,7 @@ class DefaultLimitTests(CommandLine):
         done = self.save(*self.CONTAINER, '--host-base-url', server.url, limits=())
         self.assertRefused(done, 'chat-failed', 12)
         self.assertIn('--context-window is not given: 32768 (reported by the server as context_length)', done.stderr)
-        self.assertIn('--max-tokens is not given: 4096 (', done.stderr)
+        self.assertIn('--max-tokens is not given: 10240 (default for a context window of at least 32768 tokens)', done.stderr)
 
     def test_a_json_caller_finds_the_chosen_limits_in_the_document_only(self):
         server = self.server(entry={'max_model_len': 8192})

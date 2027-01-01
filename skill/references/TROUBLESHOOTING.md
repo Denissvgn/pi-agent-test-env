@@ -39,7 +39,7 @@ not explain. `pi_lab.py` stands for `python3 "$SKILL_DIR/scripts/pi_lab.py"`.
 | `confirmation-invalid` | configuration | The confirmation record is invalid or its directory is not safe. | Run `env confirm --session ID` again; if it persists, remove the confirmation directory that the message names. |
 | `confirmation-required` | configuration | The change was not confirmed. | Read the list that `apply --check` prints, then pass --yes or answer y on a terminal. |
 | `context-too-small` | configuration | The context window of the model is smaller than the endpoint requires. | Load the model with a larger context window or lower context_window and max_tokens in the endpoint file. |
-| `context-unknown` | configuration | The context window of the model is not given and the server does not report it. | Pass --context-window with the context that the server loaded, and --max-tokens with the reply cap, to `env save`. |
+| `context-unknown` | configuration | The context window of the model is not given and the server does not report it. | Pass the loaded context window to `env save` with --context-window. Use --max-tokens to set the reply cap explicitly. |
 | `control_lock_busy` | infrastructure | A control-plane lock stayed held for longer than the bounded wait. | Find the process that holds the lock (a stopped steer, extend-budget or patch command), end it and try again. |
 | `controller_lost` | infrastructure | The supervising controller of the run was lost. | Check whether the parent process was stopped or its terminal closed, then start a new run; the recorded evidence of stages that finished stays valid. |
 | `credential-unavailable` | configuration | The credential source named for an inference environment cannot be read. | Configure the explicitly selected credential source securely. |
@@ -247,19 +247,17 @@ reports `context-unknown` because the server does not state the context it loade
 **Why.** The context window the saved environment declares is larger than the model
 was loaded with, or the reply cap plus the prompt does not fit the window.
 
-**What to do.** Either load the model on the server with a larger context, or lower the
-declared values. Pass the values that the server actually uses:
+**What to do.** For an unknown window, look up the loaded context in the server configuration. If the request
+doesn't fit, load a larger window or reduce the prompt or reply cap. When saving, use the actual loaded size in
+place of `32768`:
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" env save --base-url URL --model MODEL --context-window 32768 --max-tokens 10240 &&
-python3 "$SKILL_DIR/scripts/pi_lab.py" env status --session ID
+python3 "$SKILL_DIR/scripts/pi_lab.py" env save --base-url URL --model MODEL --context-window 32768 &&
+python3 "$SKILL_DIR/scripts/pi_lab.py" quickstart
 ```
 
-Replace `32768` and `10240` with the context the server reports and a reply cap that fits
-it; do not guess them. For a model that thinks before it answers, 10,240 was enough for the model
-that we tested; other models can need more ([below](#a-reply-is-cut-at-the-reply-cap)). A context value that is
-too small for the task makes the agent stop early, so do not lower it just to pass the
-check.
+If the server needs a key, use `PI_API_KEY`. For a keyless server add `--no-auth` to `env save`; on Linux add
+`--host-gateway` when using `host.docker.internal`. Add `--max-tokens` to choose a cap below the loaded window.
 
 ## A reply is cut at the reply cap
 
@@ -278,11 +276,12 @@ another cause, for example a required tool that the agent did not use, or an emp
 **Why.** The reply cap limits each reply of the model. What a model thinks
 before it answers usually counts too, so a model that thinks at length needs a large cap. One cut reply
 makes its stage invalid, even when later replies and the check are fine: the runner does not call
-a stage complete if one of its replies was cut. `env save`, and so `quickstart`, chooses the
-smaller of 4,096 and one eighth of the context window when you name no cap.
+a stage complete if one of its replies was cut. On a new setup, `quickstart` and `env save` choose a cap of 10,240
+tokens when the loaded context is at least 32,768. With a smaller window they use one eighth rounded down,
+up to 4,096 tokens. `quickstart` reuses matching saved settings, including previously chosen caps.
 
-**What to do.** Load the model with a context window of at least 32,768 tokens, then save the
-environment again with a larger cap:
+**What to do.** Check the saved window and cap with `env status`. If you need a higher cap, load a window that
+can fit both the prompt and the new cap. For example, to raise a previously saved cap to 10,240 tokens:
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" env save --base-url URL --model MODEL --max-tokens 10240
@@ -298,12 +297,11 @@ For an endpoint file that you give to `run --endpoint`, raise the `max_tokens` i
 | Context window of the model | `env save --max-tokens 10240` |
 |---|---|
 | 8,192 | refused with `invalid-endpoint`: the cap must be smaller than the window |
-| 16,384 | accepted without a warning; Pi lowers the cap as the prompt grows, so a reply can still be cut |
+| 16,384 | accepted, with only 6,144 tokens of headroom at the full cap |
 | 32,768 or more | accepted |
 
-On any window, Pi may lower the cap when the prompt leaves too little room for it.
-10,240 lowers the risk and does not remove it: a longer reply is still cut. The longest one that
-we measured had 9,740 tokens.
+Long prompts can leave less room for replies or make the request exceed the model's window. A 10,240-token cap
+covered the longest measured reply of 9,740 tokens. A longer reply can still be cut.
 
 ## The model makes no tool calls
 

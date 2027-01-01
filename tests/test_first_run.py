@@ -45,7 +45,7 @@ PLAN = SKILL / 'assets' / 'python-feature.plan.json'
 
 
 def stub(reports_context=True):
-    """A model server on 127.0.0.1 with two models; it remembers the Authorization headers it was sent."""
+    """A model server on 127.0.0.1 with configurable listings and completion replies."""
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *arguments):
             pass
@@ -62,15 +62,20 @@ def stub(reports_context=True):
             self.server.keys.append(self.headers.get('Authorization'))
             if not self.path.endswith('/models'):
                 return self.send({}, 404)
-            context = {'max_model_len': 32768} if reports_context else {}
-            self.send({'data': [{'id': name, **context} for name in ('other-model', 'my-model')]})
+            self.send({'data': self.server.models})
 
         def do_POST(self):
-            self.rfile.read(int(self.headers.get('Content-Length', 0)))
-            self.send({'choices': [{'message': {'content': 'OK'}}]})
+            body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))))
+            if self.server.complete is not None:
+                self.server.complete(self, body)
+            else:
+                self.send({'choices': [{'message': {'content': 'OK'}}]})
 
     server = NumericThreadingHTTPServer(('127.0.0.1', 0), Handler)
     server.keys = []
+    context = {'max_model_len': 32768} if reports_context else {}
+    server.models = [{'id': name, **context} for name in ('other-model', 'my-model')]
+    server.complete = None
     thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
     thread.start()
     return server, thread
@@ -723,8 +728,8 @@ class SkillPageCommands(Machine):
 
     def setUp(self):
         super().setUp()
-        self.new, self.status, self.think, self.quick = page_blocks(self.PAGE, '## Setup once (environment gate)')
-        self.save, self.approved = self.think.strip().splitlines()  # env save, then quickstart without options
+        self.new, self.status, self.quick, self.fallback = page_blocks(self.PAGE, '## Setup once (environment gate)')
+        self.save, self.approved = self.fallback.strip().splitlines()  # env save, then quickstart without options
         self.assertTrue(self.save.endswith(' &&'), 'quickstart must not run when env save fails')
         self.save = self.save.removesuffix(' &&')
         self.values = {'SKILL_DIR': str(SKILL), 'BASE_URL': self.base, 'MODEL_ID': 'my-model',
@@ -761,10 +766,10 @@ class SkillPageCommands(Machine):
     def saved_cap(self):
         return json.loads((Path(self.environment['PI_LAB_CONFIG_DIR']) / 'endpoint.json').read_text())['max_tokens']
 
-    def test_the_lines_for_a_model_that_thinks_save_the_larger_cap_and_need_no_yes(self):
+    def test_a_declared_context_saves_the_larger_cap_and_needs_no_yes(self):
         self.start()
-        self.assertNotIn('--yes', self.think)
-        self.typed(self.think)  # no terminal here: the approval that env save recorded has to be enough
+        self.assertNotIn('--yes', self.fallback)
+        self.typed(self.fallback)  # no terminal here: the approval that env save recorded has to be enough
         self.assertEqual(self.saved_cap(), 10240)
         self.assertEqual(self.confirmed(self.values['SESSION_ID']), (0, 'ready'))
         self.delegate()
@@ -778,11 +783,11 @@ class SkillPageCommands(Machine):
 
     def test_a_failed_save_stops_the_lines_and_leaves_the_earlier_server_alone(self):
         self.start()
-        self.typed(self.quick)  # an earlier server that this session has approved
-        self.ran_on()
+        self.typed(self.save)  # declare the window even when the server does not report it
+        self.assertEqual(self.confirmed(self.values['SESSION_ID']), (0, 'ready'))
         saved = (Path(self.environment['PI_LAB_CONFIG_DIR']) / 'endpoint.json').read_bytes()
         self.values['MODEL_ID'] = 'not-listed'
-        done = self.as_an_agent(self.think)
+        done = self.as_an_agent(self.fallback)
         self.assertEqual(done.returncode, 12, done.stdout + done.stderr)
         self.assertIn('model-not-found', done.stdout)
         self.assertEqual(self.ran_on(), set())  # no container ran
@@ -791,42 +796,41 @@ class SkillPageCommands(Machine):
 
 
 class SkillPageWithoutContext(SkillPageCommands):
-    reports_context = False  # both ways stop with context-unknown, and the page's env save line takes both numbers
-
-    def save_with_numbers(self):
-        self.assertIn('`--context-window NUMBER --max-tokens NUMBER`', self.PAGE)
-        line = self.save.replace(' --max-tokens 10240', ' --context-window 32768 --max-tokens 10240')
-        self.assertNotEqual(line, self.save)
-        self.typed(line)
-        self.typed(self.approved)
-        self.assertEqual(self.confirmed(self.values['SESSION_ID']), (0, 'ready'))
-        self.delegate()
+    reports_context = False
 
     def test_the_blocks_set_the_server_up_and_delegate_a_task(self):
         self.start()
         stopped = self.typed(self.quick, code=2)
         self.assertIn('[context-unknown]', stopped.stderr)
-        self.save_with_numbers()
-
-    def test_a_failed_save_stops_the_lines_and_leaves_the_earlier_server_alone(self):
-        self.start()
-        self.typed(self.quick, code=2)
-        self.typed(self.save + ' --context-window 32768')  # an earlier server that this session has approved
-        saved = (Path(self.environment['PI_LAB_CONFIG_DIR']) / 'endpoint.json').read_bytes()
-        self.values['MODEL_ID'] = 'other-model'  # no context window is reported for it: env save fails
-        done = self.as_an_agent(self.think)
-        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
-        self.assertIn('context-unknown', done.stdout)
-        self.assertEqual(self.ran_on(), set())
-        self.assertNotIn('1/7 ', done.stdout)
-        self.assertEqual((Path(self.environment['PI_LAB_CONFIG_DIR']) / 'endpoint.json').read_bytes(), saved)
-
-    def test_the_lines_for_a_model_that_thinks_save_the_larger_cap_and_need_no_yes(self):
-        self.start()
-        stopped = self.typed(self.think, code=2)
-        self.assertIn('context-unknown', stopped.stdout)
-        self.save_with_numbers()
+        self.assertIn('--context-window', stopped.stderr)
+        self.typed(self.fallback)
+        self.assertEqual(self.confirmed(self.values['SESSION_ID']), (0, 'ready'))
         self.assertEqual(self.saved_cap(), 10240)
+        self.delegate()
+
+
+class ReadmeQuickstart(Machine):
+    def run_recipe(self, model=None):
+        readme = (ROOT / 'README.md').read_text()
+        block = page_blocks(readme, '## Quickstart')[0]
+        line = next(line for line in block.splitlines() if 'pi_lab.py quickstart' in line)
+        args = shlex.split(line.replace('http://host.docker.internal:8000/v1', self.base)) + ['--yes']
+        if model:
+            args += ['--model', model]
+        self.assertLessEqual(sum(option.startswith('--') for option in args[3:]), 4)
+        done = self.shell(shlex.join(args), cwd=ROOT)
+        self.assertIn('7/7 run: PASS', done.stdout)
+        self.assertIn('context 32768, reply cap 10240 tokens', done.stdout)
+        endpoint = json.loads((Path(self.environment['PI_LAB_CONFIG_DIR']) / 'endpoint.json').read_text())
+        self.assertEqual((endpoint['model'], endpoint['max_tokens']), ('my-model', 10240))
+
+    def test_one_listed_model(self):
+        self.server.models = [row for row in self.server.models if row['id'] == 'my-model']
+        self.run_recipe()
+
+    def test_multiple_listed_models(self):
+        self.server.models[0]['max_model_len'] = 8192
+        self.run_recipe('my-model')
 
 
 class RecipeCommands(Machine):

@@ -79,6 +79,13 @@ CI's static job runs it. `--measure FILE` writes the duration of every file and
 `python3 -m unittest discover -s tests` still works, but without the scrubbed
 environment, the Node.js check and the skip ceiling.
 
+To check the first-run reply caps on the wire, use an offline ARM64 environment
+that allows loopback and has the newest reviewed Pi and Node.js installed.
+Run `python3 tests/scripted_reply_caps.py --pi /path/to/pi` from the exact candidate.
+The check prints the saved cap, the limit sent by Pi, and the scripted server's
+outcome for short, long and over-window requests. The loopback service, candidate
+worker and Pi run in the same environment with synthetic inputs and a throwaway key.
+
 The strict package check also compares `skill/MANIFEST.sha256` with the package
 bytes. CI's Linux jobs run it through the container runner below, so a pull
 request that changes files under `skill/` regenerates the manifest (see

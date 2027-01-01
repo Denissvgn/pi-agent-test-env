@@ -62,7 +62,8 @@ def register(subparsers):
         'quickstart', help='Go from a clone to a first passing run in one command',
         description='Uses the session in PI_LAB_SESSION, or a new one that it prints. Results go to the results_dir that '
                     '`defaults show` prints. After a passing run it saves image, resources and host_gateway to the user '
-                    'defaults file, which later commands read.')
+                    'defaults file, which later commands read. For a new environment the saved reply cap is '
+                    f'{lab_env.DEFAULT_REPLY_LIMIT_HELP}.')
     parser.add_argument('--base-url',
                         help='Set up the model server at this base URL, as a container reaches it (default: unset, '
                              'reuse the saved environment)')
@@ -206,8 +207,10 @@ class Quickstart:
             self.endpoint, self.host_gateway = lab_env.summary(endpoint), lab_env.saved_host_gateway(meta)
             self.record('environment', 'already-done' if plan['confirmed'] else 'done',
                         f'reused the saved environment: {endpoint["base_url"]}, model {endpoint["model"]}'
+                        f', context {endpoint["context_window"]}, reply cap {endpoint["max_tokens"]} tokens'
                         + ('' if plan['confirmed'] else ', now confirmed for this session'),
                         action='reused', base_url=endpoint['base_url'], model=endpoint['model'],
+                        context_window=endpoint['context_window'], max_tokens=endpoint['max_tokens'],
                         host_gateway=self.host_gateway)
             return
         if wanted['base_url'] is None:
@@ -242,8 +245,11 @@ class Quickstart:
             tokens.append('--no-auth')
         saved = self.env_command(tokens)
         self.endpoint, self.host_gateway = saved['environment'], saved.get('host_gateway') is True
-        self.record('environment', 'done', f'saved {base}, model {model}, confirmed for this session',
-                    action='saved', base_url=base, model=model, host_gateway=self.host_gateway)
+        context, cap = self.endpoint['context_window'], self.endpoint['max_tokens']
+        self.record('environment', 'done',
+                    f'saved {base}, model {model}, confirmed for this session, context {context}, reply cap {cap} tokens',
+                    action='saved', base_url=base, model=model, context_window=context, max_tokens=cap,
+                    defaults=saved['defaults'], host_gateway=self.host_gateway)
 
     def step_key(self, plan):
         name = self.endpoint.get('api_key_env') or KEY_NAME

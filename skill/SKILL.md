@@ -67,27 +67,24 @@ The user chooses the model: if they named none, list them with `env discover --b
 `127.0.0.1` in place of `host.docker.internal`) and ask. A model that the server does not list ends with `model-not-found`,
 which names the listed ones.
 
-A model that thinks before it answers needs more than the reply cap of 4,096 tokens that `quickstart` saves: one reply that reaches
-the cap ends the run with `FAIL`. Ask whether the model thinks; if the user doesn't know, treat it as one that does.
-
-Run these only after the user has named or approved both the server and the model. For a model that thinks, with a context window
-of at least 32,768 tokens (`env discover` shows a reported one; with less, ask the user to load it with more first), run these lines, without `--yes`.
-```bash
-python3 SKILL_DIR/scripts/pi_lab.py env save --session SESSION_ID --base-url BASE_URL --model MODEL_ID --max-tokens 10240 &&
-PI_LAB_SESSION=SESSION_ID python3 SKILL_DIR/scripts/pi_lab.py quickstart
-```
-For a model that doesn't, or if a larger window isn't possible (then tell the user that a cut reply can end the run with `FAIL`):
+Run the setup only after the user has named or approved both the server and the model.
 ```bash
 PI_LAB_SESSION=SESSION_ID python3 SKILL_DIR/scripts/pi_lab.py quickstart --base-url BASE_URL --model MODEL_ID --yes
+```
+When discovery reports no loaded context (`context-unknown`), ask the user for the size configured on the server.
+Use the loaded size in place of `32768`, then run `quickstart` with the saved environment:
+```bash
+python3 SKILL_DIR/scripts/pi_lab.py env save --session SESSION_ID --base-url BASE_URL --model MODEL_ID --context-window 32768 &&
+PI_LAB_SESSION=SESSION_ID python3 SKILL_DIR/scripts/pi_lab.py quickstart
 ```
 Add `--no-auth` for a server without a key, and to `env save` also `--host-gateway` on Linux. With no approval for the session, no
 `--yes` and no terminal to ask on, `quickstart` contacts nothing and exits 11; the confirm command that it prints keeps this session
 and is for after the user's yes. A missing key is exit 3 (`env save`: `endpoint-auth-failed` or `missing-secret`, exit 12; see Keys): run it again once stored.
 
-Tell the user the saved context window and reply cap (`env status` shows them): a reply that reaches the cap is cut, and what a model
-thinks usually counts against it. If either way stops with `context-unknown`, ask the user for both numbers, the context window and the
-reply cap (never take them from a model card; suggest 10240 for a model that thinks). Run the `env save` line with
-`--context-window NUMBER --max-tokens NUMBER` in place of its `--max-tokens 10240`, then the `quickstart` line that follows it.
+Tell the user the saved context window and reply cap (`env status` shows them). For new settings, both commands choose 10,240
+tokens at a context window of at least 32,768. Below that they use one eighth of the window rounded down, up to 4,096 tokens.
+Thinking usually counts toward that cap. Long prompts can leave less room, and a cut reply can end the run with `FAIL`.
+Use `env save --max-tokens` to choose a different cap explicitly.
 The `env save` options `--image-input` (no smoke test checks it) and `--reasoning-level` need the user's word too. For another image or model,
 run `preflight` and `smoke`, and stop if either fails. Checking an image runs it: use only images from trusted sources.
 

@@ -451,8 +451,8 @@ TABLE = (
             '--host-gateway, and keep the loopback address as --host-base-url.')),
     Reason('context-unknown', CONFIGURATION,
            'The context window of the model is not given and the server does not report it.',
-           ('Pass --context-window with the context that the server loaded, and --max-tokens with the reply '
-            'cap, to `env save`.')),
+           ('Pass the loaded context window to `env save` with --context-window. '
+            'Use --max-tokens to set the reply cap explicitly.')),
     Reason('context-too-small', CONFIGURATION,
            'The context window of the model is smaller than the endpoint requires.',
            ('Load the model with a larger context window or lower context_window and max_tokens in '
