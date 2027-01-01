@@ -16,7 +16,7 @@ On a server the user has confirmed, you may delegate, run and report on your own
 Version 4.12.0 is stable for the capabilities qualified in 4.5.0: serial, parallel and indexed runs, endpoint files,
 frozen experiments, the fixture lookup tool, application credentials and browser tasks. This release was tested on
 native ARM64 with Pi 1.12.0 only, the newest reviewed release and the built-in image; Pi 1.5.2 is no longer qualified
-and native AMD64 is unqualified. `registry-compact` apart, new commands such as `delegate` were not in that test. A result
+and native AMD64 is unqualified. New commands such as `delegate` remain unqualified. A result
 never carries over to another image, model or configuration ([QUALIFICATION.md](QUALIFICATION.md#stability)). Use an
 experimental feature only when the user asks for it, and report what it produced as unqualified.
 
@@ -209,7 +209,7 @@ Paths are relative to SKILL_DIR. Pages marked (experimental) need the user's opt
 - Read [BROWSER](references/BROWSER.md) for browser tests; [APPLICATION-CREDENTIALS](references/APPLICATION-CREDENTIALS.md) for app logins.
 - Read [AGENT-PROFILES](references/AGENT-PROFILES.md) for the fixture tool; [PULL-REQUESTS](references/PULL-REQUESTS.md) before a merge or release.
 - Read [APPLICATION-CLIENT](references/APPLICATION-CLIENT.md) (experimental) for typed app actions without keys in the agent.
-- Read [REGISTRY-RECOVERY](references/REGISTRY-RECOVERY.md) for registry errors and leftovers; experimental there: `leftovers`, `cleanup --run`, [untried states](QUALIFICATION.md#stability).
+- Read [REGISTRY-RECOVERY](references/REGISTRY-RECOVERY.md#qualification-scope) for the stable cases on a dedicated lease (healthy inspection, tested killed-owner recovery, dry-run then manual compaction). Other states, automatic compaction, `leftovers` and `cleanup --run` remain experimental.
 - Read [APPLICATION-OWNER-CLEANUP](references/APPLICATION-OWNER-CLEANUP.md) (experimental) when an app helper is stuck.
 - Read [APPLICATION-OWNER-READER](references/APPLICATION-OWNER-READER.md) (experimental) to implement its proof reader.
 - Read [OWNER-CLEANUP-COMPATIBILITY](references/OWNER-CLEANUP-COMPATIBILITY.md) (experimental) for its proof formats.

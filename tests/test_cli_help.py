@@ -23,7 +23,7 @@ BUILTIN_COMMANDS = (
     'application-owner-inspect', 'application-owner-recover', 'leftovers', 'cleanup',
 )
 EXPERIMENTAL_COMMANDS = {
-    'compile-application-plan', 'registry-inspect', 'registry-recover',
+    'compile-application-plan',
     'application-owner-inspect', 'application-owner-recover', 'leftovers', 'cleanup',
 }
 

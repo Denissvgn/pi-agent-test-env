@@ -209,11 +209,20 @@ def _runner_identity():
 
 
 def add_arguments(sub, default_lock):
-    for name, help_text in (
-        ('registry-inspect', 'Inspect the registry offline (experimental)'),
-        ('registry-recover', 'Reconcile prior ownership (experimental)'),
+    for name, help_text, description in (
+        ('registry-inspect',
+         'Inspect offline (stable only for a healthy, nonempty registry on a dedicated lease)',
+         'The native ARM64 campaign observed a healthy, nonempty registry under an existing '
+         'dedicated lease. It reported no pending records and left the registry unchanged. '
+         'Inspection in other registry states is experimental.'),
+        ('registry-recover',
+         'Reconcile ownership (stable only for the tested killed-owner case on a dedicated lease)',
+         'The native ARM64 campaign used the existing dedicated lease and a new receipt directory '
+         'after a killed owner left a running container. Recovery removed the container, released '
+         'the records, and wrote the receipt. The next admission succeeded. Other recovery states '
+         'are experimental.'),
     ):
-        parser = sub.add_parser(name, help=help_text)
+        parser = sub.add_parser(name, help=help_text, description=description)
         parser.add_argument('--lock-file', default=default_lock,
                             help='Select the existing lease and its registry (default: PI_LAB_LOCK_FILE or shared per-user lease)')
         parser.add_argument('--lock-wait-seconds', type=float, default=0,

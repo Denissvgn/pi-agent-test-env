@@ -5,6 +5,26 @@ dispatch. A failed prerequisite remains `host-registry-unsafe`, `BLOCKED`, exit 
 Capacity exhaustion and a busy lease retain their separate reasons. The default
 lease selection, including the existing legacy-path compatibility, is unchanged.
 
+## Qualification scope
+
+The [native ARM64 release campaign](../QUALIFICATION.md#stable-4120-release-campaign)
+used an existing dedicated lease on the same host for three registry cases:
+
+- `registry-inspect` reported a healthy, nonempty registry with no pending records
+  and left it unchanged.
+- `registry-recover` used a new output directory after a killed owner left a
+  running container. It removed the container, released its records and wrote
+  the recovery receipt. The next admission succeeded.
+- `registry-compact --dry-run` selected released records and changed nothing.
+  Manual `registry-compact` then archived the released records and preserved the
+  one unreleased record. The next admission reconciled that record and succeeded.
+
+Other registry states, including damaged, quarantined or application-helper
+records and interrupted compaction, remain experimental. Automatic compaction
+at a terminal close, `leftovers` and `cleanup --run` are also experimental.
+See the [stability table](../QUALIFICATION.md#stability) and
+[experimental features](EXPERIMENTAL.md).
+
 ## Diagnostic contract
 
 Standalone admission failures and sealed run/smoke infrastructure failures can
@@ -172,9 +192,10 @@ Admission, reconciliation and history validation never read the archive; it is
 the durable record of what was compacted, not ownership authority. Pending,
 quarantined, application-helper and owner-proof records stay byte for byte.
 
-A normal terminal close compacts automatically when more than half of the limit
-(4,096 records) is in use. A refused automatic compaction leaves every record in
-place and does not fail the run; `registry-compact` then reports the cause.
+Automatic compaction at a normal terminal close is experimental. It runs when
+more than half of the limit (4,096 records) is in use. A refused automatic
+compaction leaves every record in place and does not fail the run.
+`registry-compact` then reports the cause.
 
 | Outcome | Meaning |
 | --- | --- |
@@ -188,6 +209,8 @@ Clients released before compaction refuse a registry directory that contains
 clients that share the lease quiesced, as for other registry format changes.
 
 ## What one run left behind
+
+`leftovers` and `cleanup --run` are experimental.
 
 A supervisor removes each container it started. When the supervisor itself is
 killed, or Docker restarts, a container can stay. The next operation that takes
