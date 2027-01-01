@@ -386,6 +386,8 @@ class Indexed(Runner):
                 result = json.loads(out)
                 verdict = result['verdict']
                 self.assertEqual((code, result['status'], result['infrastructure']['reason']), (1, 'FAIL', reason))
+                self.assertEqual(result['invocation'], {'status': 'invalid', 'attempted_stages': 1})
+                self.assertTrue(result['agents'][0]['invocation_verified'])
                 self.assertEqual((verdict['outcome'], verdict['attribution'], verdict['stage'], verdict['reason']),
                                  (outcome, 'endpoint', 'preflight-2', reason))
 

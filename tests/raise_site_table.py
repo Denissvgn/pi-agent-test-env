@@ -321,7 +321,6 @@ SITES = {
     ('pi_lab.py', 'require_engine', 'PODMAN_MESSAGE'): (('unsupported-engine', 'unsupported-engine'), ('infrastructure', 'infrastructure')),
     ('pi_lab.py', 'require_engine', "f'Docker Engine {shown} is older than {host_support.MINIMUM_ENGINE_TEX"): (('docker-too-old',), ('infrastructure',)),
     ('pi_lab.py', 'require_platform_features', "f'A native linux/arm64 Docker daemon is needed for {host_support.descr"): (('feature-requires-arm64',), ('configuration',)),
-    ('pi_lab.py', 'require_started_container', "f'Docker does not accept the mount option bind-recursive=disabled: its"): (('docker-too-old',), ('infrastructure',)),
     ('pi_lab.py', 'require_host', "'A Linux container engine is required'"): (('docker-unavailable',), ('infrastructure',)),
     ('pi_lab.py', 'require_host', "'Remote Docker daemon not supported by this runner: bind sources must "): (('docker-remote',), ('infrastructure',)),
     ('pi_lab.py', 'require_run_user', "'Use a non-root host user (or explicitly choose a nonzero --uid and pr"): (('root-user-refused',), ('configuration',)),

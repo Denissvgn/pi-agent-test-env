@@ -72,7 +72,7 @@ import pi_contract
 import release_contracts
 import untrusted
 from untrusted import json_text, printable, printable_command, printable_line, printable_lines, shell_quote
-from diagnostics import ENVIRONMENT_STATE_CODES, LabError, classify_docker_error, failure_text, first_line, remedy
+from diagnostics import ContainerStartError, ENVIRONMENT_STATE_CODES, LabError, classify_docker_error, failure_text, first_line, remedy
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'runtime'
@@ -436,13 +436,51 @@ def note_control_lock_busy(result):
     if 'control_lock_busy' not in warnings:result['control_warnings']=[*warnings,'control_lock_busy']
 
 
+def docker_launch_arguments(argv, logdir):
+    """Docker writes this host-only ID after creation and before starting the container."""
+    return [*argv[:2], '--cidfile', str(logdir / 'container.cid'), *argv[2:]]
+
+
+def observe_container_start(result, logdir, code):
+    """Observe whether the container started before removing it."""
+    state = result.get('container_state', {})
+    never_started = state.get('StartedAt') == '0001-01-01T00:00:00Z' and not state.get('OOMKilled')
+    if never_started:
+        result['started'] = False
+    if code is None or any(result.get(key) for key in
+            ('cancelled', 'timed_out', 'log_limit_exceeded', 'interrupts_applied', *outcomes.SUPERVISOR_FAULTS)):
+        return
+    if never_started:
+        result.update(launch_failure='docker-error', launch_evidence='container-never-started', docker_exit_code=code)
+        return
+    # Without the engine's start time, use the reserved CLI exits and ID receipt together.
+    if state or code not in (125, 126, 127):
+        return
+    try:
+        if (logdir / 'container.cid').stat().st_size:
+            return
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return
+    detail = ''
+    with contextlib.suppress(OSError):
+        with (logdir / 'stderr.log').open(errors='replace') as stream:
+            detail = stream.read(8192)
+    reason = 'docker-too-old' if 'bind-recursive' in detail else classify_docker_error(detail)
+    result.update(started=False, launch_failure=reason, launch_evidence='container-id-not-issued', docker_exit_code=code)
+
+
 def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
                secret: str = '', max_bytes: int = 64 * 1024 * 1024, stage=None, keep_budget=False, resume_budget=False,
                application_secrets=None, redaction_secrets=(), native_control=None) -> dict:
     """Drain both pipes continuously. Bound wall time/log size; remove the container on all exits."""
     logdir.mkdir(parents=True, exist_ok=True)
+    docker_run = argv[:2] == ['docker', 'run']
     registry=ownership_registry.CURRENT.get();launch=None
-    if registry is not None and argv[:2]==['docker','run']:
+    if docker_run:
+        argv = docker_launch_arguments(argv, logdir)
+    if registry is not None and docker_run:
         launch,argv=registry.intent(argv,name,binding={'stage_id':stage[1]['stage_id'],'segment_id':controls.read(stage[0]/'stages'/stage[1]['stage_id']/'state.json').get('segment_id')} if stage else None)
     save(logdir / 'command.json', {'argv': argv, 'api_key_inherited': bool(secret), 'started_at': now()})
     application_secrets = application_secrets or {}
@@ -461,7 +499,7 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
     budget = None
     cleanup_deadline = None
     grace = max(0.1, min(30,timeout-stage[1]['original_limits']['timeout_seconds'])) if stage else 10
-    p = None
+    p = code = None
     result = {'exit_code': 2, 'started':False, 'timed_out': False, 'log_limit_exceeded': False}
     if key_rules.skips_redaction(held_secrets):
         result['redaction'] = key_rules.SKIPPED
@@ -510,7 +548,17 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
             with controls.bounded_locks():
                 budget=controls.read(controls.budget_path(stage[0],stage[1])) if resume_budget else controls.start_budget(stage[0],stage[1],start,grace,native_control=native_control)
             if resume_budget:controls.publish_budget(stage[0],stage[1],budget)
-        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, start_new_session=True)
+        try:
+            p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, start_new_session=True)
+        except OSError as exc:
+            if not docker_run:
+                raise
+            reason = ('docker-cli-missing' if isinstance(exc, FileNotFoundError) else
+                      'docker-permission-denied' if isinstance(exc, PermissionError) else 'docker-error')
+            result.update(launch_failure=reason, launch_evidence='docker-cli-not-executed')
+            (logdir / 'stderr.log').write_text(redactor.value(str(exc)), errors='backslashreplace')
+            guard.protect()
+            return result
         if native_control is not None:native_control.mark_running()
         result['started']=True
         threads = [threading.Thread(target=drain, args=(p.stdout, logdir / 'stdout.jsonl'), daemon=True),
@@ -526,7 +574,7 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
                 result['log_limit_exceeded'] = over.is_set()
                 cleanup_deadline=time.monotonic()+grace
                 with resources.deferred_interrupts():
-                    if argv[:2] == ['docker','run']:
+                    if docker_run:
                         docker_command(['docker','rm','-f',name])
                     else:
                         os.killpg(p.pid,signal.SIGTERM)
@@ -543,7 +591,7 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
                         state=controls.resolve(stage[0],stage[1]['stage_id'])[1]
                         for directive in segments.pending(stage[0],stage[1],state.get('segment_id'),set(result.get('interrupts_applied',[]))):
                             if directive.get('interrupt'):
-                                sent=docker_command(['docker','kill','--signal=SIGUSR1',name],DOCKER_SIGNAL_SECONDS) if argv[:2]==['docker','run'] else None
+                                sent=docker_command(['docker','kill','--signal=SIGUSR1',name],DOCKER_SIGNAL_SECONDS) if docker_run else None
                                 if sent is None:
                                     try:p.send_signal(signal.SIGUSR1)
                                     except ProcessLookupError:sent=argparse.Namespace(returncode=1)
@@ -594,13 +642,13 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
                     if 'native_tool_budget' in final_budget:result['native_tool_budget']=final_budget['native_tool_budget']
                 except (OSError,ValueError,controls.ControlError) as exc:
                     result['budget_error']=str(exc);result['exit_code']=2
-            if argv[:2] == ['docker', 'run']:
+            if docker_run:
                 cleanup_deadline=max(cleanup_deadline,time.monotonic()+DOCKER_CLEANUP_WINDOW_SECONDS)
                 inspect = docker_command(['docker', 'inspect', name])
                 if inspect.returncode == 0:
                     try:
                         data = json.loads(inspect.stdout)[0]
-                        result['container_state'] = {k: data.get('State', {}).get(k) for k in ('ExitCode', 'OOMKilled', 'Error')}
+                        result['container_state'] = {k: data.get('State', {}).get(k) for k in ('ExitCode', 'OOMKilled', 'Error', 'StartedAt')}
                         result['applied_limits'] = {k: data.get('HostConfig', {}).get(k) for k in ('NanoCpus', 'CpuPeriod', 'CpuQuota', 'Memory', 'MemorySwap', 'PidsLimit')}
                         if result['container_state'].get('OOMKilled'):
                             result['exit_code'] = result.get('exit_code') or 137
@@ -608,7 +656,8 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
                         result['inspection_warning'] = str(exc)
                 else:
                     result['inspection_warning'] = inspect.stderr.strip()
-            cleanup = docker_command(['docker', 'rm', '-f', name]) if argv[:2]==['docker','run'] else argparse.Namespace(returncode=0,stderr='')
+                observe_container_start(result, logdir, code)
+            cleanup = docker_command(['docker', 'rm', '-f', name]) if docker_run else argparse.Namespace(returncode=0,stderr='')
             # `docker run` that is still at work can create the container after a removal that found nothing.
             # Until it has ended, or its container was removed, no answer of Docker proves that nothing is left.
             while (launch is not None and cleanup.returncode and p is not None and p.poll() is None
@@ -625,7 +674,7 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
                 result['cleanup_confirmed']=not launching and registry.confirm_absent(launch)
                 result['ownership_launch_id']=launch['launch_id']
             if p is not None:
-                if argv[:2] != ['docker','run']:
+                if not docker_run:
                     try:os.killpg(p.pid,signal.SIGKILL)
                     except ProcessLookupError:pass
                 elif p.poll() is None:p.kill()
@@ -634,6 +683,7 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
             trigger='timeout' if result['timed_out'] else ('log_limit' if result['log_limit_exceeded'] else ('completed' if result['exit_code']==0 else 'process_error'))
             if result.get('container_state',{}).get('OOMKilled'):trigger='oom'
             if result.get('interrupts_applied') and trigger=='process_error':trigger='interrupted'
+            if result.get('launch_failure'):trigger='not_started'
             if result.get('cancelled'):trigger='cancelled'
             result['termination_reason']=trigger
             if not result.get('cleanup_confirmed'):
@@ -676,16 +726,9 @@ def image_info(image: str, selected_platform: str) -> dict:
             'default_user': data.get('Config', {}).get('User') or ''}
 
 
-def require_started_container(result: dict, detail: str) -> None:
-    """Name the engine when Docker itself could not start the probe (exit code 125); else the image is at fault."""
-    if result.get('exit_code') != 125:
-        return
-    if 'bind-recursive' in detail:
-        raise LabError('Docker does not accept the mount option bind-recursive=disabled: its command or its engine is '
-                       f'older than {host_support.MINIMUM_ENGINE_TEXT}', 'docker-too-old', remedy('docker-too-old'))
-    reason = classify_docker_error(detail)
-    if reason in ENGINE_REASONS:
-        raise docker_failure('Docker could not start the image probe', detail, reason)
+def require_started_container(result: dict, phase: str, stage: str) -> None:
+    if result.get('launch_failure'):
+        raise ContainerStartError(result, phase, stage)
 
 
 def probe_timeout(environment: dict) -> int:
@@ -729,9 +772,9 @@ def probe_image(args, image: str, observe_only=False) -> dict:
             if receipt_path and (top/'logs/process.json').exists():
                 probe_receipt['process']=controls.read(top/'logs/process.json')
                 controls.atomic(receipt_path,probe_receipt)
+        require_started_container(result, 'image', 'image-probe')
         if result['exit_code']:
             detail = (top / 'logs/stderr.log').read_text(errors='replace')[-6000:]
-            require_started_container(result, detail)
             raise LabError(f'Image capability probe failed: {detail}', 'image-probe-failed')
         try:
             info['capabilities'] = untrusted.loads((top / 'logs/stdout.jsonl').read_bytes())
@@ -975,7 +1018,7 @@ def layer_image(args) -> dict:
             receipt['release_contract'] = admit_image(receipt, base_release)
             require_image_contract(receipt)
         except LabError as exc:
-            if exc.reason in ENGINE_REASONS or exc.reason == 'command-failed':
+            if isinstance(exc, ContainerStartError) or exc.reason in ENGINE_REASONS or exc.reason == 'command-failed':
                 raise  # Docker failed or did not answer: that says nothing about the image
             raise LabError(f'The layered image is refused and not named {args.image}: {exc}',
                            'image-incompatible', LAYER_REMEDY) from exc
@@ -1059,7 +1102,7 @@ def ensure_image(args) -> dict:
                     save(checked_path(Path(args.receipt)), receipt)
                 return receipt
             except LabError as exc:
-                if exc.reason in ENGINE_REASONS or exc.reason == 'command-failed':
+                if isinstance(exc, ContainerStartError) or exc.reason in ENGINE_REASONS or exc.reason == 'command-failed':
                     raise  # Docker failed or did not answer, whatever the candidate: a build would fail in the same way
                 if exc.reason == 'image-contract-violated':
                     raise  # an image that exists and breaks a clause is refused under every policy, never built over
@@ -2776,7 +2819,11 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
         return 2
     if failure is not None:
         held_by=_busy_holder(attempt.record['infrastructure'],failure)
-        code = emit_failure(failure, phase=attempt.record['infrastructure']['phase'], held_by=held_by)
+        terminal = {}
+        if isinstance(failure, ContainerStartError):
+            status, exit_code = outcomes.status(attempt.record)
+            terminal = {'outcome': status, 'exit_code': exit_code}
+        code = emit_failure(failure, phase=attempt.record['infrastructure']['phase'], held_by=held_by, **terminal)
         internal_error = code == 70
         process_code = EXIT_NEEDS_SECRET if code == EXIT_NEEDS_SECRET else None
     try:report=attempt.finalize()
@@ -2804,6 +2851,16 @@ def _observe_last_process(attempt):
         if desc['kind']=='agent' and result.get('started'):
             attempt.record['invocation']['status']='invalid'
     except (OSError,ValueError,controls.ControlError):pass
+
+
+def require_started_agent(result, invocation, label):
+    if not result.get('launch_failure'):
+        return
+    # A refused continuation still belongs to a stage whose earlier segment ran.
+    if not any(segment['process'].get('started') for segment in result.get('segments', [])):
+        invocation['attempted_stages'] -= 1
+    invocation['status'] = 'invalid' if invocation['attempted_stages'] else 'not_started'
+    require_started_container(result, 'agent', label)
 
 
 @contextlib.contextmanager
@@ -2998,11 +3055,13 @@ def _execute_suite(args,attempt,smoke=False):
         endpoint=egress.begin(sys.modules[__name__],args,image,runroot,endpoint,summary['network'])
         boundary_result = run_stage(args, image['id'], runroot, workspace, 'boundary', ['boundary'], network='none', redaction_secrets=redaction_secrets)
         attempt.process(boundary_result)
+        require_started_container(boundary_result, 'preflight', 'boundary')
         if boundary_result['exit_code'] or boundary_result.get('cleanup_confirmed') is not True:
             raise LabError('Filesystem isolation probe failed; inspect boundary/stderr.log', 'isolation-probe-failed')
         api = run_stage(args, image['id'], runroot, workspace, 'preflight', preflight_arguments,
                         endpoint=endpoint, secret=secret, timeout=preflight_timeout, redaction_secrets=redaction_secrets)
         attempt.process(api)
+        require_started_container(api, 'preflight', 'preflight')
         if api['exit_code'] or api.get('cleanup_confirmed') is not True:
             raise preflight_error(args, runroot, 'preflight', endpoint,
                                   'Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.')
@@ -3010,6 +3069,7 @@ def _execute_suite(args,attempt,smoke=False):
             browser_result = run_stage(args, image['id'], runroot, workspace, 'browser',
                                       ['browser'] + (['--webgl'] if args.software_webgl else []), network='none', redaction_secrets=redaction_secrets)
             attempt.process(browser_result)
+            require_started_container(browser_result, 'preflight', 'browser')
             if browser_result['exit_code'] or browser_result.get('cleanup_confirmed') is not True:
                 raise LabError('Real Chromium smoke failed. Inspect browser/stderr.log; do not auto-disable its sandbox.', 'browser-probe-failed')
         summary['infrastructure']['phase']='setup'
@@ -3018,10 +3078,11 @@ def _execute_suite(args,attempt,smoke=False):
             r = run_stage(args, image['id'], runroot, workspace, label, ['check'], task=t,
                           network=args.network if t['network'] == 'inherit' else 'none', timeout=t['timeout_seconds'], redaction_secrets=redaction_secrets)
             attempt.process(r)
+            require_started_container(r, 'setup', label)
             if r['exit_code'] or r.get('cleanup_confirmed') is not True:
                 raise LabError(f'Setup command failed: {label}', 'setup-failed')
         summary['infrastructure'].update(status='ready',phase='agents')
-        failed = False
+        any_recovered = False
         for i, task in enumerate(plan['agents']):
             if indexed:endpoint,secret=indexed.stage(task['name'],args)
             if indexed:pi_contract.model_configuration(endpoint,args.observed_pi_version)
@@ -3032,19 +3093,19 @@ def _execute_suite(args,attempt,smoke=False):
                     ['preflight','--request-timeout',str(limits['request_timeout_seconds'])],endpoint=endpoint,secret=secret,
                     timeout=limits['container_timeout_seconds'],redaction_secrets=redaction_secrets)
                 attempt.process(preflight)
+                require_started_container(preflight, 'preflight', 'preflight-'+str(i+1))
                 if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:
                     raise preflight_error(args,runroot,'preflight-'+str(i+1),endpoint,'Indexed stage preflight failed')
             if indexed:
                 pi_contract.model_configuration(endpoint,args.observed_pi_version)
             label = f'agent-{i+1}-{task["name"]}'
-            previous_invocation=summary['invocation']['status']
             summary['invocation']['attempted_stages']+=1
             summary['invocation']['status']='invalid'
             attempt.persist()
             r = run_stage(args, image['id'], runroot, workspace, label, ['agent'], task=task,
                           endpoint=endpoint, secret=secret, access=task['access'], timeout=task['timeout_seconds'] + 30,
                           application_secrets=stage_credentials.get(task['name']), redaction_secrets=redaction_secrets)
-            summary['invocation']['status']='invalid'
+            require_started_agent(r, summary['invocation'], label)
             attempt.cause(r.get('termination_reason','completed' if r['exit_code']==0 else 'process_error'),r['exit_code'])
             if not r.get('cleanup_confirmed',False):attempt.cause('cleanup_error')
             version=re.search(r'\b(\d+\.\d+\.\d+)\b',image.get('capabilities',{}).get('pi',''))
@@ -3069,11 +3130,13 @@ def _execute_suite(args,attempt,smoke=False):
                 summary['native_tool_budgets']=native_budget_reporting.record_projection(summary,
                     stage_names=[stage['name'] for stage in plan['agents']],required_stages=native_required)
             save(runroot / 'summary.json', summary)
-            summary['invocation']['status']=evidence.get('invocation_status','verified' if evidence['agent_invocation_verified'] else 'invalid')
-            if previous_invocation=='recovered' and evidence.get('completion_verified',evidence['agent_invocation_verified']):summary['invocation']['status']='recovered'
-            if not evidence.get('completion_verified',evidence['agent_invocation_verified']) or r.get('cleanup_confirmed') is not True:
+            stage_status = evidence.get('invocation_status', 'verified' if evidence['agent_invocation_verified'] else 'invalid')
+            any_recovered = any_recovered or stage_status == 'recovered'
+            complete = evidence.get('completion_verified', evidence['agent_invocation_verified'])
+            if i + 1 == len(plan['agents']):
+                summary['invocation']['status'] = 'recovered' if complete and any_recovered else stage_status
+            if not complete or r.get('cleanup_confirmed') is not True:
                 summary['scoring'].update(status='skipped',reason='invocation_failed')
-                failed = True
                 break
         summary['measurement']={'usage':combine_usage([row['process'].get('usage',summarize_usage([])) for row in summary['agents']]),
             'agent_process_seconds':sum(row['process'].get('timing',{}).get('stage_end_to_end_seconds',row['process'].get('elapsed_seconds',0)) for row in summary['agents']),
@@ -3189,10 +3252,14 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
         except (OSError,LabError,controls.ControlError):
             # A launch/cleanup exception cannot authorize another runtime stage.
             process={'exit_code':2,'cleanup_confirmed':False}
-        output=(runroot/label/'stdout.jsonl').read_text(errors='replace') if (runroot/label/'stdout.jsonl').exists() else ''
-        result=scoring.evaluate(check.get('scorer'),receipts.get(index),process,output,summary['run_id'],summary['attempt_id'])
-        if process.get('cleanup_confirmed') is True and protected_hashes(copy_root,protected,record_unreadable=True,passages=passages)!=protected_before:
-            result.update(status='error',reason='acceptance_inputs_changed',task_status='unknown',score=None,test_counts=None)
+        if process.get('launch_failure'):
+            result = scoring.blank(check.get('scorer'), receipts.get(index))
+            result['reason'] = process['launch_failure']
+        else:
+            output=(runroot/label/'stdout.jsonl').read_text(errors='replace') if (runroot/label/'stdout.jsonl').exists() else ''
+            result=scoring.evaluate(check.get('scorer'),receipts.get(index),process,output,summary['run_id'],summary['attempt_id'])
+            if process.get('cleanup_confirmed') is True and protected_hashes(copy_root,protected,record_unreadable=True,passages=passages)!=protected_before:
+                result.update(status='error',reason='acceptance_inputs_changed',task_status='unknown',score=None,test_counts=None)
         result['command_sha256']=hashlib.sha256(json.dumps(check['argv']).encode()).hexdigest()
         result['post_cancellation']=post_cancel
         save(runroot/label/'score.json',result);results.append(result)
@@ -3201,6 +3268,9 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
         # Only a confirmed cleanup frees the copy: until then a container may still hold it.
         if process.get('cleanup_confirmed') is True:run_store.drop_score_copy(args,attempt,copy_root.name,note)
         else:run_store.keep_score_copy(attempt,copy_root.name,'cleanup-unconfirmed')
+        if process.get('launch_failure'):
+            summary['scoring']['results'].extend(skipped(process['launch_failure'], index+1))
+            require_started_container(process, 'check', label)
         if process.get('cleanup_confirmed') is not True:
             results.extend(skipped('cleanup_unconfirmed',index+1));break
     summary['scoring'],summary['task_result']=scoring.aggregate(results)
@@ -3290,18 +3360,22 @@ def preflight_only(args):
               **({'cli_defaults': args._cli_defaults} if getattr(args, '_cli_defaults', None) else {})}
     if 'redaction' in result:
         report['redaction'] = result['redaction']
-    if result['exit_code']:
+    failure = None
+    if result['exit_code'] or result.get('launch_failure'):
         tail = (runroot / 'preflight' / 'stderr.log').read_text(errors='replace')[-2000:] if (runroot / 'preflight' / 'stderr.log').exists() else ''
         report['stderr_tail'] = tail
-        failure = preflight_error(args, runroot, 'preflight', c,
-                                  'Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.')
+        failure = (ContainerStartError(result, 'preflight', 'preflight') if result.get('launch_failure') else
+                   preflight_error(args, runroot, 'preflight', c,
+                                   'Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.'))
         report.update(reason=failure.reason, remedy=failure.remedy)
+        if isinstance(failure, ContainerStartError):
+            report.update(phase=failure.phase, stage=failure.stage)
     save(runroot / 'summary.json', report)
     emit_document(report)
     # Not for the preflight that an indexed health check runs inside another command.
-    if result['exit_code'] and json_output() and OUTPUT['op'] == 'preflight':
+    if failure and json_output() and OUTPUT['op'] == 'preflight':
         emit_failure(failure, phase='preflight')
-    return 0 if result['exit_code'] == 0 else 2
+    return 2 if failure else 0
 
 
 def find_run_dir(args) -> Path:
@@ -3763,6 +3837,10 @@ def _tmp_check(args, image) -> dict:
         name = 'pi-lab-tmp-check-' + uuid.uuid4().hex[:10]
         argv = docker_args(other, image['id'], workspace, control, state, name, 'none', access='ro')
         result = stream_run(argv + ['boundary'], top / 'logs', 60, name)
+        if result.get('launch_failure'):
+            failure = ContainerStartError(result, 'preflight', 'boundary')
+            return {'check': 'tmp-writable', 'status': 'fail', 'process': result, 'detail': str(failure),
+                    'reason': failure.reason, 'remedy': failure.remedy}
         rows = []
         for line in (top / 'logs/stdout.jsonl').read_text(errors='replace').splitlines() if (top / 'logs/stdout.jsonl').exists() else []:
             with contextlib.suppress(ValueError):
@@ -4916,6 +4994,7 @@ def browser_check(args):
         process = run_stage(args, image['id'], root, workspace, 'browser',
                             ['browser'] + (['--webgl'] if args.software_webgl else []), network='none', timeout=90)
         report['process'] = process
+        require_started_container(process, 'preflight', 'browser')
         stdout = root / 'browser' / 'stdout.jsonl'
         observations = [untrusted.loads(line) for line in stdout.read_text().splitlines() if line.strip()]
         report['observations'] = observations
@@ -4937,6 +5016,8 @@ def browser_check(args):
         code = outcomes.reason_of(exc)
         report['reason'] = code if code != reasons.INTERNAL_ERROR else 'browser-admission-failed'
         report['error_type'] = type(exc).__name__
+        if isinstance(exc, ContainerStartError):
+            report.update(phase=exc.phase, reason=exc.reason, remedy=exc.remedy, process=exc.process)
     finally:
         save(root / 'browser-admission.json', report)
     print(json_text(report, indent=2))
@@ -4976,14 +5057,16 @@ def classify_failure(exc, phase=None) -> dict:
     fields = outcomes.failure_fields(exc, diagnostic)
     code = fields['reason']
     if diagnostic is not None or isinstance(exc, RUNNER_ERRORS):
-        # Runner-owned and input errors are blocked; the caller names the phase only when it knows it.
-        return {'kind': 'blocked', 'status': exc.status if isinstance(exc, LabError) else 'BLOCKED',
-                'exit_code': EXIT_NEEDS_SECRET if code == 'missing-secret' else 2,
-                'reason': code, 'phase': phase,
-                'message': diagnostic.get('message', code) if diagnostic is not None else str(exc),
-                'remedy': fit_command(fields['remedy']) if fields.get('remedy') else None,
-                # An exception the runner did not map to a cause keeps its class name on the terminal.
-                'unmapped': code == reasons.INTERNAL_ERROR and not isinstance(exc, (LabError, controls.ControlError))}
+        failure = {'kind': 'blocked', 'status': exc.status if isinstance(exc, LabError) else 'BLOCKED',
+                   'exit_code': EXIT_NEEDS_SECRET if code == 'missing-secret' else 2,
+                   'reason': code, 'phase': phase,
+                   'message': diagnostic.get('message', code) if diagnostic is not None else str(exc),
+                   'remedy': fit_command(fields['remedy']) if fields.get('remedy') else None,
+                   # An exception the runner did not map to a cause keeps its class name on the terminal.
+                   'unmapped': code == reasons.INTERNAL_ERROR and not isinstance(exc, (LabError, controls.ControlError))}
+        if isinstance(exc, ContainerStartError):
+            failure.update(phase=exc.phase, launch={'stage': exc.stage, 'process': exc.process})
+        return failure
     # An unexpected exception keeps its class name on the terminal; the saved record keeps a code.
     return {'kind': 'internal', 'status': 'INTERNAL', 'exit_code': 70, 'reason': reasons.INTERNAL_ERROR, 'phase': None,
             'message': str(exc), 'remedy': reasons.remedy(reasons.INTERNAL_ERROR), 'class': type(exc).__name__}
@@ -5018,6 +5101,8 @@ def emit_failure(exc, *, phase=None, held_by='', outcome=None, exit_code=None):
         record = {'status': failure['status'], 'reason': failure['reason'], 'phase': failure['phase'],
                   'message': message, 'remedy': sanitize(failure['remedy']) if failure['remedy'] else None,
                   'exit_code': failure['exit_code']}
+        if OUTPUT['op'] in ('ensure-image', 'preflight') and 'launch' in failure:
+            record.update(failure['launch'])
         print(json_text(redactor.value(record), ensure_ascii=False), file=sys.stderr)
         return failure['exit_code']
     if failure['kind'] == 'admission':
@@ -5027,6 +5112,7 @@ def emit_failure(exc, *, phase=None, held_by='', outcome=None, exit_code=None):
                     'exit_code': 2, 'infrastructure': infrastructure}
         print(json.dumps(redactor.value(document)), file=sys.stderr)
     else:
+        phase = failure['phase']
         location = f' phase={phase}' if phase and failure['kind'] == 'blocked' else ''
         if failure['kind'] == 'blocked':
             unmapped = f' ({type(exc).__name__})' if failure['unmapped'] else ''
@@ -5059,9 +5145,12 @@ def failure_document(op: str, failure: dict) -> dict | None:
         document = outcomes.fallback(outcomes.initial(), 'command', failure['reason'])
         document.update(status=failure['status'], exit_code=failure['exit_code'])
         return redactor.value(document)
-    return redactor.value({'schema': 1, 'document_type': kind, 'status': failure['status'],
-                           'reason': failure['reason'], 'remedy': failure['remedy'] or None,
-                           'exit_code': failure['exit_code']})
+    document = {'schema': 1, 'document_type': kind, 'status': failure['status'],
+                'reason': failure['reason'], 'remedy': failure['remedy'] or None,
+                'exit_code': failure['exit_code']}
+    if 'launch' in failure:
+        document.update(phase=failure['phase'], **failure['launch'])
+    return redactor.value(document)
 
 
 def cli_failure(exc, phase=None):

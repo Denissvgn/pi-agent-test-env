@@ -182,6 +182,7 @@ Precedence, first match wins:
 | Row | Outcome and phase | Condition |
 |---|---|---|
 | 1 | `cancelled` | `termination.reason` is `cancelled`; the phase is where the run was |
+| 1a | `blocked` or `infrastructure_fault`, in the phase of the refused launch | Docker launch evidence confirms a refusal. A confirmed cleanup before any agent ran gives `blocked`; otherwise the verdict is `infrastructure_fault`. The process receipt records any unconfirmed cleanup. |
 | 2 | `blocked`; `admission`, `image`, `preflight` or `setup` | no agent stage was launched, and the run was not stopped by one of the stage failures of rows 3 to 6 |
 | 3 | `infrastructure_fault`, `cleanup` | a removal was not confirmed in any stage: `termination.reason` or `trigger` is `cleanup_error`, or a stage receipt has `cleanup_confirmed` false |
 | 4 | `endpoint_unreachable`, `endpoint_auth_failed`, `endpoint_error`; `preflight` or `agent` | the endpoint preflight failed (before any agent stage, for any reason but `model-not-found` and `context-too-small`), or an agent stage ended without a verified completion on provider errors that the retry policy did not absorb; the reason is `error` |
@@ -206,6 +207,12 @@ code 2 in the verdict. `blocked` is the rest, with a preflight that answered
 file or the loaded model has to change. Its phase is taken from
 `infrastructure.phase`: `image`, `preflight` and `setup` keep their name and
 every earlier phase is `admission`.
+
+A confirmed Docker launch refusal uses the phase and stage listed in
+[Container launch refusals](AUTOMATION.md#container-launch-refusals), including `agent` if Docker
+refuses the first agent container. If an earlier agent ran and Docker refuses a later agent,
+the overall invocation is `invalid` and retains the earlier agent's evidence and attempt count.
+The exit code still follows the same status table.
 
 A check that ran and returned a failing score is `check_failed`. A check that
 could not run is `infrastructure_fault` with phase `check`: scoring status

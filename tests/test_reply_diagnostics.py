@@ -16,11 +16,14 @@ class ReplyDiagnosticsTests(unittest.TestCase):
                                    'access': 'ro', 'require_tools': ['read']}]
         self.harness.plan.write_text(json.dumps({**PLAN, 'agents': agents}))
 
-    def run_review(self, mode, *, output='text'):
+    def run_review(self, mode, *, output='text', check_outcome=None):
         host = self.harness
+        env = {'FAKE_DOCKER_REVIEWER_REPLY': mode}
+        if check_outcome is not None:
+            env['FAKE_DOCKER_STAGE_OUTCOMES'] = json.dumps({'oracle': check_outcome})
         command = host.command('run', '--format', output, '--project', host.root / 'project',
                                '--plan', host.plan, '--results-dir', host.results, *host.common(),
-                               env={'FAKE_DOCKER_REVIEWER_REPLY': mode})
+                               env=env)
         result = json.loads(command.stdout)
         root = Path(result['run_dir'])
         self.assertEqual(result, json.loads((root / 'result.json').read_text()))
@@ -68,6 +71,19 @@ class ReplyDiagnosticsTests(unittest.TestCase):
                 self.assertEqual(status_json['verdict'], result['verdict'])
                 self.assertEqual(status_json['task_result']['status'], 'pass')
                 self.assertEqual(status_json['reply_diagnostics'], reply_diagnostics.findings(result))
+
+    def test_report_keeps_the_reply_diagnostic_when_docker_refuses_the_check(self):
+        command, result, root = self.run_review('cut', check_outcome='refused')
+        self.assertEqual(command.returncode, 1, command.stderr)
+        verdict = result['verdict']
+        self.assertEqual((verdict['outcome'], verdict['attribution'], verdict['phase'], verdict['reason']),
+                         ('infrastructure_fault', 'infrastructure', 'check', 'docker-error'))
+        _, _, report = self.views(root)
+        outcome = report.split('## Outcome\n', 1)[1].split('\n## ', 1)[0]
+        for expected in ('| Failing stage | `check-1-oracle` |', '| Container started | `False` |',
+                         '| Run exit code | `1` |', 'Stage `agent-2-reviewer`.', 'stop reason length',
+                         'Requested reply cap: 1024 tokens', 'Reported output at the cut: 1024 tokens'):
+            self.assertIn(expected, outcome)
 
     def test_empty_missing_tool_and_normal_completion(self):
         for mode, kind, expected in (

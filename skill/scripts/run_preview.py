@@ -128,7 +128,12 @@ def build(lab, args, admitted) -> dict:
 
     def add(label, kind, operation, argv, network, access, timeout, **extra):
         # Every launch carries the two labels of its registry record (the registry writes it first).
-        labelled = ownership_registry.with_launch_labels(argv, LAUNCH, REGISTRY)
+        logdir = runroot / label
+        if kind == 'image-probe':
+            logdir = probe_root / 'logs'
+        elif kind == 'agent':
+            logdir = logdir / 'segments' / SEGMENT
+        labelled = ownership_registry.with_launch_labels(lab.docker_launch_arguments(argv, logdir), LAUNCH, REGISTRY)
         stages.append(shown({'label': label, 'kind': kind, 'network': network, 'access': access,
                              'timeout_seconds': timeout, 'operation': operation,
                              'docker_arguments': labelled, **extra}))

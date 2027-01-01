@@ -705,6 +705,24 @@ class IgnoredSigintEntryPointTests(unittest.TestCase):
 
 
 class DeadlineAndControlTests(unittest.TestCase):
+    def test_non_start_evidence_does_not_override_supervision(self):
+        state = {'StartedAt': '0001-01-01T00:00:00Z', 'Error': 'engine refused to start'}
+        cases = [
+            (None, {}),
+            (1, {'cancelled': True}),
+            (1, {'timed_out': True}),
+            (1, {'log_limit_exceeded': True}),
+            (1, {'interrupts_applied': ['directive']}),
+            (1, {'capture_errors': ['reader failed']}),
+            (1, {'budget_error': 'settlement failed'}),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            for code, flags in cases:
+                with self.subTest(code=code, flags=flags):
+                    result = {'started': True, 'container_state': state, **flags}
+                    lab.observe_container_start(result, Path(td), code)
+                    self.assertEqual(result, {'started': False, 'container_state': state, **flags})
+
     def test_stopped_lock_holder_cannot_delay_host_deadline(self):
         with tempfile.TemporaryDirectory() as td:
             top = Path(td)

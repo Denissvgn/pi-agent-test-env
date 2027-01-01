@@ -262,6 +262,15 @@ def execute(lab,args,image,runroot,workspace,label,task,endpoint,secret,desc,acc
                     if result['native_tool_budget']['accounting']!='available':raise controls.ControlError('Native accounting unavailable', 'accounting-unavailable')
                 except ValueError:
                     result.update(exit_code=2,native_tool_budget_error='accounting_unavailable')
+            if result.get('launch_failure'):
+                evidence = {'agent_invocation_verified': False, 'completion_verified': False,
+                            'invocation_status': 'not_started', 'errors': [], 'final_text': ''}
+                lab.save(logs/'process.json',result)
+                meta.update(process=result,evidence=evidence,finished_at=controls.now())
+                controls.atomic(parent_records/(segment_id+'.json'),meta)
+                result={**result,'segments':records+[meta],'evidence':evidence}
+                lab.save(root/'process.json',result)
+                return result
             ev=lab.analyze(logs/'stdout.jsonl',endpoint['model'],[],result['exit_code'],args.event_contract,release=getattr(args,'observed_pi_version',None),allowed_tools=task['tools'],
                            provider_retries=endpoint.get('transient_retries',0),requested_reply_cap=endpoint.get('max_tokens'))
             if receipt:agent_profiles.staged(receipt)

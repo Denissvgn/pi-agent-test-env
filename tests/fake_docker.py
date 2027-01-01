@@ -31,7 +31,7 @@ EXAMPLES = ROOT / 'skill' / 'references' / 'pi-0.87.1.examples.json'
 RELEASE = '0.87.1'
 
 SCRIPT = '''#!{python}
-import copy, json, os, sys
+import copy, json, os, signal, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, {runtime!r})
 import release_contracts
@@ -41,6 +41,10 @@ arch = os.environ.get('FAKE_DOCKER_ARCH', 'aarch64')
 image_arch = os.environ.get('FAKE_DOCKER_IMAGE_ARCH', {{'aarch64': 'arm64', 'x86_64': 'amd64'}}.get(arch, arch))
 release = os.environ.get('FAKE_DOCKER_RELEASE', {release!r})
 chromium = os.environ.get('FAKE_DOCKER_CHROMIUM', '/usr/bin/chromium')
+outcomes = json.loads(os.environ.get('FAKE_DOCKER_STAGE_OUTCOMES', '{{}}'))
+
+def container(name):
+    return state / (name + '.json')
 
 def log(name, value):
     with open(state / name, 'a') as stream:
@@ -97,10 +101,16 @@ def probe(operation):
         result['chromium_path'] = chromium
     print(json.dumps(result))
 
-def agent(argv):
+def control_mount(argv):
     mount = next(item for item in argv if item.startswith('type=bind,') and ',dst=/opt/pi-control,' in item)
-    control = Path(mount.split('src=', 1)[1].split(',', 1)[0])
-    task_path = argv[argv.index('--task') + 1].replace('/opt/pi-control', str(control), 1)
+    return Path(mount.split('src=', 1)[1].split(',', 1)[0])
+
+def agent_task_path(argv, control):
+    return argv[argv.index('--task') + 1].replace('/opt/pi-control', str(control), 1)
+
+def agent(argv):
+    control = control_mount(argv)
+    task_path = agent_task_path(argv, control)
     task = json.load(open(task_path))
     model = json.load(open(control / 'endpoint.json'))['model']
     mode = os.environ.get('FAKE_DOCKER_REVIEWER_REPLY') if task.get('name') == 'reviewer' else None
@@ -164,6 +174,9 @@ if os.environ.get('FAKE_DOCKER_IMAGES'):
     import fake_docker_images
     fake_docker_images.handle(args, state, globals())
 
+if (state / 'daemon-offline').exists():
+    print('Cannot connect to the Docker daemon. Is the docker daemon running?', file=sys.stderr)
+    sys.exit(1)
 if args[:1] == ['info']:
     if '{{{{.ID}}}}' in args:
         print('fake-daemon')
@@ -179,17 +192,63 @@ elif args[:2] == ['image', 'inspect']:
     print(json.dumps([{{'Id': 'sha256:' + 'a' * 64, 'Os': 'linux', 'Architecture': image_arch, 'Config': {{'Env': [], 'User': os.environ.get('FAKE_DOCKER_USER', 'node')}},
                        'RepoDigests': [], 'Created': '2026-01-01T00:00:00Z'}}]))
 elif args[:2] == ['container', 'inspect'] or args[:2] == ['network', 'inspect']:
-    print('Error response from daemon: No such container: ' + args[-1], file=sys.stderr)
-    sys.exit(1)
+    if args[0] == 'container' and outcomes and container(args[-1]).exists():
+        print(json.dumps([{{'State': json.loads(container(args[-1]).read_text())}}]))
+    else:
+        print('Error response from daemon: No such container: ' + args[-1], file=sys.stderr)
+        sys.exit(1)
 elif args[:1] == ['inspect']:
-    print(json.dumps([{{'State': {{'ExitCode': 0, 'OOMKilled': False, 'Error': ''}}, 'HostConfig': {{}}}}]))
+    if outcomes:
+        path = container(args[-1])
+        if not path.exists():
+            print('Error: No such object: ' + args[-1], file=sys.stderr)
+            sys.exit(1)
+        observed = json.loads(path.read_text())
+    else:
+        observed = {{'ExitCode': 0, 'OOMKilled': False, 'Error': ''}}
+    print(json.dumps([{{'State': observed, 'HostConfig': {{}}}}]))
 elif args[:1] == ['rm']:
+    if outcomes:
+        container(args[-1]).unlink(missing_ok=True)
     print(args[-1])
 elif args[:1] == ['run']:
     worker = args.index('/opt/pi-lab/worker.py')
     operation = args[worker + 1:]
     log('launches.jsonl', {{'argv': ['docker', *args], 'operation': operation, 'environment_names': sorted(
         name for name in os.environ if name.startswith('PI_') and os.environ[name])}})
+    if outcomes:
+        kind = operation[0]
+        outcome = outcomes.get(kind)
+        if kind == 'check':
+            task = json.loads((control_mount(args) / 'task.json').read_text())
+            outcome = outcomes.get(task['name'])
+        elif kind == 'agent':
+            task = json.loads(Path(agent_task_path(args, control_mount(args))).read_text())
+            outcome = outcomes.get(task['name'], outcome)
+        if outcome in ('refused', 'daemon-offline'):
+            if outcome == 'daemon-offline':
+                (state / 'daemon-offline').touch()
+                print('Cannot connect to the Docker daemon. Is the docker daemon running?', file=sys.stderr)
+            else:
+                print('docker: Error response from daemon: requested runtime is unavailable.', file=sys.stderr)
+            sys.exit(125)
+        Path(args[args.index('--cidfile') + 1]).write_text('b' * 64)
+        never_started = outcome in ('created', 'created-exit1')
+        started = '0001-01-01T00:00:00Z' if never_started else '2026-01-01T00:00:00.001Z'
+        name = args[args.index('--name') + 1]
+        code = {{'created': 125, 'created-exit1': 1, 'exit125': 125, 'failed': 1, 'interrupt': 130}}.get(outcome, 0)
+        error = 'requested runtime is unavailable' if never_started else ''
+        container(name).write_text(json.dumps({{'StartedAt': started, 'ExitCode': code, 'OOMKilled': False, 'Error': error}}))
+        if never_started:
+            print('docker: Error response from daemon: ' + error, file=sys.stderr)
+            sys.exit(code)
+        if outcome in ('exit125', 'failed'):
+            sys.exit(subprocess.call([sys.executable, '-c', 'raise SystemExit(' + str(code) + ')']))
+        if outcome == 'interrupt':
+            os.kill(os.getppid(), signal.SIGINT)
+            sys.exit(code)
+        if outcome == 'incomplete':
+            sys.exit(0)
     if operation[:1] == ['probe']:
         probe(operation)
     elif operation[:1] == ['boundary']:

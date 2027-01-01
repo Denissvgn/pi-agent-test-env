@@ -13,7 +13,7 @@ skill. Replace the words in capitals with real values.
 - Ask for JSON: `--format json` on the five commands below and on `diff` and `apply`, `--json` on `cleanup` and
   `leftovers`. A command then prints its document on stdout; where there is none, stop and report. A command that fails
   can also print one object on stderr with `status`, `reason`, `phase`, `message`, `remedy` and `exit_code`. Read the
-  document first: many failures have no such object, for example a failed `doctor` check or a `FAIL` run.
+  document first. Failures such as a failed `doctor` check or a check that ran and scored a failure can have no stderr object.
 - Without `--format json`, a command line that the parser refuses prints no document: stdout is empty.
 - Read the exit code first, then the document. For `run` and `smoke`, `verdict` says the outcome.
 - Pass the same `--environment FILE` to `doctor`, `preflight`, `smoke` and `run`. Without it `run` probes only the
@@ -65,7 +65,7 @@ A failed command names its reason in one field, which depends on the document. R
 |---|---|---|---|
 | `image_receipt` (`ensure-image`) | `reason` | `remedy` | Top level, on a failure. |
 | `preflight_report` | `reason` | `remedy` | Top level, on a failure. `stderr_tail` holds the end of the container's log. |
-| `run_result` (`run`, `smoke`) | `infrastructure.reason` | `infrastructure.remedy` | Set when the run is blocked. A `run_result` without `verdict` has no `infrastructure.remedy`: read the stderr object. |
+| `run_result` (`run`, `smoke`) | `infrastructure.reason` | `infrastructure.remedy` | Set for infrastructure failures, including a refused launch. If `verdict` is missing, read the stderr object for the remedy. |
 | `doctor_report` | none at top level for a failed check | `next_steps`: one line `[check] remedy` for each blocking check | Each check row with `status` `fail` has `reason` when the code names one, and `remedy`. A `doctor` that stops before its report, such as a busy lease with `--probe-image`, has `reason` and `remedy` at top level and no `checks`. |
 | `run_cleanup`, `run_leftovers` (refusals) | `reason` | `remedy` | Top level. |
 
@@ -136,7 +136,7 @@ What a program does for each outcome:
 | Verdict outcome | Program does |
 |---|---|
 | `pass`, `pass_recovered`, `pass_assisted` | Go on. Accept the run by your own gate; `pass_recovered` and `pass_assisted` are not plain passes. |
-| `check_failed`, `agent_incomplete`, `protected_input_changed`, `turn_limit`, `token_limit`, `repeated_tool_call`, `agent_timeout`, `log_limit` | For `agent_incomplete` and `check_failed`, first rule out the two cases below this table. Then change the model or the task, and start again. Do not run the same model unchanged again. |
+| `check_failed`, `agent_incomplete`, `protected_input_changed`, `turn_limit`, `token_limit`, `repeated_tool_call`, `agent_timeout`, `log_limit` | For `agent_incomplete` and `check_failed`, read the reply evidence and the guidance for older run records below. Then change the model or the task, and start again. Do not run the same model unchanged again. |
 | `endpoint_unreachable` | Retry later with the same model, within the bounded tries. |
 | `endpoint_error` | Call `preflight` once with the same inputs and act on its reason (see [Preflight reasons](#preflight-reasons)). A passing `preflight` means the error was transient: retry later, within the bounded tries. |
 | `endpoint_auth_failed` | Stop and report. A person stores the key. |
@@ -144,21 +144,19 @@ What a program does for each outcome:
 | `blocked`, `infrastructure_fault` | Look at `infrastructure.reason`: a code in the first list below means retry later, bounded; any other code means stop and report. |
 | `cancelled` | Stop and report. A person or program cancelled the run, or stopped an agent with `steer --message TEXT --interrupt` (`verdict.reason` `interrupted`; `status` is then `FAIL`, exit 1). The model did not fail, so do not change it. |
 
-The attribution `model` does not prove that the model or the task is at fault. Two cases to rule out:
+Before acting on `model` attribution, review the evidence for the failed stage.
 
 - **A cut reply**. Look for `"length"` in `agents[].process.segments[].evidence.unsuccessful_messages`
   (or `agents[].process.evidence.unsuccessful_messages` in a record without segments). Check all segments,
   even when the last reply completed or the checks passed. The existing verdict, termination, score and exit code
   retain their meanings. A person checks context headroom and the provider output limit before adjusting the
   configuration. [A reply is cut](TROUBLESHOOTING.md#a-reply-is-cut-at-the-reply-cap)
-- **A refused container.** When Docker refuses to start the container of one agent stage or check, the verdict can be
-  `agent_incomplete` or `check_failed` with attribution `model`; 4.11.0 does the same. `docker run` then usually ends with
-  125, or 127 when a program or device is missing. In `result.json`, the row of that stage in `agents[]` or `checks[]` has
-  that code as `process.exit_code`, and the stage's `stderr.log` (of an agent: in its `segments/` folder) holds Docker's
-  message, which starts with `docker:`. `process.container_state` is missing when Docker did not create the container.
-  When Docker created it but could not start it, `container_state.ExitCode` is not 125 and `container_state.Error`
-  usually holds the message. A check command that itself exits with 125 or 127 has that code in
-  `container_state.ExitCode`, and no message of Docker. A person fixes Docker; then start again with the same model.
+- **A refused container in 4.11.0 or 4.12.0.** Records from these releases can show `agent_incomplete` or
+  `check_failed` with attribution `model` after Docker refuses a launch. In `result.json`, inspect the row in
+  `agents[]` or `checks[]` for the process exit code and read the stage's `stderr.log` (in `segments/` for an agent)
+  for Docker's message. An absent `process.container_state` or a Docker start error in `container_state.Error`
+  can help explain a reserved CLI exit such as 125. A check that itself exits with 125 can record 125 in
+  `container_state.ExitCode`. When the receipt includes `launch_failure`, follow [Container launch refusals](#container-launch-refusals).
 
 A stage that continues after an interrupt has the outcome of the continued run, for example `pass_recovered`. When the
 interrupt stopped the agent and no continuation follows, the outcome is `cancelled`, unless an earlier row of the
@@ -174,8 +172,8 @@ and `length_stop_output_tokens` (one provider-reported output count or `null` pe
 The usage counts do not measure the cap sent on the wire. `empty_final_reply: true` records a normal stop with no
 answer text. These fields are optional. A legacy length stop is still evidence of a cut when the cap is unknown.
 
-On finished runs with a reply diagnostic, `status --format json`, `quickstart --format json` and
-`delegate --format json` can add a `reply_diagnostics` array. Read each row's `stage`, `kind` and `remedy`.
+With `--format json`, `status`, `quickstart` and `delegate` can add a `reply_diagnostics` array for finished runs
+with a reply diagnostic. Read each row's `stage`, `kind` and `remedy`.
 The kinds are `reply_truncated`, `empty_final_reply` and `required_tool_missing`. A `reply_truncated` row
 also has `stop_reason`, `count`, `requested_reply_cap` (or `null`) and `reported_output_tokens` (distinct known
 counts, or an empty array). In the same case, the status document includes `task_result` from the sealed run.
@@ -405,6 +403,38 @@ that only the chat request meets, such as `chat-failed`, comes from `preflight` 
 
 A `preflight` that passes has no `reason` and exits 0.
 
+## Container launch refusals
+
+When Docker refuses a launch, the process receipt records `started: false`, a `launch_failure` reason and the
+evidence for the decision. Docker writes a container ID before it asks the engine to start a container. The
+supervisor uses that ID receipt and the engine's recorded start time to distinguish a refusal from an exit
+inside a started container. A zero engine start timestamp confirms a refusal regardless of the Docker CLI's
+exit code. Cancellation and supervisor failures retain their own outcomes. A child exit of 125 keeps its
+normal stage outcome.
+
+| Refused stage | `infrastructure.phase` | `infrastructure.stage` |
+|---|---|---|
+| Image capability probe | `image` | `image-probe` |
+| Filesystem isolation or browser probe | `preflight` | `boundary` or `browser` |
+| Endpoint preflight | `preflight` | `preflight` or the numbered preflight label |
+| Setup | `setup` | The setup label |
+| Agent or agent continuation | `agent` | The agent label |
+| Check | `check` | The check label |
+
+Use the Docker reason in `infrastructure.reason` and its remedy. Stop on a Docker refusal and leave any next
+attempt to the person who fixes the host. A refusal before any agent ran exits 2 (`BLOCKED`). A refusal after an
+agent ran exits 1 (`FAIL`). The Docker CLI's own exit remains in `termination.process_exit_code` when available.
+If a later agent is refused, the overall invocation is `invalid`. Completed agents keep their individual
+evidence. The refused stage adds to `invocation.attempted_stages` only if an earlier segment of that stage ran.
+With JSON output, the stderr failure object gives the same phase, reason and run exit code as the result.
+If cleanup is unconfirmed, `termination.reason` is `cleanup_error` and `termination.trigger` is `not_started`.
+The verdict still names the refused launch and its phase. Resolve the ownership record through the normal
+host admission and recovery paths.
+
+An image-probe refusal in standalone `ensure-image` or `preflight` exits 2. The stdout document and JSON stderr
+both carry `phase: image`, `stage: image-probe` and the `process` receipt. When the endpoint preflight itself
+is refused, the same fields identify `preflight` as the phase and stage.
+
 ## Infrastructure reasons
 
 Every infrastructure reason belongs to exactly one of these two lists. The attribution of a failed `ensure-image`,
@@ -429,7 +459,7 @@ Every infrastructure reason belongs to exactly one of these two lists. The attri
   value; a plan, project, endpoint, environment, resources or agent profile file that is missing or not valid; a root
   user; a refused network mode; or an evidence directory that cannot be written. Use the exit code and
   `infrastructure.reason` (or the stderr object); a reason in the first list means retry later, any other stops.
-- The stderr object is missing for a `FAIL` run. Read the document.
+- A `FAIL` run can have only the result document. Read its verdict and infrastructure fields.
 - When a command gives an exit code that no row of this page covers, stop and report it.
 
 ## Stop reasons
@@ -438,7 +468,7 @@ Every infrastructure reason belongs to exactly one of these two lists. The attri
 
 | `termination.reason` | Meaning |
 |---|---|
-| `not_started` | The run stopped before any stage started. |
+| `not_started` | The run stopped before its next stage or segment started. |
 | `completed` | The stage process exited by itself with status 0. Whether the work was verified is the verdict's decision: a process that wrote no trace gives `agent_incomplete`. |
 | `process_error` | The process ended with an error exit and no other reason. |
 | `timeout` | The stage reached its time limit. |

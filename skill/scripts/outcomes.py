@@ -9,7 +9,7 @@ import stat
 import uuid
 
 import stage_control as controls
-from diagnostics import ENVIRONMENT_STATE_CODES, LabError, default_remedy, failure_text
+from diagnostics import ContainerStartError, ENVIRONMENT_STATE_CODES, LabError, default_remedy, failure_text
 import reasons
 import lab_env
 import secret_store
@@ -283,6 +283,10 @@ def _derive(record):
     if reason=='cancelled':
         phase='check' if launched and scoring.get('status')=='cancelled' else here
         return 'cancelled',phase,latest(phase),'cancelled'
+    refusal = _section(record, 'last_process')
+    if refusal.get('started') is False and code and refusal.get('launch_failure') == code:
+        outcome = 'blocked' if prelaunch and refusal.get('cleanup_confirmed') is True else 'infrastructure_fault'
+        return outcome, _text(infra.get('phase')), _text(infra.get('stage')), code
     # Stage failures that a later row names; a run they stopped before launch is not `blocked`.
     unconfirmed=next((row for row in agents+checks if _unconfirmed(process(row))),None)
     cleanup=(unconfirmed is not None or 'cleanup_error' in (reason,trigger)
@@ -559,10 +563,19 @@ class Attempt:
                 and CLASS_NAME.fullmatch(name)):
             self.record['infrastructure']['error_class']=name
         else:self.record['infrastructure'].pop('error_class',None)
+        if isinstance(exc, ContainerStartError):
+            process = exc.process
+            self.record['infrastructure'].update(phase=exc.phase, stage=exc.stage)
+            self.record['last_process'] = process
+            self.record['termination'].update(
+                reason='not_started' if process.get('cleanup_confirmed') is True else 'cleanup_error',
+                trigger=None if process.get('cleanup_confirmed') is True else 'not_started',
+                process_exit_code=process.get('docker_exit_code'))
         if self.record['scoring']['status']=='not_started':
             self.record['scoring'].update(status='skipped',reason='infrastructure_failure')
         elif self.record['scoring']['status']=='running':
-            self.record['scoring'].update(status='error',reason='scorer_execution_failed')
+            self.record['scoring'].update(status='error',reason=reason if isinstance(exc, ContainerStartError)
+                                          else 'scorer_execution_failed')
 
     def cancel(self):
         self.cause('cancelled')

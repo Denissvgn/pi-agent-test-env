@@ -305,6 +305,7 @@ def execute(args,attempt,lab):
     values=args._application_values
     boundary=lab.run_stage(args,image['id'],runroot,workspace,'boundary',['boundary'],network='none',redaction_secrets=values)
     attempt.process(boundary)
+    lab.require_started_container(boundary, 'preflight', 'boundary')
     if boundary['exit_code'] or boundary.get('cleanup_confirmed') is not True:raise lab.LabError('Application boundary admission failed; inspect boundary/stderr.log','isolation-probe-failed')
     indexed=getattr(args,'_indexed_session',None)
     if indexed:
@@ -320,6 +321,7 @@ def execute(args,attempt,lab):
     key=lab.endpoint_secret(endpoint,args) if indexed or remote else args._application_key
     preflight=lab.run_stage(args,image['id'],runroot,workspace,'preflight',['preflight'],endpoint=endpoint,secret=key,timeout=150,redaction_secrets=values)
     attempt.process(preflight)
+    lab.require_started_container(preflight, 'preflight', 'preflight')
     if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:
         raise lab.preflight_error(args,runroot,'preflight',endpoint,'Application inference admission failed; inspect preflight/stderr.log')
     summary['infrastructure'].update(status='ready',phase='agents')
@@ -360,6 +362,7 @@ def execute(args,attempt,lab):
         summary['invocation']['status']='invalid';attempt.persist()
         result=lab.run_stage(args,image['id'],runroot,workspace,label,['agent'],task=task,endpoint=endpoint,secret=key,
                              access='ro',timeout=stage['limits']['timeout_seconds']+30,redaction_secrets=values)
+        lab.require_started_agent(result, summary['invocation'], label)
         evidence=result.get('evidence',{});verified=evidence.get('completion_verified') is True
         any_recovered=any_recovered or evidence.get('invocation_status')=='recovered'
         attempt.process(result)

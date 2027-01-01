@@ -47,7 +47,9 @@ elif argv[:1] == ['version']: print(json.dumps(state.get('server', {{'Components
 elif argv[:2] == ['image', 'inspect'] and state.get('image_error'): sys.stderr.write(state['image_error']); sys.exit(1)
 elif argv[:2] == ['image', 'inspect']:
     print(json.dumps([{{'Id': 'sha256:' + 'a' * 64, 'Os': 'linux', 'Architecture': 'arm64', 'Config': {{}}}}]) if '--format' not in argv else 'arm64')
-elif argv[:1] == ['run'] and 'run_error' in state: sys.stderr.write(state['run_error']); sys.exit(125)
+elif argv[:1] == ['run'] and 'run_error' in state:
+    if state.get('child_started'): open(argv[argv.index('--cidfile') + 1], 'w').write('a' * 64)
+    sys.stderr.write(state['run_error']); sys.exit(125)
 elif argv[:1] == ['ps']: pass
 elif argv[:2] in (['container', 'inspect'],) or argv[:1] in (['rm'], ['inspect']): sys.stderr.write('No such container: ' + argv[-1]); sys.exit(1)
 else: sys.stderr.write('unexpected fixture docker command'); sys.exit(64)
@@ -305,6 +307,7 @@ class EnsureImageTests(Host):
             'docker-daemon-unavailable': {'image_error': 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.'},
             'docker-permission-denied': {'image_error': 'permission denied while trying to connect'},
             'docker-too-old': {'run_error': "docker: invalid argument \"type=bind\" for \"--mount\" flag: unexpected key 'bind-recursive'"},
+            'docker-error': {'run_error': 'docker: Error response from daemon: requested runtime is unavailable.'},
         }
         for reason, state in cases.items():
             with self.subTest(reason=reason):
@@ -348,7 +351,7 @@ class EnsureImageTests(Host):
 
     def test_an_image_failure_still_tries_the_next_candidate_and_then_builds(self):
         for state in ({'image_error': 'Error: No such image: fixture'},
-                      {'run_error': 'docker: Error response from daemon: the image configuration is damaged'}):
+                      {'run_error': 'Synthetic image probe failed', 'child_started': True}):
             with self.subTest(state=state):
                 self.engine(**state)
                 done = self.ensure('--reuse', 'another-candidate')

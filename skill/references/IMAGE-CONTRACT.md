@@ -18,6 +18,7 @@ setup steps, agents and checks. Arguments that differ between stages are named w
 | Option | What it does and why |
 | --- | --- |
 | `--name` | A unique name, so the runner can remove the container and prove that it is gone. |
+| `--cidfile` | A host-side receipt where Docker records the container ID before startup. The supervisor uses it to interpret [launch refusals](AUTOMATION.md#container-launch-refusals). |
 | `--init` | A reaper as process 1, so that processes a tool leaves behind do not outlive the stage. |
 | `--platform` | The selected platform. An image of another platform is refused. |
 | `--label` | Marks the container as the runner's, and the run and launch it belongs to, for cleanup and recovery. |
