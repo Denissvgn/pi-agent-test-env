@@ -99,6 +99,7 @@ def aggregate(records,model,required_tools,authorized_ids,execution_identity=Non
                 }
                 benign = benign and all(text in allowed_abort_policy for text in ev.get('policy_errors', []))
                 benign = benign and not (ev.get('agent_profile') or {}).get('errors', [])
+                benign = benign and 'length' not in ev.get('unsuccessful_messages', [])
                 if not allowed or not benign:errors.append('Original abort/invalid trace not authorised for recovery')
                 recovered=True
         for name,count in ev.get('successful_tools',{}).items():success[name]=success.get(name,0)+count
@@ -262,7 +263,7 @@ def execute(lab,args,image,runroot,workspace,label,task,endpoint,secret,desc,acc
                 except ValueError:
                     result.update(exit_code=2,native_tool_budget_error='accounting_unavailable')
             ev=lab.analyze(logs/'stdout.jsonl',endpoint['model'],[],result['exit_code'],args.event_contract,release=getattr(args,'observed_pi_version',None),allowed_tools=task['tools'],
-                           provider_retries=endpoint.get('transient_retries',0))
+                           provider_retries=endpoint.get('transient_retries',0),requested_reply_cap=endpoint.get('max_tokens'))
             if receipt:agent_profiles.staged(receipt)
             observation=agent_profiles.observed(logs/'stdout.jsonl',{**context,'asset_root':receipt['root']}) if receipt else {'loading':'unverified','errors':[]}
             ev['agent_profile']=observation

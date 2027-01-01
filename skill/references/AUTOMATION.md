@@ -146,8 +146,11 @@ What a program does for each outcome:
 
 The attribution `model` does not prove that the model or the task is at fault. Two cases to rule out:
 
-- **A cut reply** (`agent_incomplete`). `grep '"length"' RUN/result.json` finds it: `"length"` stands in
-  `agents[].process.segments[].evidence.unsuccessful_messages`. A person raises the reply cap: [A reply is cut](TROUBLESHOOTING.md#a-reply-is-cut-at-the-reply-cap).
+- **A cut reply**. Look for `"length"` in `agents[].process.segments[].evidence.unsuccessful_messages`
+  (or `agents[].process.evidence.unsuccessful_messages` in a record without segments). Check all segments,
+  even when the last reply completed or the checks passed. The existing verdict, termination, score and exit code
+  retain their meanings. A person checks context headroom and the provider output limit before adjusting the
+  configuration. [A reply is cut](TROUBLESHOOTING.md#a-reply-is-cut-at-the-reply-cap)
 - **A refused container.** When Docker refuses to start the container of one agent stage or check, the verdict can be
   `agent_incomplete` or `check_failed` with attribution `model`; 4.11.0 does the same. `docker run` then usually ends with
   125, or 127 when a program or device is missing. In `result.json`, the row of that stage in `agents[]` or `checks[]` has
@@ -165,6 +168,37 @@ make the run `cancelled`. Its message is still recorded as an intervention and m
 can be `pass_assisted` (exit 1) instead of `pass`, `pass_recovered` after an agent that had failed, or
 `infrastructure_fault` (`recovery_error`) when there is no session to continue from. Read `verdict.outcome` first, then
 the stop reason (`termination.reason`).
+
+For newer results, a trace with a cut reply can include `requested_reply_cap` (the stage's configured `max_tokens`)
+and `length_stop_output_tokens` (one provider-reported output count or `null` per `"length"` stop, in order).
+The usage counts do not measure the cap sent on the wire. `empty_final_reply: true` records a normal stop with no
+answer text. These fields are optional. A legacy length stop is still evidence of a cut when the cap is unknown.
+
+On finished runs with a reply diagnostic, `status --format json`, `quickstart --format json` and
+`delegate --format json` can add a `reply_diagnostics` array. Read each row's `stage`, `kind` and `remedy`.
+The kinds are `reply_truncated`, `empty_final_reply` and `required_tool_missing`. A `reply_truncated` row
+also has `stop_reason`, `count`, `requested_reply_cap` (or `null`) and `reported_output_tokens` (distinct known
+counts, or an empty array). In the same case, the status document includes `task_result` from the sealed run.
+Continue using the run status and exit code to decide whether it passed.
+
+This excerpt from a finished status document shows a failed reviewer stage with a passing check outcome.
+
+```json
+{
+  "status": "FAIL",
+  "exit_code": 1,
+  "task_result": {"status": "pass", "score": null, "test_counts": null},
+  "reply_diagnostics": [{
+    "stage": "agent-2-reviewer",
+    "kind": "reply_truncated",
+    "stop_reason": "length",
+    "count": 1,
+    "requested_reply_cap": 1024,
+    "reported_output_tokens": [768],
+    "remedy": "Check the provider’s output limit and the remaining context. Shorten the prompt or use a larger loaded context window if space is tight."
+  }]
+}
+```
 
 A failed run that no row names is `infrastructure_fault` with reason `unclassified`, never a model failure. `verdict`
 is listed as experimental in [EXPERIMENTAL.md](EXPERIMENTAL.md).

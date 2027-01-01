@@ -29,7 +29,7 @@ def _listed(texts):
 
 def analyze(path: Path, model: str, required_tools: list[str], exit_code: int,
             completion_contract: str='settled', *, release, allow_retries=False,
-            allowed_tools=None, historical=False, provider_retries=0) -> dict:
+            allowed_tools=None, historical=False, provider_retries=0, requested_reply_cap=None) -> dict:
     """provider_retries is the endpoint's opt-in transient_retries budget (0 = disabled)."""
     if completion_contract not in ('settled','process-exit'):raise ValueError('Unknown completion contract')
     protocol=[];policy=[];counts={};assistants=[];failed_tools=[];succeeded={}
@@ -195,7 +195,7 @@ def analyze(path: Path, model: str, required_tools: list[str], exit_code: int,
     if provider_retries:
         # Each traced provider retry accounts for one failed (error) attempt it replaced.
         for unused in range(min(retry_starts,retained.count('error'))):retained.remove('error')
-    if retained and not allow_retries:policy.append('Unsuccessful assistant messages retained')
+    if retained and (not allow_retries or 'length' in retained):policy.append('Unsuccessful assistant messages retained')
     completion=not protocol and not policy
     clean=completion and not retained
     measurement=summarize(assistants)
@@ -203,6 +203,15 @@ def analyze(path: Path, model: str, required_tools: list[str], exit_code: int,
     total=measurement['categories']['total']['reported']
     conflict=any('identity' in e for e in policy);valid=not protocol
     protocol=_listed(protocol);policy=_listed(policy)
+    reply_details={}
+    if 'length' in failures:
+        reply_details['length_stop_output_tokens']=[
+            summarize([msg])['categories']['output']['reported']
+            for msg in assistants if msg.get('stopReason')=='length']
+        if type(requested_reply_cap) is int and requested_reply_cap>0:
+            reply_details['requested_reply_cap']=requested_reply_cap
+    if valid and final.get('stopReason')=='stop' and not text.strip():
+        reply_details['empty_final_reply']=True
     return {'schema':2,'protocol_valid':valid,'protocol_errors':protocol,'policy_errors':policy,
             'completion_verified':completion,'agent_invocation_verified':clean,
             'invocation_status':'verified' if clean else ('recovered' if completion and retained else 'invalid'),
@@ -210,6 +219,7 @@ def analyze(path: Path, model: str, required_tools: list[str], exit_code: int,
             'analysis_scope':'historical trace inspection' if historical else 'release-specific trace analysis; live qualification separate',
             'release_contract':release_contracts.identity(release) if selected else None,
             'unsuccessful_messages':failures,'session_id':identity.get('id'),
+            **reply_details,
             'session_cwd':identity.get('cwd'),'events':{kind[:TEXT]:counts[kind] for kind in [*list(counts)[:LISTED],*({'turn_start'}&set(counts))]},'assistant_responses':len(assistants),
             'successful_tools':{name[:TEXT]:count for name,count in succeeded.items()},'failed_tools':[name[:TEXT] for name in failed_tools],'tool_repetition':repetition.summary(),
             'provider_retries':{'allowed':provider_retries,'attempts':retry_starts,'retried_errors':retried_errors},

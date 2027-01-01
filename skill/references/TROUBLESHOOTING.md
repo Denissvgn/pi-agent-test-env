@@ -261,17 +261,18 @@ If the server needs a key, use `PI_API_KEY`. For a keyless server add `--no-auth
 
 ## A reply is cut at the reply cap
 
-**What you see.** `quickstart`, `run`, `smoke` or `delegate` ends with `FAIL`. `quickstart` prints a
-line such as `stage agent-2-reviewer ended the run (completed); the checks passed`.
-`status --run RUN` shows the verdict `agent_incomplete`, attribution `model`, reason `completed`.
-Neither says why. `RUN` is the run directory. Look for a cut reply:
+**What you see.** `quickstart`, `run`, `smoke` and `delegate` name the stage where Pi recorded a `length`
+stop. `status --run RUN` and `report --run RUN` show the same evidence. For example:
 
-```bash
-grep '"length"' RUN/result.json
+```text
+FAIL: the checks passed.
+Stage agent-2-reviewer: The provider cut a reply (stop reason length). Requested reply cap: 1024 tokens. Reported output at the cut: 768 tokens.
+Remedy: Check the provider’s output limit and the remaining context. Shorten the prompt or use a larger loaded context window if space is tight.
 ```
 
-A match means that a reply reached the reply cap (`max_tokens`) and was cut. No match means
-another cause, for example a required tool that the agent did not use, or an empty last answer.
+The checks and the stage have separate results. A process can exit normally (`completed`) while its stage
+fails with verdict `agent_incomplete`. Empty answers and missing required tool calls have their own messages
+when the record identifies them. Older records with a length stop and no saved cap display `unknown`.
 
 **Why.** The reply cap limits each reply of the model. What a model thinks
 before it answers usually counts too, so a model that thinks at length needs a large cap. One cut reply
@@ -280,8 +281,14 @@ a stage complete if one of its replies was cut. On a new setup, `quickstart` and
 tokens when the loaded context is at least 32,768. With a smaller window they use one eighth rounded down,
 up to 4,096 tokens. `quickstart` reuses matching saved settings, including previously chosen caps.
 
-**What to do.** Check the saved window and cap with `env status`. If you need a higher cap, load a window that
-can fit both the prompt and the new cap. For example, to raise a previously saved cap to 10,240 tokens:
+**What to do.** A reported output count below the requested cap can reflect a lower output limit or less
+room in the context. Check the provider configuration and the available context. Shorten the prompt or use a
+larger loaded window if space is tight. The output count is provider usage for the cut reply, and the saved
+cap is the configured maximum. The record may have neither the exact limit sent on the wire nor the
+provider's internal limit.
+
+Check the saved window and cap with `env status`. If the configured cap is the limiting setting, choose a
+cap that fits alongside the prompt in the loaded window. For example, to raise a saved cap to 10,240 tokens:
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" env save --base-url URL --model MODEL --max-tokens 10240
@@ -292,7 +299,8 @@ such as `--host-gateway`, `--no-auth` or `--context-window`. The changed environ
 confirmed again: `--session ID` or `PI_LAB_SESSION` confirms it while saving, and `quickstart`
 asks you otherwise. Then run again.
 
-For an endpoint file that you give to `run --endpoint`, raise the `max_tokens` in that file instead.
+For an endpoint file that you give to `run --endpoint`, raise `max_tokens` in that file. For a stage with
+its own inference binding or compiled configuration, update that stage's inference configuration and revalidate it before running again.
 
 | Context window of the model | `env save --max-tokens 10240` |
 |---|---|

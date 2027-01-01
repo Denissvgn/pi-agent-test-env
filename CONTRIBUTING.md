@@ -83,8 +83,10 @@ To check the first-run reply caps on the wire, use an offline ARM64 environment
 that allows loopback and has the newest reviewed Pi and Node.js installed.
 Run `python3 tests/scripted_reply_caps.py --pi /path/to/pi` from the exact candidate.
 The check prints the saved cap, the limit sent by Pi, and the scripted server's
-outcome for short, long and over-window requests. The loopback service, candidate
-worker and Pi run in the same environment with synthetic inputs and a throwaway key.
+outcome for short, long and over-window requests. It also checks length stops
+at the requested cap and at a lower scripted provider cap against the retained
+diagnostic. The loopback service, candidate worker and Pi run in the same
+environment with synthetic inputs and a throwaway key.
 
 The strict package check also compares `skill/MANIFEST.sha256` with the package
 bytes. CI's Linux jobs run it through the container runner below, so a pull

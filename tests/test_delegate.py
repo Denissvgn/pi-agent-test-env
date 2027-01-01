@@ -70,7 +70,10 @@ class Base(unittest.TestCase):
             (run / label).mkdir()
             if label.startswith('agent'):
                 change(workspace)
-            return {'exit_code': check_exit if label.startswith('check') else 0, 'cleanup_confirmed': True}
+            result = {'exit_code': check_exit if label.startswith('check') else 0, 'cleanup_confirmed': True}
+            if label == 'agent-2-reviewer' and 'reviewer_evidence' in patches:
+                result['evidence'] = patches['reviewer_evidence']
+            return result
 
         def suite(args, **options):
             self.runs.append(args)
@@ -126,6 +129,22 @@ class RunTests(Base):
         self.environment()
         _, document, _ = self.document('--check', 'python3 -c pass')
         self.assertIn('left out of this report', Path(document['report']).read_text())
+
+    def test_a_cut_reviewer_is_visible_with_a_passing_check(self):
+        self.environment(reviewer_evidence={
+            'agent_invocation_verified': False, 'completion_verified': False, 'errors': [],
+            'unsuccessful_messages': ['length'], 'requested_reply_cap': 1024, 'length_stop_output_tokens': [1024],
+            'final_text': 'synthetic partial reply',
+        })
+        code, document, err = self.document('--check', 'python3 -c pass')
+        self.assertEqual((code, document['outcome'], err), (1, 'FAIL', ''))
+        self.assertEqual(document['checks'], [{'name': 'acceptance', 'result': 'pass', 'exit_code': 0}])
+        row, = document['reply_diagnostics']
+        self.assertEqual(row['stage'], 'agent-2-reviewer')
+        self.assertIn('env save --max-tokens', row['remedy'])
+        report = Path(document['report']).read_text()
+        self.assertIn('The provider cut a reply', report)
+        self.assertNotIn('synthetic partial reply', report)
 
     def test_a_failing_run_exits_1_and_apply_writes_nothing(self):
         self.environment(check_exit=1)

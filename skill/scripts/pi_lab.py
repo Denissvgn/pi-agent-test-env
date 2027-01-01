@@ -53,6 +53,7 @@ import stage_control as controls
 import input_rules
 import workspace_patch
 import outcomes
+import reply_diagnostics
 import reasons
 import run_store
 import scoring
@@ -2671,7 +2672,7 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
     import resources;resources.describe_holder(run_id=attempt.record['run_id'])
     ended=None   # what ended the run early
     kept=None    # why a sealed pass without its proof could not be taken back
-    def note(error):
+    def record_error(error):
         """Write into the record how the run ended early; the first error stays."""
         nonlocal ended
         if ended is not None or attempt.sealed is not None:return
@@ -2694,7 +2695,7 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
     def seal(error):
         """Called by the registry when the lease of a run with an application helper closes, before its proof."""
         if error is not None:
-            note(error)
+            record_error(error)
             if getattr(args,'score_after_cancel',False) and isinstance(error,KeyboardInterrupt) and attempt.record['scoring']['status']=='skipped':
                 attempt.record['scoring']['reason']='post_cancellation_scoring_unavailable'  # nothing may be written after the proof
         # Interrupts are held meanwhile, so a stage command that was stopped with the lock is not waited for.
@@ -2709,7 +2710,7 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
         except (OSError,ValueError,controls.ControlError):
             kept=failure
             return
-        note(failure)
+        record_error(failure)
         try:
             with controls.bounded_locks():attempt.finalize()
         except (OSError,ValueError,controls.ControlError):pass  # tried again below, where an interrupt can end it
@@ -2747,7 +2748,7 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
             # The run was complete, with its proof, before the lease delivered the interrupt.
             emit_document(attempt.finalize(),ensure_ascii=False)
             raise
-        note(exc)
+        record_error(exc)
         if kept is None and isinstance(ended,Exception):failure=ended
         if (attempt.sealed is None and isinstance(ended,KeyboardInterrupt) and not attempt.record.get('controller_interruption')
                 and getattr(args,'score_after_cancel',False) and attempt.record['scoring']['status']=='skipped'):
@@ -2764,7 +2765,7 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
             code=emit_failure(exc,phase='admission')
             emit_document(outcomes.fallback(attempt.record,'admission',outcomes.failure_fields(exc,admission_diagnostic(exc))['reason']),indent=None)
             return code
-        note(exc)
+        record_error(exc)
         if kept is None:failure=exc
     if kept is not None:
         emit_failure(LabError('The run is no pass, whatever its result.json says: its owner proof could not be published, and the result '
@@ -2784,6 +2785,9 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
         emit_failure(LabError(str(exc),'evidence_finalization_failed'),phase='finalization')
         emit_document(report,indent=None)
         return 2
+    if not json_output() and not getattr(args,'_wrapped_run',False):
+        for line in reply_diagnostics.text_lines(report,reply_diagnostics.findings(report)):
+            note(line)
     emit_document(report,ensure_ascii=False)
     if internal_error:
         return 70
@@ -2828,6 +2832,8 @@ def _execute_suite(args,attempt,smoke=False):
     summary['infrastructure']['phase']='endpoint'
     indexed=getattr(args,'_indexed_session',None)
     endpoint = copy.deepcopy(indexed.original) if indexed else endpoint_for_run(args)
+    summary['reply_cap_source']=('inference-binding' if indexed else
+                                 'endpoint-file' if getattr(args,'endpoint',None) else 'saved-environment')
     upstream_endpoint=copy.deepcopy(endpoint)
     preflight_arguments=['preflight'];preflight_timeout=150
     if indexed:
@@ -3032,7 +3038,11 @@ def _execute_suite(args,attempt,smoke=False):
             if not r.get('cleanup_confirmed',False):attempt.cause('cleanup_error')
             version=re.search(r'\b(\d+\.\d+\.\d+)\b',image.get('capabilities',{}).get('pi',''))
             evidence = r.get('evidence') or analyze(runroot / label / 'stdout.jsonl', endpoint['model'], task['require_tools'], r['exit_code'], args.event_contract,
-                               release=version.group(1) if version else None, provider_retries=endpoint.get('transient_retries',0))
+                               release=version.group(1) if version else None, provider_retries=endpoint.get('transient_retries',0),
+                               requested_reply_cap=endpoint.get('max_tokens'))
+            if not r.get('evidence') and (evidence.get('empty_final_reply') or 'length' in evidence.get('unsuccessful_messages',[])):
+                r['evidence']={key:evidence[key] for key in ('unsuccessful_messages','length_stop_output_tokens',
+                                                             'requested_reply_cap','empty_final_reply') if key in evidence}
             save(runroot / label / 'evidence.json', evidence)
             (runroot / label / 'final.txt').write_text(evidence['final_text'], encoding='utf-8', errors='backslashreplace')
             observations=[{'segment_id':s['segment_id'],**s['evidence'].get('agent_profile',{})} for s in r.get('segments',[])]
@@ -3400,6 +3410,11 @@ def status_view(args) -> tuple[dict, list[str]]:
     out.append(f"Run Directory: {printable(str(runroot))}")
     out.append(f"Overall Status: {summary.get('status', 'UNKNOWN')} (Started: {summary.get('started_at', 'unknown')})")
     out.extend(outcomes.verdict_lines(summary))
+    replies = reply_diagnostics.findings(summary) if view['sealed'] else []
+    if replies:
+        view['reply_diagnostics'] = replies
+        view['task_result'] = summary.get('task_result')
+        out.extend(reply_diagnostics.text_lines(summary, replies))
     if unproven:
         out.append('Owner proof: not published, so the run is not complete. If nothing works on it any more, later runs under its '
                    f'lease are refused: see REGISTRY-RECOVERY.md, "{run_store.BLOCKED_LEASE}".')

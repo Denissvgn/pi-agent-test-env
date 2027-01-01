@@ -180,6 +180,25 @@ class QuickstartAdviceTests(test_quickstart.QuickstartCase):
         self.assertIn('ended the run (completed); the checks passed', err)
         self.assertTrue(self.remedy_line(err).startswith('Remedy: Inspect the run with `'))
 
+    def test_quickstart_preserves_the_cut_stage_and_uses_saved_cap_advice(self):
+        stage = 'agent-2-reviewer'
+        result = test_quickstart.run_result('FAIL', 1, stage, 'completed')
+        result['verdict']['outcome'] = 'agent_incomplete'
+        result['reply_cap_source'] = 'saved-environment'
+        evidence = {'unsuccessful_messages': ['length'], 'requested_reply_cap': 1024,
+                    'length_stop_output_tokens': [1024], 'final_text': 'synthetic partial reply'}
+        result['agents'] = [{'logs': stage, 'process': {'segments': [{'evidence': evidence}]}}]
+        self.host.results['run'] = (1, result)
+        code, out, err = self.quickstart('--base-url', test_quickstart.BASE, '--yes', '--format', 'json')
+        self.assertEqual(code, 1, err)
+        failure, report = json.loads(err), json.loads(out)
+        self.assertEqual((failure['reason'], report['status']), ('completed', 'FAIL'))
+        self.assertIn('the checks passed', failure['message'])
+        self.assertIn('agent-2-reviewer: The provider cut a reply', failure['message'])
+        self.assertIn('env save --max-tokens', failure['remedy'])
+        self.assertEqual(report['reply_diagnostics'][0]['requested_reply_cap'], 1024)
+        self.assertNotIn('synthetic partial reply', out + err)
+
     def test_a_failed_check_names_the_directory_of_its_logs(self):
         _, err = self.stopped('run', 'check_failed', 'task_fail', 'check-1-acceptance')
         line = self.remedy_line(err)

@@ -43,6 +43,7 @@ import container_route
 from diagnostics import ENVIRONMENT_STATE_CODES, LabError, default_remedy, remedy
 import lab_env
 import release_contracts
+import reply_diagnostics
 import secret_store
 from untrusted import json_text, printable, printable_command, printable_line, shell_quote
 
@@ -54,6 +55,7 @@ DEMO_PLAN = SKILL / 'assets' / 'python-feature.plan.json'
 KEY_NAME = 'PI_API_KEY'
 EXIT_NEEDS_SECRET = 3
 MISSING_TOOL = 'Required successful tool missing'  # how segments.aggregate begins the error of an unused tool
+TOOL_CALLS_GUIDE = 'The model makes no tool calls'
 SHOWN_MODELS = 20
 
 
@@ -303,12 +305,19 @@ class Quickstart:
         line = outcome_line(result)
         run_dir = result.get('run_dir')
         if code:
+            replies = reply_diagnostics.findings(result)
+            if replies:
+                self.extra['reply_diagnostics'] = replies
+                line = ' '.join([line, *map(reply_diagnostics.stage_text, replies)])
             verdict = result.get('verdict') or {}
             reason = verdict.get('reason') or (result.get('infrastructure') or {}).get('reason') or 'unclassified'
             inspect = f'Inspect the run with `{self.python} status --run {shell_quote(run_dir)}`.' if run_dir else ''
             advice = failed_advice(name, result, reason)
+            remedies = dict.fromkeys(row['remedy'] for row in replies)
+            if any(row['kind'] == 'required_tool_missing' for row in replies) and TOOL_CALLS_GUIDE in advice:
+                advice = ''
             raise Stop({'status': result.get('status') or 'FAIL', 'reason': reason, 'message': f'{name} {line}',
-                        'remedy': ' '.join(text for text in (advice, inspect) if text) or None, 'exit_code': code})
+                        'remedy': ' '.join(text for text in (advice, *remedies, inspect) if text) or None, 'exit_code': code})
         self.extra['run_dir'] = run_dir
         self.record(name, 'done', line, run_dir=run_dir, outcome=result.get('status'))
 
@@ -376,6 +385,8 @@ class Quickstart:
         quickstart prints its own failure object."""
         lab = self.lab
         args = lab.command_args(tokens)
+        if args.op in ('run', 'smoke'):
+            args._wrapped_run = True
         kept = lab.OUTPUT['op'], lab.OUTPUT['document']
         lab.OUTPUT.update(op=args.op, document=False)
         captured = io.StringIO()
@@ -533,12 +544,7 @@ def last_lines(lab, stream, count=20):
 def outcome_line(result):
     """One line for a smoke or run result: its status, which stage ended it, and whether the checks passed."""
     status = result.get('status') or 'unknown'
-    scoring = result.get('scoring') or {}
-    task = (result.get('task_result') or {}).get('status')
-    if scoring.get('status') == 'completed':
-        checks = 'the checks passed' if task == 'pass' else 'the checks failed'
-    else:
-        checks = 'the checks did not run to a result'
+    checks = reply_diagnostics.checks_text(result)
     if status == 'PASS':
         return f'PASS, {checks}'
     verdict = result.get('verdict') or {}
@@ -554,7 +560,7 @@ def failed_advice(step, result, reason):
     # A smoke also ends as completed when every tool worked and only the last answer was cut or had no text.
     if reason == 'repeated_tool_call' or (step == 'smoke' and outcome == 'agent_incomplete' and reason == 'completed'
                                           and tool_missing(result)):
-        return 'See "The model makes no tool calls" in references/TROUBLESHOOTING.md: the model needs working tool calls.'
+        return f'See "{TOOL_CALLS_GUIDE}" in references/TROUBLESHOOTING.md: the model needs working tool calls.'
     if reason == 'check-target-missing':
         return 'The directory that the check needs is not in the workspace any more.'
     if outcome == 'check_failed' and run_dir and verdict.get('stage'):

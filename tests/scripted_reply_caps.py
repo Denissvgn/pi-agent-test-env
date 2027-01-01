@@ -18,6 +18,8 @@ import uuid
 
 from test_environment import REPLY_LIMIT_CASES
 from test_first_run import KEY, Machine, NEWEST, SKILL
+from evidence import analyze
+import reply_diagnostics
 
 
 MODEL = 'my-model'
@@ -50,7 +52,7 @@ def word_count(content):
     return sum(len(part['text'].split()) for part in (content or []) if part['type'] == 'text')
 
 
-def complete(handler, body, observations, context):
+def complete(handler, body, observations, context, provider_cap=None):
     if handler.path != '/v1/chat/completions' or body.get('model') != MODEL:
         return handler.send({'error': 'Unexpected request'}, 400)
     if not body.get('stream'):
@@ -72,14 +74,17 @@ def complete(handler, body, observations, context):
         return handler.send({'error': {'message': OVERFLOW if valid else 'Expected one positive reply cap',
                                        'code': 'context_length_exceeded' if valid else 'invalid_request_error'}}, 400)
 
+    stop = 'length' if provider_cap is not None else 'stop'
+    output = min(cap, provider_cap) if provider_cap is not None else 1
+    observations[-1].update(provider_stop=stop, provider_output_tokens=output)
     handler.send_response(200)
     handler.send_header('Content-Type', 'text/event-stream')
     handler.end_headers()
-    for delta, finish in (({'role': 'assistant', 'content': 'OK'}, None), ({}, 'stop')):
+    for delta, finish in (({'role': 'assistant', 'content': 'OK'}, None), ({}, stop)):
         chunk = {'id': 'cap-check', 'object': 'chat.completion.chunk', 'created': 0, 'model': MODEL,
                  'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]}
         if finish:
-            chunk['usage'] = {'prompt_tokens': prompt_tokens, 'completion_tokens': 1, 'total_tokens': prompt_tokens + 1}
+            chunk['usage'] = {'prompt_tokens': prompt_tokens, 'completion_tokens': output, 'total_tokens': prompt_tokens + output}
         handler.wfile.write(('data: ' + json.dumps(chunk) + '\n\n').encode())
     handler.wfile.write(b'data: [DONE]\n\n')
 
@@ -94,10 +99,10 @@ class ScriptedReplyCaps(Machine):
         (self.worker_bin / 'node').symlink_to(self.node_binary)
         self.saved_path = Path(self.environment['PI_LAB_CONFIG_DIR']) / 'endpoint.json'
 
-    def listing(self, context, *, multiple=True):
+    def listing(self, context, *, multiple=True, provider_cap=None):
         self.server.models = ([{'id': 'other-model', 'max_model_len': 8192}] if multiple else []) + [
             {'id': MODEL, 'max_model_len': context}]
-        self.server.complete = lambda handler, body: complete(handler, body, self.observations, context)
+        self.server.complete = lambda handler, body: complete(handler, body, self.observations, context, provider_cap)
 
     def saved(self):
         return json.loads(self.saved_path.read_bytes())
@@ -114,7 +119,7 @@ class ScriptedReplyCaps(Machine):
         self.assertIn('at least 32768', detail['defaults']['max_tokens']['source'])
         return report['session']
 
-    def observe(self, case, endpoint, words, expected_cap, *, exact=False, overflow=False):
+    def observe(self, case, endpoint, words, expected_cap, *, exact=False, overflow=False, truncated=False):
         start = len(self.observations)
         worker_root = self.top / str(uuid.uuid4())
         worker_root.mkdir()
@@ -147,8 +152,9 @@ class ScriptedReplyCaps(Machine):
             else:
                 self.assertRegex(replies[0].get('errorMessage', ''), r'(?i)context|token')
             return
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(stops, ['stop'], result.stderr)
+        if not truncated:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(stops, ['length' if truncated else 'stop'], result.stderr)
         self.assertEqual(len(wire), 1)
         request = wire[0]
         self.assertEqual(request['http_status'], 200, request)
@@ -159,6 +165,29 @@ class ScriptedReplyCaps(Machine):
         self.assertLessEqual(request['prompt_tokens'] + cap, config['context_window'])
         if exact:
             self.assertEqual(cap, expected_cap)
+        if truncated:
+            trace = worker_root / 'stdout.jsonl'
+            trace.write_text(result.stdout)
+            evidence = analyze(trace, MODEL, [], result.returncode, release=NEWEST,
+                               requested_reply_cap=endpoint['max_tokens'])
+            self.assertTrue(evidence['protocol_valid'], evidence['errors'])
+            self.assertFalse(evidence['completion_verified'])
+            self.assertEqual(evidence['unsuccessful_messages'], ['length'])
+            self.assertEqual(evidence['length_stop_output_tokens'], [request['provider_output_tokens']])
+            row, = reply_diagnostics.findings({'reply_cap_source': 'saved-environment',
+                                               'agents': [{'name': 'reviewer', 'process': {'evidence': evidence}}]})
+            self.assertEqual(row['requested_reply_cap'], expected_cap)
+            self.assertEqual(row['reported_output_tokens'], [request['provider_output_tokens']])
+            expected_remedy = 'remaining context' if request['provider_output_tokens'] < cap else 'env save --max-tokens'
+            self.assertIn(expected_remedy, row['remedy'])
+            print(json.dumps({'case': case, 'diagnostic': row}), flush=True)
+
+    def test_cut_at_requested_and_lower_provider_caps(self):
+        for provider_cap in (1024, 768):
+            with self.subTest(provider_cap=provider_cap):
+                self.listing(32768, provider_cap=provider_cap)
+                self.save('--max-tokens', '1024')
+                self.observe('provider-length-stop', self.saved(), 0, 1024, exact=True, truncated=True)
 
     def test_quickstart_and_saved_choice(self):
         self.listing(32768, multiple=False)

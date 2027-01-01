@@ -26,6 +26,7 @@ import egress
 import init_plan
 import lab_env
 import outcomes
+import reply_diagnostics
 import run_changes
 import run_report
 import secret_store
@@ -164,6 +165,12 @@ def delegate(lab, args, document: dict) -> int:
         document.update(outcome=reported_status(captured.getvalue()), run=str(root) if root.is_dir() else None)
         return code
     document.update(outcome=result.get('status'), run=str(root), checks=check_rows(result))
+    replies = reply_diagnostics.findings(result)
+    if replies:
+        document['reply_diagnostics'] = replies
+        if not lab.json_output():
+            for line in reply_diagnostics.text_lines(result, replies):
+                lab.note(line)
     selected = argparse.Namespace(run=str(root), results_dir=str(results))
     _, report = run_report.render(lab, argparse.Namespace(**vars(selected), agent_text=False))
     init_plan.write_new(root / REPORT_FILE, report.markdown())
@@ -200,6 +207,7 @@ def run_arguments(lab, args, project: Path, plan_path: Path, plan: dict):
             setattr(run_args, name, getattr(args, name))
     # The plan was read from nowhere: it is handed over as `run`'s own offline check hands over what it read.
     run_args._loaded_plan = (plan_path, plan)
+    run_args._wrapped_run = True
     return run_args
 
 

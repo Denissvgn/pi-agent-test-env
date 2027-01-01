@@ -465,6 +465,11 @@ record marks no reviewer stage, so the report names none. It refuses a run that 
 its files with unknown counts. `--output` writes a new file, never replaces one, and refuses a place inside any run directory. Every value is a Markdown code span,
 so names cannot make links, images, tables or mentions.
 
+When the record shows a reply cut by the provider, an empty final answer, or a required tool call that did not
+complete, the Outcome section gives the affected stage and recovery guidance. For a cut it uses the retained
+`length` stop, the configured reply cap when known, and any provider-reported output counts for the cut replies.
+The report keeps the checks in their own table and renders the diagnosis without model text.
+
 **What the agents wrote is left out.** The default report has one line instead: the text is left out, `--agent-text` adds
 it, and where each `final.txt` is (relative to the run directory). With `--agent-text` the report adds the final text of
 each stage, filtered by patterns, with a first line that asks to read it before posting; the same line goes to stderr

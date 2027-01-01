@@ -103,7 +103,26 @@ def agent(argv):
     task_path = argv[argv.index('--task') + 1].replace('/opt/pi-control', str(control), 1)
     task = json.load(open(task_path))
     model = json.load(open(control / 'endpoint.json'))['model']
-    events = trace(model, task.get('require_tools') or ['read'])
+    mode = os.environ.get('FAKE_DOCKER_REVIEWER_REPLY') if task.get('name') == 'reviewer' else None
+    tools = task.get('require_tools') or ['read']
+    if mode == 'missing-tool':
+        tools = []
+    events = trace(model, tools)
+    if mode in ('cut', 'cut-then-stop', 'cut-zero', 'empty'):
+        start = max(i for i, item in enumerate(events) if item['type'] == 'turn_start')
+        end = next(i for i, item in enumerate(events) if i > start and item['type'] == 'turn_end') + 1
+        if mode == 'cut-then-stop':
+            events[end:end] = copy.deepcopy(events[start:end])
+        for item in events[start:end]:
+            if item['type'] != 'message_end':
+                continue
+            message = item['message']
+            if mode == 'empty':
+                message['content'] = []
+            else:
+                used = {{'cut': 1024, 'cut-then-stop': 768, 'cut-zero': 0}}[mode]
+                message.update(stopReason='length', content=[{{'type': 'text', 'text': 'synthetic partial reply'}}],
+                               usage={{'input': 50, 'output': used, 'totalTokens': used + 50}})
     events[0]['id'] = task['session_id']
     context = json.load(open(task_path.replace('task.json', 'profile-context.json')))
     profile = context['profile']
