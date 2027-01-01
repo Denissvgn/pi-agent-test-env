@@ -650,7 +650,8 @@ def reading_rules(task: dict,cwd: str,protection: str) -> str:
             f'Your only tools are {", ".join(task["tools"])}. You cannot run commands or tests in this stage. That is intended: '
             'do not look for a way to run them, and judge by reading. '
             + (f'You can write files only below {" and ".join(writable)}. ' if writable else '')
-            + 'Never report a command or a test as run. ' + protection +
+            + 'Never report a command or a test as run. '
+            + ('Do not mock the model or fabricate traces. ' if writable else '') + protection +
             'As soon as you have read what the task needs, do the task and finish with your final answer: what you found or changed, '
             'what was not run, and unresolved limitations.\n\n')
 
