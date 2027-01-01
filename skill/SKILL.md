@@ -116,10 +116,10 @@ when the user asked for the change there.
 
 Use a plan for your own stages, setup commands or budgets.
 ```bash
-python3 SKILL_DIR/scripts/pi_lab.py init-plan --project PROJECT --task "TASK" --check "TEST_COMMAND" --output PLAN
-python3 SKILL_DIR/scripts/pi_lab.py validate-plan --plan PLAN
-python3 SKILL_DIR/scripts/pi_lab.py run --project PROJECT --plan PLAN --session SESSION_ID --dry-run
-python3 SKILL_DIR/scripts/pi_lab.py run --project PROJECT --plan PLAN --session SESSION_ID
+python3 "SKILL_DIR/scripts/pi_lab.py" init-plan --project "PROJECT" --task "TASK" --check "TEST_COMMAND" --output "PLAN" &&
+python3 "SKILL_DIR/scripts/pi_lab.py" validate-plan --plan "PLAN" &&
+python3 "SKILL_DIR/scripts/pi_lab.py" run --project "PROJECT" --plan "PLAN" --session SESSION_ID --dry-run &&
+python3 "SKILL_DIR/scripts/pi_lab.py" run --project "PROJECT" --plan "PLAN" --session SESSION_ID
 ```
 
 - PLAN is a new file. Read its prompts and commands before you run it: a plan is trusted input that runs commands.
@@ -136,10 +136,10 @@ python3 SKILL_DIR/scripts/pi_lab.py run --project PROJECT --plan PLAN --session 
 
 To compare prompts or models, fix the cases, scorer, repetitions and the one factor that differs, then freeze them.
 ```bash
-python3 SKILL_DIR/scripts/pi_lab.py validate-experiment --definition DEFINITION
-python3 SKILL_DIR/scripts/pi_lab.py experiment-prepare --definition DEFINITION --experiment-dir EXPERIMENT --session SESSION_ID
-python3 SKILL_DIR/scripts/pi_lab.py experiment-run --experiment EXPERIMENT --session SESSION_ID
-python3 SKILL_DIR/scripts/pi_lab.py experiment-report --experiment EXPERIMENT
+python3 "SKILL_DIR/scripts/pi_lab.py" validate-experiment --definition "DEFINITION" &&
+python3 "SKILL_DIR/scripts/pi_lab.py" experiment-prepare --definition "DEFINITION" --experiment-dir "EXPERIMENT" --session SESSION_ID &&
+python3 "SKILL_DIR/scripts/pi_lab.py" experiment-run --experiment "EXPERIMENT" --session SESSION_ID &&
+python3 "SKILL_DIR/scripts/pi_lab.py" experiment-report --experiment "EXPERIMENT"
 ```
 
 - EXPERIMENT is a new folder outside every case project. Start from the

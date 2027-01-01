@@ -78,11 +78,11 @@ retain this frozen order regardless of completion order. Prepare a new experimen
 when source, runner, settings or concurrency changes; never upgrade old evidence.
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" validate-experiment --definition /path/to/new-definition.json
+python3 "$SKILL_DIR/scripts/pi_lab.py" validate-experiment --definition /path/to/new-definition.json &&
 python3 "$SKILL_DIR/scripts/pi_lab.py" experiment-prepare \
-  --definition /path/to/new-definition.json --experiment-dir /path/to/new-experiment
+  --definition /path/to/new-definition.json --experiment-dir /path/to/new-experiment &&
 python3 "$SKILL_DIR/scripts/pi_lab.py" experiment-run \
-  --experiment /path/to/new-experiment --session "$SESSION"
+  --experiment /path/to/new-experiment --session "$SESSION" &&
 python3 "$SKILL_DIR/scripts/pi_lab.py" experiment-report --experiment /path/to/new-experiment
 ```
 

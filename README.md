@@ -54,8 +54,8 @@ Read the [security rules](skill/references/SECURITY.md) before the first run, ab
 **2. Run the demo.** Put the port of your server in place of `8000`:
 
 ```bash
-git clone https://github.com/Denissvgn/pi-agent-test-env.git
-cd pi-agent-test-env
+git clone https://github.com/Denissvgn/pi-agent-test-env.git &&
+cd pi-agent-test-env &&
 python3 skill/scripts/pi_lab.py quickstart --base-url http://host.docker.internal:8000/v1
 ```
 

@@ -833,6 +833,109 @@ class ReadmeQuickstart(Machine):
         self.run_recipe('my-model')
 
 
+class FreshRecipeCommands(unittest.TestCase):
+    """Run the pasted documentation with local command stubs and no shell errexit."""
+
+    def recipes(self):
+        skill_page = (SKILL / 'SKILL.md').read_text()
+        readme = (ROOT / 'README.md').read_text()
+        yield page_blocks(readme, '## Quickstart')[0], 'pi-agent-test-env/sentinel', ['clone', 'quickstart']
+        yield page_blocks(skill_page, '## Run a plan')[0], 'new plan.json', [
+            'init-plan', 'validate-plan', 'dry-run', 'run']
+        experiment = ['validate-experiment', 'experiment-prepare', 'experiment-run', 'experiment-report']
+        yield page_blocks(skill_page, '## Experiments')[0], 'new experiment/sentinel', experiment
+        for name, heading, directory in [
+            ('PARALLEL-AGENTS', '## Freeze a new definition', 'new-experiment'),
+            ('APPLICATION-CLIENT', '## Prepared application experiments', 'new-application-experiment'),
+        ]:
+            page = (SKILL / 'references' / f'{name}.md').read_text()
+            block, = (block for block in page_blocks(page, heading) if 'experiment-prepare' in block)
+            yield block, f'fixtures/{directory}/sentinel', experiment
+        page = (SKILL / 'references' / 'INFERENCE-ENVIRONMENTS.md').read_text()
+        standalone, serial = page_blocks(page, '## Examples, execution and public evidence')
+        yield standalone, None, ['validate-plan']
+        yield serial, 'fixtures/new-experiment/sentinel', [
+            'configure', *experiment[1:], 'experiment-export']
+
+    def paste(self, block, sentinel, failure=None):
+        with tempfile.TemporaryDirectory() as directory:
+            top = Path(directory)
+            log = top / 'calls.jsonl'
+            stub = top / 'stub.py'
+            stub.write_text('''\
+import json
+import os
+from pathlib import Path
+import sys
+
+program, *arguments = sys.argv[1:]
+if program == 'git':
+    command = arguments[0]
+elif arguments[0].endswith('/configure.py'):
+    command = 'configure'
+else:
+    command = 'dry-run' if '--dry-run' in arguments else arguments[1]
+with open(os.environ['CALL_LOG'], 'a') as log:
+    print(json.dumps([command, arguments, Path.cwd().name]), file=log)
+if command == os.environ['FAIL_COMMAND']:
+    sys.exit(23)
+if command == 'clone':
+    Path('pi-agent-test-env').mkdir()
+''')
+            for name in ('git', 'python3'):
+                executable = top / name
+                executable.write_text(f'#!/bin/sh\nexec {shlex.join([sys.executable, str(stub), name])} "$@"\n')
+                executable.chmod(0o755)
+            if failure:
+                marker = top / sentinel
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text('older data\n')
+            replacements = {'SKILL_DIR': 'skill folder', 'PROJECT': 'sample project', 'PLAN': 'new plan.json',
+                            'TASK': 'Add a function', 'TEST_COMMAND': 'python -m unittest',
+                            'SESSION_ID': 'pl-example', 'EXPERIMENT': 'new experiment', 'DEFINITION': 'my definition.json'}
+            block = re.sub(r'(?<![\w$])(?:' + '|'.join(replacements) + r')(?!\w)',
+                           lambda match: replacements[match[0]], block).replace('/path/to/', 'fixtures/')
+            environment = {'PATH': str(top), 'CALL_LOG': str(log), 'FAIL_COMMAND': failure or '',
+                           'SKILL_DIR': 'skill folder', 'IMAGE_RECEIPT': 'image receipt.json', 'SESSION': 'pl-example'}
+            done = subprocess.run(['/bin/sh', '-c', block], cwd=top, env=environment,
+                                  capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 23 if failure else 0, done.stdout + done.stderr)
+            if failure:
+                self.assertEqual(marker.read_text(), 'older data\n')
+            return [json.loads(line) for line in log.read_text().splitlines()]
+
+    def test_pasted_recipes_stop_at_a_failed_step_with_old_files_present(self):
+        for block, sentinel, commands in self.recipes():
+            for index, failure in enumerate(commands[:-1]):
+                with self.subTest(sentinel=sentinel, failure=failure):
+                    calls = self.paste(block, sentinel, failure)
+                    self.assertEqual([call[0] for call in calls], commands[:index + 1])
+
+    def test_pasted_recipes_preserve_command_order_and_quoted_arguments(self):
+        for block, sentinel, commands in self.recipes():
+            with self.subTest(sentinel=sentinel, sequence=commands):
+                calls = self.paste(block, sentinel)
+                self.assertEqual([call[0] for call in calls], commands)
+                for command, args, folder in calls:
+                    if command == 'quickstart':
+                        self.assertEqual(folder, 'pi-agent-test-env')
+                    elif command != 'clone':
+                        self.assertTrue(args[0].startswith('skill folder/'), args)
+                    for option, value in {
+                        '--project': 'sample project', '--task': 'Add a function', '--check': 'python -m unittest',
+                        '--output': 'new plan.json', '--image-receipt': 'image receipt.json', '--session': 'pl-example',
+                    }.items():
+                        if option in args:
+                            self.assertEqual(args[args.index(option) + 1], value)
+                    if sentinel == 'new plan.json' and '--plan' in args:
+                        self.assertEqual(args[args.index('--plan') + 1], sentinel)
+                    if sentinel == 'new experiment/sentinel':
+                        for option, value in [('--definition', 'my definition.json'),
+                                              ('--experiment-dir', 'new experiment'), ('--experiment', 'new experiment')]:
+                            if option in args:
+                                self.assertEqual(args[args.index(option) + 1], value)
+
+
 MODEL_SERVERS_PAGE = (SKILL / 'references' / 'MODEL-SERVERS.md').read_text()
 RECIPE_SETUP, RECIPE_SERVED = page_blocks(MODEL_SERVERS_PAGE, '## Recipes')[:2]
 

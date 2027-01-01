@@ -139,14 +139,20 @@ results remain immutable; create fresh prepared inputs for changed selections.
 ## Examples, execution and public evidence
 
 The self-contained examples in `examples/indexed-inference` include a single
-indexed run, serial comparison, parallel profiles and role-swapped pipelines:
+indexed run, serial comparison, parallel profiles and role-swapped pipelines.
+Validate the standalone role-swapped plan on its own:
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" validate-plan --plan "$SKILL_DIR/examples/indexed-inference/roles.plan.json"
-python3 "$SKILL_DIR/examples/indexed-inference/configure.py" --image-receipt "$IMAGE_RECEIPT" --output-dir /path/to/new-definitions --a builder-local --b reviewer-local
-python3 "$SKILL_DIR/scripts/pi_lab.py" experiment-prepare --definition /path/to/new-definitions/serial.json --experiment-dir /path/to/new-experiment --session "$SESSION"
-python3 "$SKILL_DIR/scripts/pi_lab.py" experiment-run --experiment /path/to/new-experiment --session "$SESSION"
-python3 "$SKILL_DIR/scripts/pi_lab.py" experiment-report --experiment /path/to/new-experiment
+```
+
+For the serial comparison, configure fresh definitions and run the experiment:
+
+```bash
+python3 "$SKILL_DIR/examples/indexed-inference/configure.py" --image-receipt "$IMAGE_RECEIPT" --output-dir /path/to/new-definitions --a builder-local --b reviewer-local &&
+python3 "$SKILL_DIR/scripts/pi_lab.py" experiment-prepare --definition /path/to/new-definitions/serial.json --experiment-dir /path/to/new-experiment --session "$SESSION" &&
+python3 "$SKILL_DIR/scripts/pi_lab.py" experiment-run --experiment /path/to/new-experiment --session "$SESSION" &&
+python3 "$SKILL_DIR/scripts/pi_lab.py" experiment-report --experiment /path/to/new-experiment &&
 python3 "$SKILL_DIR/scripts/pi_lab.py" experiment-export --experiment /path/to/new-experiment --public
 ```
 
