@@ -69,12 +69,11 @@ the way in the project, also with `--allow-failed`. This finds a change after th
 stop an agent from making one.
 A link that leads out of the project adds nothing: the default project copy does not keep it.
 
-**Known limitation: empty folders.** The protection lists files and links only. So an agent can delete
-any empty folder under a protected path, and the run still counts the protected inputs as unchanged:
-an empty protected folder, one that holds only empty folders, and also an empty subfolder of a protected
-folder that does hold files. Nothing in such a folder is lost, because it holds nothing; a check that
-needs the folder fails. Put a file into every empty folder that has to stay. From reading its code,
-4.11.0 behaves the same way. A fix is planned for a later release.
+The protected-input comparison records directories at and below protected paths, even when they are
+empty. It detects their addition and removal. It also detects additions, removals and replacements
+of special entries such as FIFOs and sockets using filesystem metadata. In historical records from
+4.12.0, the protected path inventories cover files and links, with link passages recorded separately.
+An `unchanged` result from those records has that scope.
 
 4.11.0 does not protect link targets at all. An earlier, unreleased form of this protection
 worked out the target from the text of the link and compared the target only. An agent could

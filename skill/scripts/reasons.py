@@ -302,6 +302,12 @@ TABLE = (
            'The protected paths hold links to more targets than the runner can guard.',
            ('Protect fewer paths, or remove or replace the links below the protected paths, then '
             're-run; a run is never started with only part of the protected set guarded.')),
+    Reason('protected-record-too-large', CONFIGURATION,
+           'The protected input record exceeds its size limit.',
+           'Protect fewer paths or use a smaller workspace, then re-run.'),
+    Reason('protected-record-invalid', INFRASTRUCTURE,
+           'A protected input record cannot be read or uses an invalid format.',
+           'Inspect the named record and report the runner error.'),
     Reason('project-too-large', CONFIGURATION,
            'The project copy exceeds the size limit.',
            ('Add --exclude patterns for generated or vendored files, stage a smaller checkout, or '

@@ -1899,21 +1899,26 @@ _KINDS = ((stat.S_ISLNK, 'symlink'), (stat.S_ISREG, 'file'), (stat.S_ISDIR, 'dir
           (stat.S_ISSOCK, 'socket'), (stat.S_ISBLK, 'block-device'), (stat.S_ISCHR, 'char-device'))
 
 
-def entry_kind(path: Path) -> str:
-    try:
-        mode = path.lstat().st_mode
-    except OSError:
-        return 'unknown'
+def mode_kind(mode: int) -> str:
     return next((name for test, name in _KINDS if test(mode)), 'unknown')
 
 
-def tree_hashes(root: Path, include_ignored: bool = False, omitted: list | None = None) -> dict[str, str]:
+def entry_kind(path: Path) -> str:
+    try:
+        return mode_kind(path.lstat().st_mode)
+    except OSError:
+        return 'unknown'
+
+
+def tree_hashes(root: Path, include_ignored: bool = False, omitted: list | None = None, *,
+                include_entry_kinds: bool = False) -> dict[str, str]:
     """Hash regular files and record links, by path relative to `root`.
 
     The returned values never depend on `omitted`. When a list is given, the paths that the
     hashes leave out are appended to it as {'path', 'rule', 'kind'} and an unreadable path no
     longer raises: the topmost excluded name (its contents are not walked), a path that is
-    neither a regular file, a directory nor a link, and a path that could not be read."""
+    neither a regular file, a directory nor a link, and a path that could not be read.
+    The protected-input inventory also records directories and special entries by metadata."""
     result = {}
     if not root.exists():
         return result
@@ -1921,9 +1926,10 @@ def tree_hashes(root: Path, include_ignored: bool = False, omitted: list | None 
         if omitted is not None:
             omitted.append({'path': rel, 'rule': rule, 'kind': kind})
     def entry(p, rel, listed=False):
-        if omitted is not None:
+        info = None
+        if omitted is not None or include_entry_kinds:
             try:
-                p.lstat()
+                info = p.lstat()
             except PermissionError as exc:  # the directory can be listed but not entered
                 if not listed:  # the walk reports a directory by itself
                     note(rel, 'unreadable:' + type(exc).__name__, 'unknown')
@@ -1945,6 +1951,12 @@ def tree_hashes(root: Path, include_ignored: bool = False, omitted: list | None 
                 if omitted is None:
                     raise
                 note(rel, 'unreadable:' + type(exc).__name__, 'file')
+        elif include_entry_kinds and info is not None:
+            kind = mode_kind(info.st_mode)
+            # Special entries are described by lstat alone. Inode and change time
+            # distinguish a replacement by another entry of the same kind.
+            result[rel] = ('directory' if kind == 'directory' else
+                           f'special:{kind}:{info.st_dev}:{info.st_ino}:{info.st_rdev}:{info.st_ctime_ns}')
         elif omitted is not None and not p.is_dir():
             kind = entry_kind(p)
             if kind != 'unknown':
@@ -1954,7 +1966,11 @@ def tree_hashes(root: Path, include_ignored: bool = False, omitted: list | None 
             note(Path(exc.filename).relative_to(root).as_posix(), 'unreadable:' + type(exc).__name__, 'directory')
         except (TypeError, ValueError):
             pass
-    if root.is_file() or root.is_symlink():
+    if include_entry_kinds:
+        entry(root, '.')
+        if result.get('.') != 'directory':
+            return result
+    elif root.is_file() or root.is_symlink():
         entry(root, '.')
         return result
     for base, dirs, files in os.walk(root, followlinks=False, onerror=unlistable if omitted is not None else None):
@@ -2062,6 +2078,9 @@ LINK_HOPS = 40
 # Where protected_hashes() lists what is no longer as recorded on the way of a link. No project path
 # starts with a slash.
 CHANGED_PASSAGES = '/passages'
+PROTECTED_SCHEMA = '/schema'
+PROTECTED_ENTRY_SCHEMA = 2
+PROTECTED_OVERFLOW = '/overflow'
 
 
 def entry_state(path: Path) -> str:
@@ -2256,7 +2275,7 @@ def protected_passages(runroot: Path) -> list[dict]:
 
 def protected_hashes(workspace: Path, paths: list[str], record_unreadable: bool = False,
                      passages: list | tuple = ()) -> dict:
-    """The hashes below each protected path.
+    """The hashes and entry kinds at and below each protected path.
 
     What cannot be read stops the run while no agent has started: it could not be compared later. With
     `record_unreadable`, for a workspace that agents or checks have used, 'unreadable:ERROR' stands in
@@ -2264,7 +2283,7 @@ def protected_hashes(workspace: Path, paths: list[str], record_unreadable: bool 
 
     Of `passages` only those are listed, under CHANGED_PASSAGES, whose state differs from the recorded
     one: the result is then not the first record either."""
-    result={}
+    result = {PROTECTED_SCHEMA: PROTECTED_ENTRY_SCHEMA}
     def unreadable(path,rule):
         if not record_unreadable:
             raise LabError('Protected path cannot be read: '+printable(path),'project-unreadable',WHOLE_PROJECT_REMEDY)
@@ -2292,7 +2311,7 @@ def protected_hashes(workspace: Path, paths: list[str], record_unreadable: bool 
                 break
         else:
             omitted=[]
-            result[name]=tree_hashes(workspace/name,include_ignored=True,omitted=omitted)
+            result[name]=tree_hashes(workspace/name,include_ignored=True,omitted=omitted,include_entry_kinds=True)
             for row in omitted:
                 if row['rule'].startswith('unreadable:'):
                     result[name][row['path']]=unreadable((Path(name)/row['path']).as_posix(),row['rule'])
@@ -2306,6 +2325,54 @@ def protected_hashes(workspace: Path, paths: list[str], record_unreadable: bool 
     return result
 
 
+_PROTECTED_FILE_HASH = re.compile(r'[0-7]{4}:[0-9a-f]{64}')
+_PROTECTED_SPECIAL = re.compile(r'special:(?:fifo|socket|block-device|char-device|unknown):-?\d+:\d+:-?\d+:-?\d+')
+
+
+def read_protected_record(path: Path) -> dict:
+    """Read historical and entry-kind records without normalizing away the schema."""
+    def invalid(detail):
+        return LabError(f'{path.name}: {detail}', 'protected-record-invalid')
+
+    try:
+        record = controls.read(path, limit_bytes=True)
+    except controls.ControlError as exc:
+        raise invalid(str(exc)) from exc
+    except (OSError, ValueError, RecursionError) as exc:
+        raise invalid(f'cannot read protected input record ({type(exc).__name__})') from exc
+    if not isinstance(record, dict):
+        raise invalid('expected a protected input object')
+    version = record.get(PROTECTED_SCHEMA, 1)
+    if PROTECTED_SCHEMA in record and (type(version) is not int or version != PROTECTED_ENTRY_SCHEMA):
+        raise invalid('unsupported protected input schema')
+    if PROTECTED_OVERFLOW in record:
+        size = record[PROTECTED_OVERFLOW]
+        if set(record) == {PROTECTED_SCHEMA, PROTECTED_OVERFLOW} and type(size) is int and size > controls.RECORD_LIMIT:
+            return record
+        raise invalid('invalid protected input size diagnostic')
+
+    def entry_value(value):
+        return (value.startswith(('symlink:', 'unreadable:')) or _PROTECTED_FILE_HASH.fullmatch(value)
+                or (version == PROTECTED_ENTRY_SCHEMA and
+                    (value == 'directory' or _PROTECTED_SPECIAL.fullmatch(value))))
+
+    for name, entries in record.items():
+        if name == PROTECTED_SCHEMA:
+            continue
+        if not isinstance(entries, dict) or not all(isinstance(value, str) for value in entries.values()):
+            raise invalid('invalid protected input entries')
+        if name == CHANGED_PASSAGES:
+            continue
+        if name.startswith('/') or not name:
+            raise invalid('invalid protected input path')
+        if (set(entries) == {'linked_component', 'link_target_digest'} and entries['linked_component']
+                and re.fullmatch(r'[0-9a-f]{64}', entries['link_target_digest'])):
+            continue
+        if not all(entry_value(value) for value in entries.values()):
+            raise invalid('invalid protected input entry value')
+    return record
+
+
 def protected_before(workspace: Path, declared: list[str], added: list[dict]) -> dict:
     """The hashes of the declared protected paths and their link targets, as protected-before.json keeps them.
 
@@ -2313,10 +2380,15 @@ def protected_before(workspace: Path, declared: list[str], added: list[dict]) ->
     that take it past the limit stop the run here, before any stage, with too-many-links."""
     hashes = protected_hashes(workspace, list(declared) + [row['path'] for row in added])
     size = record_size(hashes)
-    if added and size > controls.RECORD_LIMIT >= record_size({name: hashes[name] for name in declared}):
-        raise LabError(f'The protected paths hold links to {len(added)} other paths, whose hashes take protected-before.json '
-                       f'to {size} bytes, above the {controls.RECORD_LIMIT} bytes (1 MiB) that a record may hold; '
-                       'protect fewer paths or remove the links', 'too-many-links')
+    limit = controls.RECORD_LIMIT
+    if size > limit:
+        declared_hashes = {PROTECTED_SCHEMA: PROTECTED_ENTRY_SCHEMA, **{name: hashes[name] for name in declared}}
+        if added and record_size(declared_hashes) <= limit:
+            raise LabError(f'The protected paths hold links to {len(added)} other paths, whose hashes take protected-before.json '
+                           f'to {size} bytes, above the {limit} bytes (1 MiB) that a record may hold; '
+                           'protect fewer paths or remove the links', 'too-many-links')
+        raise LabError(f'Protected input entries take protected-before.json to {size} bytes, above the {limit} bytes '
+                       '(1 MiB) that a record may hold; protect fewer paths', 'protected-record-too-large')
     return hashes
 
 
@@ -3193,12 +3265,16 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
     elif summary['termination']['reason']=='cancelled' and not post_cancel:reason='user_cancelled'
     if reason:
         summary['scoring'].update(status='skipped',reason=reason,results=skipped(reason));return
-    expected=controls.read(runroot/'protected-before.json')
+    expected=read_protected_record(runroot/'protected-before.json')
     protected=effective_protected(runroot,plan['protected_paths'])
     passages=protected_passages(runroot)
     current=protected_hashes(workspace,protected,record_unreadable=True,passages=passages)
-    summary['protected_paths_unchanged']=current==expected
-    summary['protected_inputs']['status']='unchanged' if current==expected else 'changed'
+    size=record_size(current)
+    unchanged=current==expected and size<=controls.RECORD_LIMIT
+    summary['protected_paths_unchanged']=unchanged
+    summary['protected_inputs']['status']='unchanged' if unchanged else 'changed'
+    if size>controls.RECORD_LIMIT:
+        current={PROTECTED_SCHEMA: PROTECTED_ENTRY_SCHEMA, PROTECTED_OVERFLOW: size}
     save(runroot/'protected-after.json',current)
     frozen=runroot/'score-workspace'
     try:snapshot(workspace,frozen,[],args.max_project_mb,score_copy=True,include=getattr(args,'include',None))

@@ -454,9 +454,17 @@ one out:
   unreadable appears in `changes.json` as deleted and here with its reason. The
   checks run on a copy that leaves such a path out.
 
-Empty directories are not recorded anywhere. The secret-name patterns apply to the
+The general change inventory omits empty directories. The secret-name patterns apply to the
 project snapshot, not to `changes.json`: a new file named `.env.local` or `api.key`
 is an ordinary entry.
+
+`protected-before.json` and `protected-after.json` record directories and special entries in
+addition to file modes, hashes and links. The top-level `/schema` key has value `2` in these
+records. The reader also accepts historical files without that key. Comparing records of
+different formats counts as changed. Each record has a 1 MiB limit. A baseline that exceeds
+the limit stops the run before dispatch. If the inventory grows past the limit after dispatch,
+the result records the protected inputs as changed and `protected-after.json` reports the
+inventory size in bytes under `/overflow`.
 
 ## Showing and applying a change
 

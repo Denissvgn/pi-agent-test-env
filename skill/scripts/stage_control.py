@@ -96,16 +96,16 @@ def atomic(path, value, mode=0o600):
 RECORD_LIMIT = 1024 * 1024
 
 @registry_diagnostics.observed('record_read')
-def read(path):
+def read(path, *, limit_bytes=False):
     path = Path(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd) as f:
+    with os.fdopen(fd, 'rb' if limit_bytes else 'r') as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
             raise ControlError('Record is not a regular file', 'symlink-refused')
         data = f.read(RECORD_LIMIT + 1)
     if len(data) > RECORD_LIMIT:
         raise ControlError('Record exceeds limit')
-    return json.loads(data)
+    return json.loads(data.decode('utf-8') if limit_bytes else data)
 
 def valid_id(value):
     try:
