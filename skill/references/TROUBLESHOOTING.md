@@ -1,8 +1,8 @@
 # Troubleshooting
 
 Find the code first. A blocked or failed command can print `BLOCKED [code]: message`,
-`FAIL [code]: message` or `INTERNAL [ClassName]: message`. With `--format json`,
-read `reason` in the failure object or the reason field in the command's document.
+`FAIL [code]: message` or `INTERNAL [ClassName]: message`. For JSON output from commands
+such as `doctor --format json`, read `reason` in the failure object or the command's document.
 The code is stable across changes to the message.
 The first table lists every code with its attribution (who has to act), meaning and
 default remedy. The sections after it cover the situations that the table alone does

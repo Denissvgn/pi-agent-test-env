@@ -97,7 +97,7 @@ with attribution `operator`. The stage's exit 130 is recorded in `termination.pr
 Codes 10 to 12 come from `env status`, `quickstart` and `delegate`; `run`, `smoke` and `preflight` report the same
 states with their reason and exit 2. Invalid plans, refused networking, unavailable evidence destinations, missing
 Docker and busy leases give `BLOCKED` and exit 2. A missing key for an explicit endpoint gives `BLOCKED` and exit 3.
-With a saved environment it gives `environment-broken` and exit 2.
+With the saved environment they report a missing key as `environment-broken` and exit 2.
 
 For `run` and `smoke`, the result's `exit_code`, `verdict.exit_code` when sealed, and the stderr failure object's
 `exit_code` when emitted match the command exit. An `INTERNAL` diagnostic can accompany a `BLOCKED` or `FAIL` run
@@ -456,7 +456,7 @@ Every infrastructure reason belongs to exactly one of these two lists. The attri
 | Image and stage | `image-build-failed`, `tmp-not-writable`, `browser-admission-failed`, `check_not_started`, `command-failed`, `gateway-python-unsupported` | Fix the image or the cause the message names. |
 | Egress of `endpoint-only` | `egress-cleanup-unconfirmed`, `egress-not-contained`, `egress-proof-unavailable`, `egress-relay-exited` | Read the proof and the relay log; do not use `endpoint-only` on that Docker. |
 | Inference queue | `inference-quarantined`, `inference-queue-expired` | Reconcile the upstream state; an adjustment needs an approval. |
-| Run and evidence | `controller_lost`, `evidence_destination_unavailable`, `evidence_finalization_failed`, `apply-failed`, `prune-incomplete`, `unclassified`, `verdict_unavailable`, `internal-error` | Read the record and report it; `internal-error` and `unclassified` are runner defects. |
+| Run and evidence | `controller_lost`, `evidence_destination_unavailable`, `evidence_finalization_failed`, `protected-record-invalid`, `apply-failed`, `prune-incomplete`, `unclassified`, `verdict_unavailable`, `internal-error` | Read the record and report it; `internal-error` and `unclassified` are runner defects. |
 
 ## When a field is missing
 
