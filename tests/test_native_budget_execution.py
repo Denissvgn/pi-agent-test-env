@@ -145,7 +145,11 @@ class CoordinatorTests(unittest.TestCase):
         folder = (self.run / 'stages' / self.desc['stage_id'] / 'budget-requests' if kind == 'extend_budget'
                   else self.control / 'inbox' / 'directives')
         folder.mkdir(parents=True, exist_ok=True); stage_control.atomic(folder / (identity + '.json'), record)
-        for status in ('requested', 'accepted'): stage_control.audit(self.run, record, status)
+        stage_control.audit(self.run, record, 'requested')
+        details = {}
+        if kind == 'extend_budget':
+            details = {'before': {key: self.task[key] for key in payload['limits']}, 'after': payload['limits']}
+        stage_control.audit(self.run, record, 'accepted', **details)
         return record
 
     def test_absent_native_limits_no_files_or_runtime_probe(self):

@@ -130,7 +130,9 @@ class ApplicationCoordinatorTests(unittest.TestCase):
         folder=(self.run/'stages'/self.desc['stage_id']/'budget-requests' if kind=='extend_budget'
                 else Path(self.desc['control'])/'inbox'/'directives')
         folder.mkdir(parents=True,exist_ok=True);controls.atomic(folder/(record['id']+'.json'),record)
-        for status in ('requested','accepted'):controls.audit(self.run,record,status)
+        controls.audit(self.run,record,'requested')
+        details={'before':self.stage['limits'],'after':payload['limits']} if kind=='extend_budget' else {}
+        controls.audit(self.run,record,'accepted',**details)
         return record
 
     def test_exact_ir_starts_one_service_grant_private_context_and_safe_completion_context(self):

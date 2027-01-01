@@ -124,10 +124,9 @@ root gets a warning from `doctor`, never a blocker.
   mode. The default user is reported in the row. The second container gets control directories that uid can read
   and write, and nothing else on the host is widened for it.
 - What `ensure-image` tags:
-  - An image that carries the name it was asked for (`--image`, or the built-in name) gets no tag; the receipt's
-    `alias` is that name.
-  - `--reuse X` with `--image Y`, or with `--pi-version` (which makes the name `pi-agent-tests:core-<version>`):
-    X is tagged with that name.
+  - An image that already carries the selected name gets no tag. The receipt's `alias` is that name.
+    [Support](SUPPORT.md#pi-releases) describes how `--image`, defaults and `--pi-version` select it.
+  - `--reuse X` with `--image Y` or with `--pi-version` tags an accepted X with the selected name.
   - `--reuse X` with neither, and the image name is the built-in one: X is tagged `pi-agent-tests:core-<release>` after the Pi release it carries. When the image name comes from a defaults layer (`defaults.json`, a `--config` file or `PI_LAB_IMAGE`), X is tagged with that name.
   - A build tags the new image with the name it was asked for and has no alias.
 

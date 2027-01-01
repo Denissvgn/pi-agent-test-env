@@ -3454,10 +3454,22 @@ def preflight_only(args):
     return 2 if failure else 0
 
 
-def find_run_dir(args) -> Path:
-    if getattr(args, 'run', None):
-        return checked_path(Path(args.run))
-    results = checked_path(Path(args.results_dir))
+def find_run_dir(args, *, for_control=False) -> Path:
+    run = getattr(args, 'run', None)
+    if for_control and run == '':
+        raise LabError('Pass a nonempty run directory with --run', 'run-not-found')
+    if run:
+        if for_control:
+            # Check the supplied path before normalization can discard any components.
+            os.stat(os.path.expanduser(run))
+        return checked_path(Path(run))
+    results_dir = args.results_dir
+    if for_control:
+        if results_dir == '':
+            raise LabError('Pass a nonempty directory with --results-dir', 'run-not-found')
+        # Open the supplied directory before resolving it or following latest.
+        os.close(os.open(os.path.join(os.path.expanduser(results_dir), '.'), os.O_RDONLY | os.O_DIRECTORY))
+    results = checked_path(Path(results_dir))
     try:
         try:
             return (results / 'latest').resolve(strict=True)
@@ -3471,9 +3483,13 @@ def find_run_dir(args) -> Path:
             runs = sorted([Path(entry.path) for entry in entries
                            if entry.name != 'latest' and not entry.name.startswith('.') and entry.is_dir()],
                           key=lambda p: p.stat().st_mtime)
-    except (FileNotFoundError, NotADirectoryError):
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        if for_control and isinstance(exc, NotADirectoryError):
+            raise
         runs = []
     except OSError as exc:  # not "no runs": the folder is there and cannot be looked at
+        if for_control:
+            raise
         raise LabError(f'The results directory cannot be read: {results}: {exc.strerror or type(exc).__name__}', 'run-not-found',
                        'Give yourself access to the results directory: chmod u+rwx ' + shell_quote(results)
                        + ', or pass --results-dir with the directory that holds runs.') from None
@@ -3491,14 +3507,20 @@ def stage_channels(runroot: Path, stage_label: str) -> tuple[Path, Path]:
         return runroot / 'controls' / stage_label / 'inbox', runroot / 'controls' / stage_label / 'outbox'
 
 
-def mutable_stage(args):
-    runroot = find_run_dir(args)
+def control_run_dir(args):
+    """Select a run directory before creating an intervention record."""
     try:
-        desc,state = controls.resolve(runroot, getattr(args,'stage',None))
-        controls.check_mutable(desc,state,getattr(args,'revision',None))
-        return runroot,desc,state
-    except (OSError,ValueError,controls.ControlError) as exc:
-        raise LabError(str(exc), 'invalid-stage-control') from exc
+        runroot = find_run_dir(args, for_control=True)
+        mode = runroot.stat().st_mode
+    except FileNotFoundError as exc:
+        raise LabError('No run directory at that path: pass the run directory that `run` printed', 'run-not-found') from exc
+    except LabError:
+        raise
+    except (OSError, RuntimeError) as exc:
+        raise LabError(f'Cannot access the run target: {exc}', 'invalid-stage-control') from exc
+    if not stat.S_ISDIR(mode):
+        raise LabError(f'Run target is not a directory: {runroot}', 'invalid-stage-control')
+    return runroot
 
 
 def budget_warnings(heartbeat: dict, threshold: float = 0.8) -> list[str]:
@@ -3697,8 +3719,7 @@ def cmd_status(args):
     return view['exit_code'] if type(view['exit_code']) is int else 2
 
 
-def audited_command(args,kind,function):
-    runroot=find_run_dir(args)
+def require_open_control_run(runroot):
     import run_cleanup
     lease=default_lock_file()
     ended=run_cleanup.sealed(runroot) or run_cleanup.abandoned(runroot)
@@ -3706,40 +3727,165 @@ def audited_command(args,kind,function):
         # The record of the request goes into the run directory, which later runs check when an owner proof covers it.
         # A live run with a helper has no proof yet and takes the command.
         raise LabError('The run has ended, so none of its stages takes a command', 'invalid-stage-control')
+
+
+def resolve_control_stage(runroot, target):
     try:
-        desc,state=controls.resolve(runroot,getattr(args,'stage',None));desc={**desc,'segment_id':state.get('segment_id',desc['segment_id'])}
-    except (OSError,ValueError,controls.ControlError):
-        identity=controls.read(runroot/'identity.json') if (runroot/'identity.json').exists() else {}
-        desc={**identity,'stage_id':None,'segment_id':None}
+        if target is None:
+            active = controls.read(runroot / 'active_stage.json')
+            if (not isinstance(active, dict) or type(active.get('schema')) is not int
+                    or active['schema'] != controls.SCHEMA or not controls.valid_id(active.get('stage_id'))):
+                raise ValueError('Malformed active stage identity')
+            target = active['stage_id']
+        desc, state = controls.resolve(runroot, target)
+        if type(desc['schema']) is not int:
+            raise ValueError('Malformed stage descriptor schema')
+        if not all(controls.valid_id(desc[key]) for key in ('run_id', 'attempt_id', 'stage_id')):
+            raise ValueError('Malformed stage identifiers')
+        if desc['kind'] not in ('agent', 'check', 'probe', 'boundary', 'preflight', 'browser', 'gateway'):
+            raise ValueError('Malformed stage kind')
+        segment = desc['segment_id']
+        if any(value is not None and not controls.valid_id(value)
+               for value in (segment, state.get('segment_id'))):
+            raise ValueError('Malformed segment identifier')
+        if (type(state.get('schema')) is not int or state['schema'] != controls.SCHEMA
+                or type(state.get('revision')) is not int or state['revision'] < 0
+                or state.get('status') not in ('pending', 'running', 'stopping', 'stopped', 'finalized')):
+            raise ValueError('Malformed stage state')
+    except (OSError, ValueError, controls.ControlError, AttributeError, KeyError, TypeError, RecursionError) as exc:
+        raise LabError(f'Cannot use the selected stage: {exc}', 'invalid-stage-control') from exc
+    return desc, state
+
+
+def check_control_eligibility(args, kind, runroot, desc, state):
+    try:
+        controls.check_mutable(desc, state, getattr(args, 'revision', None))
+    except controls.ControlError as exc:
+        # Preserve the audit of a lifecycle refusal for a well-formed stage.
+        with audit_intervention(args, kind, runroot, desc, state):
+            raise LabError(str(exc), 'invalid-stage-control') from exc
+
+
+@contextlib.contextmanager
+def locked_control_stage(args, kind):
+    runroot = control_run_dir(args)
+    require_open_control_run(runroot)
+    desc, state = resolve_control_stage(runroot, getattr(args, 'stage', None))
+    check_control_eligibility(args, kind, runroot, desc, state)
+    # Recheck the same stage under the lock used by lifecycle writers.
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(controls.lock(runroot, desc['stage_id'], create=False))
+        except (OSError, controls.ControlError) as exc:
+            raise LabError(f'Cannot lock the selected stage: {exc}', 'invalid-stage-control') from exc
+        require_open_control_run(runroot)
+        desc, state = resolve_control_stage(runroot, desc['stage_id'])
+        check_control_eligibility(args, kind, runroot, desc, state)
+        yield runroot, desc, state
+
+
+def control_queue(parent, name, *, required=False):
+    """Check a control destination without creating a queue."""
+    path = parent / name
+    try:
+        if not stat.S_ISDIR(parent.lstat().st_mode):
+            raise ValueError('Queue parent is not a directory')
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            if required:
+                raise
+            writable = parent
+        else:
+            if not stat.S_ISDIR(mode):
+                raise ValueError('Queue is not a directory')
+            writable = path
+        if not os.access(writable, os.W_OK | os.X_OK):
+            raise ValueError('Queue cannot be written')
+    except (OSError, ValueError) as exc:
+        raise LabError(f'Cannot use the control queue {path}: {exc}', 'invalid-stage-control') from exc
+    return path
+
+
+def read_control_budget(path):
+    """Read the supervisor fields used to authorize and queue an extension."""
+    try:
+        budget = controls.read(path)
+        limits = budget['effective_limits']
+        original_limits = budget['original_limits']
+        ceilings = {**controls.LIMIT_MAX, **controls.NATIVE_LIMIT_MAX}
+        start = budget['started_host_monotonic']
+        deadline = budget['deadline_host_monotonic']
+        if (type(budget['schema']) is not int or budget['schema'] != controls.SCHEMA
+                or budget['phase'] not in ('active', 'stopped')
+                or type(budget['revision']) is not int or budget['revision'] < 0
+                or type(start) not in (int, float) or not -math.inf < start < math.inf
+                or type(deadline) not in (int, float) or not -math.inf < deadline < math.inf
+                or not isinstance(limits, dict) or 'timeout_seconds' not in limits
+                or not isinstance(original_limits, dict) or limits.keys() != original_limits.keys()
+                or any(key not in ceilings or type(value) is not int or not 0 < value <= ceilings[key]
+                       for key, value in limits.items())):
+            raise ValueError('Malformed supervisor budget')
+    except (OSError, ValueError, controls.ControlError, KeyError, TypeError, RecursionError) as exc:
+        raise LabError(f'Cannot use the supervisor budget: {exc}', 'invalid-stage-control') from exc
+    return budget
+
+
+@contextlib.contextmanager
+def audit_intervention(args,kind,runroot,desc,state=None,*,will_queue=False,budget_revision=None):
     payload={k:getattr(args,k,None) for k in ('stage','revision','budget_revision','turns','timeout','tokens','message','interrupt','target')}
     if getattr(args,'tool_calls',None) is not None:payload['tool_calls']=args.tool_calls
     context={k:desc.get(k) for k in ('run_id','attempt_id','stage_id','segment_id')}
+    if state is not None:
+        context['segment_id'] = state.get('segment_id', context['segment_id'])
     context.update(id=str(uuid.uuid4()),intervention_id=str(uuid.uuid4()),kind=kind,
                    payload_digest=hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest())
     args._intervention=context
-    controls.audit(runroot,context,'requested')
-    try:
-        result=function(args)
-    except (LabError,controls.ControlError,OSError,ValueError) as exc:
-        accepted=any(e.get('id')==context['id'] and e['status']=='accepted' for e in controls.history(runroot))
-        controls.audit(runroot,context,'application_error' if accepted else 'rejected',reason_code='control_operation_failed')
-        raise
-    return result
+    failure={'reason_code':'control_operation_failed'}
+    with contextlib.ExitStack() as stack:
+        if kind in ('steer','extend_budget'):
+            try:
+                stack.enter_context(controls.history_lock(runroot))
+                requested=(context,'requested',{})
+                paths=[(requested,(context,'rejected',failure))]
+                if will_queue:
+                    # The normalized queue record has the same identities and
+                    # a digest of the same encoded length as the request.
+                    normalized={**context,'expected_stage_revision':state['revision'],
+                                'expected_budget_revision':budget_revision}
+                    prefix=(requested,(normalized,'accepted',{})) if kind=='steer' else (requested,)
+                    paths.append((*prefix,(normalized,'queued',{})))
+                    if kind=='steer':
+                        paths.append((*prefix,(context,'application_error',failure)))
+                controls.check_history_append(runroot,paths)
+                controls.audit(runroot,context,'requested')
+            except (OSError,controls.ControlError) as exc:
+                raise LabError(f'Cannot use the intervention history: {exc}', 'invalid-stage-control') from exc
+        else:
+            controls.audit(runroot,context,'requested')
+        try:
+            yield
+        except (LabError,controls.ControlError,OSError,ValueError):
+            accepted=any(e.get('id')==context['id'] and e['status']=='accepted' for e in controls.history(runroot))
+            controls.audit(runroot,context,'application_error' if accepted else 'rejected',**failure)
+            raise
 
 
 def cmd_extend_budget(args):
-    return audited_command(args,'extend_budget',_cmd_extend_budget)
-
-
-def _cmd_extend_budget(args):
-    runroot,desc,state = mutable_stage(args)
-    wait=float(getattr(args,'wait_seconds',0))
-    if not math.isfinite(wait) or not 0<=wait<=10:raise LabError('wait-seconds must be finite and 0..10', 'invalid-arguments')
-    with controls.lock(runroot,desc['stage_id']):
-        desc,state=controls.resolve(runroot,desc['stage_id'])
-        controls.check_mutable(desc,state,getattr(args,'revision',None))
-        result=_extend_budget(args,runroot,desc,state)
-    response=controls.budget_path(runroot,desc).parent/'budget-updates'/(result['command_id']+'.json')
+    with locked_control_stage(args, 'extend_budget') as (runroot, desc, state):
+        budget_path = controls.budget_path(runroot, desc)
+        budget = read_control_budget(budget_path)
+        folder = control_queue(budget_path.parent, 'budget-requests')
+        updates = control_queue(budget_path.parent, 'budget-updates')
+        # The supervisor publishes the updated limits into the existing inbox.
+        control_queue(Path(desc['control']), 'inbox', required=True)
+        with audit_intervention(args, 'extend_budget', runroot, desc, state,
+                                will_queue=True, budget_revision=budget['revision']):
+            wait = float(getattr(args, 'wait_seconds', 0))
+            if not math.isfinite(wait) or not 0 <= wait <= 10:
+                raise LabError('wait-seconds must be finite and 0..10', 'invalid-arguments')
+            result = _extend_budget(args, runroot, desc, state, budget, folder)
+    response = updates / (result['command_id'] + '.json')
     deadline=time.monotonic()+wait
     while wait and time.monotonic()<deadline:
         if response.exists():
@@ -3749,8 +3895,7 @@ def _cmd_extend_budget(args):
     return 1 if result['status']=='rejected' else 0
 
 
-def _extend_budget(args,runroot,desc,state):
-    budget=controls.read(controls.budget_path(runroot,desc))
+def _extend_budget(args,runroot,desc,state,budget,folder):
     if budget.get('native_budget_error'):raise LabError('Native budget accounting is unavailable; a new authorized attempt is required', 'accounting-unavailable')
     if budget['phase']!='active' or time.monotonic()>=budget['deadline_host_monotonic']:
         raise LabError('Budget update is late or no active supervisor', 'budget-update-refused')
@@ -3770,7 +3915,7 @@ def _extend_budget(args,runroot,desc,state):
     if values==budget['effective_limits']:raise LabError('No effective budget increase requested', 'budget-update-refused')
     request=controls.command_record(desc,state,'extend_budget',{
         'expected_budget_revision':budget['revision'],'limits':values},args._intervention)
-    folder=controls.budget_path(runroot,desc).parent/'budget-requests';folder.mkdir(exist_ok=True)
+    folder.mkdir(exist_ok=True)
     controls.atomic(folder/(request['id']+'.json'),request)
     controls.audit(runroot,request,'queued')
     result={'status':'queued','command_id':request['id'],'stage_id':desc['stage_id']}
@@ -3778,26 +3923,30 @@ def _extend_budget(args,runroot,desc,state):
 
 
 def cmd_steer(args):
-    return audited_command(args,'steer',_cmd_steer)
-
-
-def _cmd_steer(args):
-    runroot,desc,state = mutable_stage(args)
-    with controls.lock(runroot,desc['stage_id']):
-        desc,state = controls.resolve(runroot,desc['stage_id'])
-        controls.check_mutable(desc,state,getattr(args,'revision',None))
-        data=controls.command_record(desc,state,'steer',{'message':args.message,'interrupt':bool(args.interrupt)},args._intervention)
-        if not isinstance(args.message,str) or not args.message.strip() or len(args.message.encode())>128*1024:raise LabError('Steering message must be nonempty and bounded', 'steering-refused')
-        controls.audit(runroot,data,'accepted')
-        path=Path(desc['inbox'])/'directives';path.mkdir(exist_ok=True)
-        controls.atomic(path/(data['id']+'.json'),data,0o644)
-        controls.audit(runroot,data,'queued')
+    with locked_control_stage(args, 'steer') as (runroot, desc, state):
+        path = control_queue(Path(desc['inbox']), 'directives')
+        with audit_intervention(args, 'steer', runroot, desc, state, will_queue=True):
+            data=controls.command_record(desc,state,'steer',{'message':args.message,'interrupt':bool(args.interrupt)},args._intervention)
+            if not isinstance(args.message,str) or not args.message.strip() or len(args.message.encode())>128*1024:raise LabError('Steering message must be nonempty and bounded', 'steering-refused')
+            path.mkdir(exist_ok=True)
+            controls.audit(runroot,data,'accepted')
+            controls.atomic(path/(data['id']+'.json'),data,0o644)
+            controls.audit(runroot,data,'queued')
     print(json.dumps({'status':'queued','stage_id':desc['stage_id'],'command_id':data['id']}))
     return 0
 
 
 def cmd_patch_session(args):
-    return audited_command(args,'patch',_cmd_patch_session)
+    runroot=find_run_dir(args)
+    require_open_control_run(runroot)
+    try:
+        desc,state=controls.resolve(runroot,getattr(args,'stage',None))
+        desc={**desc,'segment_id':state.get('segment_id',desc['segment_id'])}
+    except (OSError,ValueError,controls.ControlError):
+        identity=controls.read(runroot/'identity.json') if (runroot/'identity.json').exists() else {}
+        desc={**identity,'stage_id':None,'segment_id':None}
+    with audit_intervention(args,'patch',runroot,desc):
+        return _cmd_patch_session(args)
 
 
 def _cmd_patch_session(args):
@@ -4814,6 +4963,8 @@ def parser():
                             help='Require this supervisor budget revision (default: no explicit expectation)')
     extend_cmd.add_argument('--wait-seconds', type=float, default=0,
                             help='Wait up to 10 seconds for the supervisor to apply the update (default: %(default)s, return immediately)')
+    extend_cmd.add_argument('--format', choices=['text', 'json'], default='text',
+                            help='Print refusals as text or as one JSON object (default: %(default)s)')
 
     steer_cmd = sub.add_parser('steer', help='Queue guidance for the next session segment')
     steer_cmd.add_argument('--run', help='Select this run directory (default: latest run in --results-dir)')
@@ -4824,6 +4975,8 @@ def parser():
     steer_cmd.add_argument('--message', required=True, help='Inject this guidance into the next session segment (required)')
     steer_cmd.add_argument('--interrupt', action='store_true',
                            help='Request interruption and authorized linked continuation (default: queue without interrupting)')
+    steer_cmd.add_argument('--format', choices=['text', 'json'], default='text',
+                           help='Print refusals as text or as one JSON object (default: %(default)s)')
 
     patch_cmd = sub.add_parser('patch-session', help='Patch a prepared stage before it starts')
     patch_cmd.add_argument('--run', help='Select this run directory (default: latest run in --results-dir)')

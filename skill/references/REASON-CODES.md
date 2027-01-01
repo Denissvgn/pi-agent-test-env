@@ -43,7 +43,7 @@ and paste the output between the markers.
 
 With `--format json` (every command that has the option: `run`, `smoke`, `preflight`,
 `doctor`, `ensure-image`, `env`, `status`, `delegate`, `quickstart`, `diff`, `apply`,
-`runs`, `defaults show` and `validate-experiment`), a failure is exactly one JSON object on stderr, except
+`runs`, `defaults show`, `steer`, `extend-budget` and `validate-experiment`), a failure is exactly one JSON object on stderr, except
 where the list below says otherwise, with the fields
 `status`, `reason`, `phase`, `message`, `remedy` and `exit_code`, carrying the code
 and remedy of this table. The stdout of `run`, `smoke`, `preflight`, `doctor` and
@@ -59,7 +59,7 @@ case of a command interrupted after its result was sealed.
 `diff` and `apply` take `--format json` too: stdout is then one document (`run_diff`,
 `run_apply`), also when the command fails after its options were accepted. In text
 format they print text only. `runs list`, `runs show` and `runs prune` do the same
-(`run_list`, `run_show`, `run_prune`).
+(`run_list`, `run_show`, `run_prune`). `steer` and `extend-budget` print their queue result as JSON on stdout in both formats.
 A command line that argparse rejects under `--format json` is the same failure
 object, with reason `invalid-arguments`, exit code 2, a remedy that names the `--help`
 of the command, and no usage text; `--format` may be abbreviated (`--form json`) as argparse
@@ -70,19 +70,29 @@ A refusal is documented on stdout and on stderr (`run`, `smoke`, `preflight`, `e
 whose report is its one document with its `status` and every failed check with its reason and
 remedy, and every `env` command, whose document carries `state` and `reason` and whose exit
 codes are 2, 10, 11 and 12; `env new-session` and `env path` print one bare value) or on stderr
-only (`status` and `validate-experiment`). A usage error adds a document on stdout only for `doctor`, `ensure-image`,
+only (`status`, `steer`, `extend-budget` and `validate-experiment`). A usage error adds a document on stdout only for `doctor`, `ensure-image`,
 `preflight`, `smoke`, `run` and `delegate`.
 A signal (SIGINT, SIGTERM, SIGHUP, SIGQUIT) that stops a command under `--format json` ends it with exit
 code 130, the failure object with status `INTERRUPTED`, reason `interrupted` and exit code 130 on stderr, and,
 for the commands that have a document on a usage error, `diff`, `apply` and `runs`, that document (unless it
 printed it already) with the same status and reason; `env`, `status`, `quickstart`, `defaults show` and
-`validate-experiment` leave the object only. This holds for every command except a run that has started: `run`, `smoke` and `delegate`
+`steer`, `extend-budget` and `validate-experiment` leave the object only. This holds for every command except a run that has started: `run`, `smoke` and `delegate`
 seal it as `INTERRUPTED`, exit with code 2 and print one document and no failure object, as the run
 documents say. The `run_result` of an interrupted run has therefore two shapes: sealed, `INTERRUPTED` with
 exit code 2, for a run that had started; unsealed, `INTERRUPTED` with exit code 130, `infrastructure.reason` `interrupted` and
 `persistence` `unavailable`, for a signal that came before the run had made its evidence directory.
 `status` of a run directory that does not exist is blocked with reason `run-not-found` and
-exit code 2, with or without `--watch`. A command module that cannot be loaded, or whose
+exit code 2, with or without `--watch`. `steer` and `extend-budget` use the same reason and
+exit code when `--run` or `--results-dir` is passed an empty path, the selected
+path is missing, or no run is selected from the results directory. A missing
+component in a configured results path still counts as missing before resolving
+relative components.
+Only omitting `--run` selects the latest run.
+An inaccessible run target, a damaged control destination, or an unreadable or
+malformed record required by the command is blocked with `invalid-stage-control`
+and exit code 2, without writing an intervention. This includes malformed
+intervention history.
+A command module that cannot be loaded, or whose
 `register` is not callable or fails, is blocked with exit code 2 and names the module and the
 class of the error.
 On native Windows, where the runner cannot load, every command prints only its failure

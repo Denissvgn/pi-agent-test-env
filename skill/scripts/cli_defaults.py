@@ -193,8 +193,9 @@ def _members(pairs):
 class Source:
     """A defaults file that was read: where, its keys (paths made absolute) and the digest of its bytes."""
 
-    def __init__(self, layer, path, values, digest):
+    def __init__(self, layer, path, values, digest, results_selector):
         self.layer, self.path, self.values, self.digest = layer, path, values, digest
+        self.results_selector = results_selector
 
     def row(self):
         return {'layer': self.layer, 'path': str(self.path), 'sha256': self.digest}
@@ -260,8 +261,11 @@ def read_file(layer, path, *, directory=None, name=None, base=None, missing_ok=T
         raise refusal(f'{label} is nested too deeply') from None
     if layer == PROJECT and isinstance(document, dict) and 'schema' not in document:
         raise NotDefaults()
-    values = check_document(layer, label, document, Path(path).parent if base is None else Path(base))
-    return Source(layer, path, values, hashlib.sha256(data).hexdigest())
+    base = Path(path).parent if base is None else Path(base)
+    values = check_document(layer, label, document, base)
+    results_selector = (os.path.join(base, os.path.expanduser(document['results_dir']))
+                        if 'results_dir' in values else None)
+    return Source(layer, path, values, hashlib.sha256(data).hexdigest(), results_selector)
 
 
 def check_document(layer, label, document, base):
@@ -307,7 +311,7 @@ def check_value(label, key, value, base, *, trusted):
 
 # The layers ---------------------------------------------------------------------------------------------
 
-def environment_values(keys, environ):
+def environment_values(keys, environ, *, keep_results_selector=False):
     """(values, origins) of the PI_LAB_ variables that name these keys; an empty text counts as unset."""
     values, origins = {}, {}
     for key in keys:
@@ -322,6 +326,9 @@ def environment_values(keys, environ):
             if word not in TRUE_WORDS | FALSE_WORDS:
                 raise refusal(f'{variable} must be one of 1, true, yes, on, 0, false, no, off')
             values[key] = word in TRUE_WORDS
+        elif key == 'results_dir' and keep_results_selector:
+            path = os.path.expanduser(text)
+            values[key] = path if os.path.isabs(path) else os.path.join(os.getcwd(), path)
         elif key in PATH_KEYS:
             values[key] = os.path.abspath(os.path.expanduser(text))
         else:
@@ -527,14 +534,19 @@ def resolve(lab, keys, builtin, typed, *, args=None, environ=None, ignore=()):
         project, note = project_file(lab, args)
         if note:
             outcome.notes.append(note)
+    # Interventions must check the path the operator selected before any components are collapsed.
+    keep_results_selector = getattr(args, 'op', None) in ('steer', 'extend-budget')
     for source in (user, project, config):
         if source is not None:
             sources.append(source)
-            layers.append((source.layer, {key: value for key, value in source.values.items() if key in wanted}))
+            values = {key: value for key, value in source.values.items() if key in wanted}
+            if keep_results_selector and 'results_dir' in values:
+                values['results_dir'] = source.results_selector
+            layers.append((source.layer, values))
             origins[source.layer] = {key: str(source.path) for key in source.values}
     if config is not None:
         origins[CONFIG] = {key: f'{config_origin} ({config.path})' for key in config.values}
-    variables, variable_origins = environment_values(wanted, environ)
+    variables, variable_origins = environment_values(wanted, environ, keep_results_selector=keep_results_selector)
     layers.append((ENVIRONMENT, variables))
     origins[ENVIRONMENT] = variable_origins
     layers.append((COMMAND, {key: value for key, value in typed.items() if key == 'exclude'}))

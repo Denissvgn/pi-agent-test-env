@@ -385,6 +385,15 @@ class SegmentTests(unittest.TestCase):
             self.assertEqual(len(result['segments']),2)
             first,last=result['segments'];self.assertEqual(last['continues_segment_id'],first['segment_id'])
             self.assertEqual(last['session_id'],first['session_id']);self.assertTrue(last['session_sha256'])
+            history = lab.controls.history(run)
+            queued = next(event for event in history if event['status'] == 'queued'
+                          and event['id'] == last['command_id'])
+            applied, = [event for event in history if event['kind'] == 'steer' and event['status'] == 'applied']
+            details = {key: value for key, value in applied.items() if key not in lab.controls.HISTORY_FIELDS}
+            self.assertEqual(details, {'action': 'continuation_launch', 'successor_segment_id': last['segment_id'],
+                                       'session_sha256': last['session_sha256']})
+            self.assertEqual({key: applied[key] for key in lab.controls.HISTORY_CONTEXT},
+                             {key: queued[key] for key in lab.controls.HISTORY_CONTEXT})
             self.assertEqual(calls[1]['prior_turns'],2);self.assertEqual(calls[1]['prior_reported_tokens'],5)
             budget=lab.controls.read(run/'stages'/first['stage_id']/'budget.json')
             self.assertEqual(budget['revision'],1);self.assertEqual(budget['effective_limits']['timeout_seconds'],7)
@@ -432,6 +441,15 @@ class SegmentTests(unittest.TestCase):
             thread.join(timeout=15)
             self.assertFalse(thread.is_alive());self.assertEqual(result['termination_reason'],'interrupted')
             self.assertEqual(len(result['interrupts_applied']),1);self.assertTrue(result['cleanup_confirmed'])
+            requested, accepted, queued, applied = lab.controls.history(run)
+            self.assertEqual([event['status'] for event in (requested, accepted, queued, applied)],
+                             ['requested', 'accepted', 'queued', 'applied'])
+            self.assertEqual(applied['id'], result['interrupts_applied'][0])
+            self.assertEqual(applied['kind'], 'steer')
+            self.assertEqual({key: applied[key] for key in lab.controls.HISTORY_CONTEXT},
+                             {key: queued[key] for key in lab.controls.HISTORY_CONTEXT})
+            details = {key: value for key, value in applied.items() if key not in lab.controls.HISTORY_FIELDS}
+            self.assertEqual(details, {'action': 'interrupt_signal', 'host_applied': True})
 
     def test_explicit_cancellation_never_starts_a_successor(self):
         from test_controls import args

@@ -92,10 +92,9 @@ class CoveredRun(changes.Base):
         self.addCleanup(patcher.stop)
         self.lease = self.top / 'lease'
         self.make()
-        # A stage admitted under the lease, as the run records it.
+        # A stage admitted under the lease. Its control directory has been cleaned up.
         stage_id = str(uuid.uuid4())
-        control = self.top / 'controls' / stage_id
-        control.mkdir(parents=True, mode=0o700)
+        control = self.run_dir / 'controls' / stage_id
         controls.create(self.run_dir, self.workspace, 'check-1-oracle', 'check', None, control,
                         self.top / 'children' / stage_id, stage_id, 'pi-lab-fixture', str(self.lease))
 

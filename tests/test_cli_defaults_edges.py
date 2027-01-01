@@ -470,6 +470,27 @@ def tagged(command):
 
 
 class ReusedImage(Isolated):
+    def test_ensure_image_preserves_a_custom_saved_name_unless_image_is_explicit(self):
+        release = '1.12.0'
+        builtin = f'pi-agent-tests:core-{release}'
+        custom = f'localhost:5000/pi-agent-tests:core-{release}'
+        for saved, explicit, wanted in ((custom, (), custom), (custom, ('--image', builtin), builtin),
+                                        ('pi-agent-tests:core-1.11.0', (), builtin)):
+            with self.subTest(saved=saved, explicit=explicit):
+                defaults = self.user(image=saved)
+                before = defaults.read_bytes()
+                args = self.parsed('ensure-image', '--policy', 'reuse', '--pi-version', release, *explicit)
+                probed = {'id': 'sha256:unit', 'capabilities': contract_fixture.capabilities(pi=release)}
+                with mock.patch.object(pi_lab, 'require_host', return_value={}), \
+                        mock.patch.object(pi_lab, 'probe_image', return_value=probed) as probe, \
+                        mock.patch.object(pi_lab, 'command') as command:
+                    receipt = pi_lab.ensure_image(args)
+                probe.assert_called_once_with(args, wanted)
+                self.assertEqual(receipt['alias'], wanted)
+                self.assertEqual(receipt['action'], 'reused')
+                self.assertEqual(defaults.read_bytes(), before)
+                command.assert_not_called()
+
     def test_a_reused_image_of_another_release_is_not_named_after_the_newest(self):
         probed = {'id': 'sha256:unit', 'capabilities': contract_fixture.capabilities(pi='0.87.1')}
         args = self.parsed('ensure-image', '--policy', 'reuse', '--reuse', 'old:tag', '--uid', '1000')

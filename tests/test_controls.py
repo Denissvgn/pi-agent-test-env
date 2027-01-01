@@ -111,6 +111,36 @@ def prepare(top, name='dev', workspace=None, limits=None, running=True):
 
 
 class StageRoutingTests(unittest.TestCase):
+    def test_application_errors_retain_the_accepted_command_identity(self):
+        import stage_control as controls
+
+        for kind in ('steer', 'patch'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as td:
+                top = Path(td)
+                run, desc = prepare(top, running=kind == 'steer')
+                if kind == 'steer':
+                    command = lab.cmd_steer
+                    arguments = args(run=str(run), stage=desc['stage_id'], message='Continue', interrupt=False)
+                    operation = mock.patch.object(controls, 'atomic', side_effect=OSError('synthetic queue write failure'))
+                else:
+                    command = lab.cmd_patch_session
+                    source = top / 'source'
+                    source.write_text('patch content')
+                    arguments = args(run=str(run), stage=desc['stage_id'], file=str(source), target='notes.txt')
+                    operation = mock.patch.object(lab.workspace_patch, 'apply', side_effect=OSError('synthetic patch write failure'))
+                with operation, self.assertRaises((lab.LabError, OSError)):
+                    command(arguments)
+                requested, accepted, error = controls.history(run)
+                self.assertEqual([event['status'] for event in (requested, accepted, error)],
+                                 ['requested', 'accepted', 'application_error'])
+                self.assertEqual(error['reason_code'], 'control_operation_failed')
+                for key in controls.HISTORY_CONTEXT:
+                    self.assertEqual(error[key], requested[key])
+                for key in ('id', 'intervention_id', 'run_id', 'attempt_id', 'stage_id'):
+                    self.assertTrue(controls.valid_id(error[key]))
+                    self.assertEqual(error[key], accepted[key])
+                self.assertEqual((error['kind'], error['stage_id']), (kind, desc['stage_id']))
+
     def test_two_stages_have_distinct_budgets_directives_and_observations(self):
         import stage_control as controls
         with tempfile.TemporaryDirectory() as td:
@@ -420,6 +450,12 @@ class DeadlineTests(unittest.TestCase):
             responses=[controls.read(p) for p in (controls.budget_path(run,desc).parent/'budget-updates').glob('*.json')]
             self.assertEqual(sum(r['status']=='rejected' for r in responses),1)
             self.assertEqual(controls.read(controls.budget_path(run,desc))['effective_limits']['max_turns'],12)
+            history = controls.history(run)
+            rejected, = [event for event in history if event['status'] == 'rejected']
+            queued = next(event for event in history if event['status'] == 'queued' and event['id'] == rejected['id'])
+            self.assertEqual(rejected['reason_code'], 'budget_rejected')
+            self.assertEqual({key: rejected[key] for key in controls.HISTORY_CONTEXT},
+                             {key: queued[key] for key in controls.HISTORY_CONTEXT})
 
     def test_worker_malformed_view_never_changes_limits(self):
         sys.path.insert(0,str((Path(__file__).resolve().parents[1] / 'skill')/'runtime'));import worker
@@ -458,6 +494,17 @@ class InterventionTests(unittest.TestCase):
             self.assertFalse(controls.history(run)[-1]['trusted'])
             controls.capture_observations(run,desc)
             self.assertEqual(len(controls.history(run)),len(before)+1)
+            lab.save(folder/(correct['id']+'.json'), {**correct, 'budget_revision': 1})
+            second = {**requests[1], 'status': 'applied', 'budget_revision': 1}
+            lab.save(folder/(second['id']+'.json'), second)
+            controls.capture_observations(run, desc, closing=True)
+            observed, aggregate = controls.history(run)[-2:]
+            self.assertEqual((observed['id'], observed['child_budget_revision']), (second['id'], 1))
+            self.assertEqual((aggregate['status'], aggregate['kind'], aggregate['observations_left_out']),
+                             ('observed', None, 1))
+            for key in ('id', 'intervention_id', 'segment_id', 'payload_digest',
+                        'expected_stage_revision', 'expected_budget_revision'):
+                self.assertIsNone(aggregate[key])
             importlib.reload(controls)
             self.assertEqual(controls.assistance(run),assist)
             self.assertEqual(sum(e['status']=='accepted' for e in controls.history(run)),2)
@@ -468,10 +515,13 @@ class InterventionTests(unittest.TestCase):
             top=Path(td);run,desc=prepare(top)
             for value in ('nan','+0','1000'):
                 with self.assertRaises(lab.LabError):lab.cmd_extend_budget(args(run=str(run),stage=desc['stage_id'],turns=value,timeout=None,tokens=None))
+            with self.assertRaises(lab.LabError):
+                lab.cmd_steer(args(run=str(run),stage=desc['stage_id'],message=' ',interrupt=False))
             history=controls.history(run)
-            self.assertEqual(sum(e['status']=='requested' for e in history),3)
-            self.assertEqual(sum(e['status']=='rejected' for e in history),3)
-            self.assertEqual(len({e['intervention_id'] for e in history}),3)
+            self.assertEqual(sum(e['status']=='requested' for e in history),4)
+            self.assertEqual(sum(e['status']=='rejected' for e in history),4)
+            self.assertEqual(len({e['intervention_id'] for e in history}),4)
+            self.assertEqual((history[-1]['kind'], history[-1]['reason_code']), ('steer', 'control_operation_failed'))
             self.assertEqual(controls.assistance(run)['status'],'autonomous')
 
     def test_budget_history_has_authorized_before_after_and_application(self):

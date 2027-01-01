@@ -263,7 +263,9 @@ class NativePeerTests(ExperimentFixture):
         record=controls.command_record(self.desc,state,kind,payload)
         # CLI requested data has a different digest from normalized acceptance.
         if requested:controls.audit(self.run,{**record,'payload_digest':'f'*64},'requested')
-        if accepted:controls.audit(self.run,record,'accepted')
+        if accepted:
+            details={'before':self.definition['budgets'],'after':payload['limits']} if kind=='extend_budget' else {}
+            controls.audit(self.run,record,'accepted',**details)
         folder=(self.run/'stages'/self.stage_id/'budget-requests' if kind=='extend_budget'
                 else self.control/'inbox'/'directives')
         folder.mkdir(parents=True,exist_ok=True);controls.atomic(folder/(record['id']+'.json'),record)
