@@ -43,6 +43,22 @@ network activity, not inference or all external routing. No automatic destinatio
 allowlist exists outside the `endpoint-only` network mode described below. Child
 outbox telemetry/acks remain untrusted observations.
 
+The Bash guard recognizes direct `python3 -c` and Python with a quoted here-document
+for simple reads of literal paths. Use `open(...).read()` or import `Path` from
+`pathlib` and use `read_text()` or `read_bytes()`. A snippet can print the data or
+copy it with `open(..., "w").write(...)`, `write_text()` or `write_bytes()`. File
+outputs and redirects must resolve into `/workspace` or the configured `TMPDIR`,
+and the stage's mount permissions still apply. The guard checks both the
+normalized path and the original spelling, following directory links before
+interpreting any parent components (`..`) that come after them. It checks a relative
+destination from the current directory, including after a literal `cd /path &&`.
+Use an absolute writable destination when the working directory is under `/opt`.
+Use `python3 -I` for `pathlib` imports so the working directory stays out of Python's
+import search path. Computed paths, unquoted here-documents, script files
+and more complex shell or Python expressions fall outside this check. They remain
+subject to the ordinary guard, which refuses opaque Python from a protected
+working directory.
+
 A default run mounts a copied project, not the original. Review snapshot omissions:
 the run prints one stderr line with the number of skipped paths by class, or none when
 there is nothing to count, and records them under `copy` in `summary.json`. The snapshot
@@ -69,12 +85,11 @@ the way in the project, also with `--allow-failed`. This finds a change after th
 stop an agent from making one.
 A link that leads out of the project adds nothing: the default project copy does not keep it.
 
-**Known limitation: empty folders.** The protection lists files and links only. So an agent can delete
-any empty folder under a protected path, and the run still counts the protected inputs as unchanged:
-an empty protected folder, one that holds only empty folders, and also an empty subfolder of a protected
-folder that does hold files. Nothing in such a folder is lost, because it holds nothing; a check that
-needs the folder fails. Put a file into every empty folder that has to stay. From reading its code,
-4.11.0 behaves the same way. A fix is planned for a later release.
+The protected-input comparison records directories at and below protected paths, even when they are
+empty. It detects their addition and removal. It also detects additions, removals and replacements
+of special entries such as FIFOs and sockets using filesystem metadata. In historical records from
+4.12.0, the protected path inventories cover files and links, with link passages recorded separately.
+An `unchanged` result from those records has that scope.
 
 4.11.0 does not protect link targets at all. An earlier, unreleased form of this protection
 worked out the target from the text of the link and compared the target only. An agent could
@@ -621,6 +636,37 @@ use a shared lock. Requested, queued, accepted, rejected, applied and applicatio
 error events retain their distinct history. Patches record content hashes and
 budget applications retain numeric before/after limits. Raw steering/source
 contents, secrets and private endpoint URLs are excluded from the history.
+
+Schema 2 is the supported ledger format. Each event has integer `schema: 2`,
+a consecutive integer `sequence` starting at 1, an ISO 8601 UTC `timestamp`,
+`authorization_source: "parent_cli"`, and the fields `id`, `intervention_id`,
+`run_id`, `attempt_id`, `stage_id`, `segment_id`, `kind`, `status`,
+`payload_digest`, `expected_stage_revision` and `expected_budget_revision`.
+Command identities use canonical UUID strings. The segment may be null. The
+payload digest is lowercase SHA-256 hex and revisions are nonnegative integers.
+Budget revision is null for steer and patch. CLI requests and CLI failures can
+have null revisions. Historical CLI requests and rejections, as well as patch
+requests and rejections, can precede stage resolution. These events have null
+stage, segment and revisions. They carry the run and attempt UUIDs when the
+run identity was available, or null for both when it was absent.
+
+| Status | Required additional fields |
+|---|---|
+| `requested` | None for steer, extend-budget or patch. |
+| `queued` | None for steer or extend-budget. |
+| `accepted` | None for steer. Patch requires `patch_sha256`. Extend-budget requires `before` and `after`. |
+| `applied` | A steer interrupt requires `action: "interrupt_signal"` and `host_applied: true`. A steer continuation requires `action: "continuation_launch"`, a UUID `successor_segment_id` and `session_sha256`. Patch requires `patch_sha256` and `host_applied: true`. Extend-budget requires `before`, `after`, `host_applied: true` and integer `budget_revision` one greater than the expected revision. |
+| `rejected`, `application_error` | A command kind, command and intervention UUIDs and the payload digest are required. CLI failures use `reason_code: "control_operation_failed"`. A supervisor budget rejection uses `reason_code: "budget_rejected"`. Application errors and supervisor budget rejections require resolved run, attempt and stage UUIDs. |
+| `observed` | An acknowledgement requires `trusted: false`, `observation_digest` and `child_status` (active, observed, applied, rejected or unknown). It may carry integer `child_budget_revision` from 0 to 10,000. A stage observation count instead requires `trusted: false` and positive integer `observations_left_out`. It keeps the run, attempt and stage UUIDs and has null command IDs, segment, kind, payload digest and revisions. |
+
+The `kind` values are `steer`, `extend_budget` and `patch`, or null for a stage
+observation count. Every hash field uses lowercase SHA-256 hex. The budget
+objects have the same limit keys, include `timeout_seconds`, and contain
+positive integer values within the supported per-limit bounds. Each JSON record
+must end with a newline. Unsupported fields, duplicate object keys and incomplete
+records refuse further appends. Both live controls check the ledger and room for
+their audit events under the exclusive ledger lock before writing the request
+event or creating a queue entry.
 
 Acceptance is durably recorded before an effect is attempted. An accepted command
 marks assistance even if delivery/application is unverified. A queued budget

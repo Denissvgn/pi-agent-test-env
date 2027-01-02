@@ -111,7 +111,8 @@ class StageWithBashTests(unittest.TestCase):
 
 
 class StageWithoutBashTests(unittest.TestCase):
-    TOOL_SETS = (READER, ['read'], ['read', 'write'], ['read', 'edit', 'ls'], ['read', 'fixture_lookup'], [])
+    FILE_TOOL_SETS = (['read', 'write'], ['read', 'edit', 'ls'], ['read', 'write', 'edit'])
+    TOOL_SETS = (READER, ['read'], ['read', 'fixture_lookup'], [], *FILE_TOOL_SETS)
 
     def test_it_is_told_that_it_cannot_run_anything_and_that_this_is_intended(self):
         for tools in self.TOOL_SETS:
@@ -124,12 +125,25 @@ class StageWithoutBashTests(unittest.TestCase):
                     self.assertIn('what was not run', text)
                     self.assertTrue(text.endswith('unresolved limitations.\n\nDo the task.'))
 
+    def test_only_stages_that_can_write_are_told_not_to_mock_the_model_or_fabricate_traces(self):
+        notice = 'Do not mock the model or fabricate traces. '
+        for tools in self.TOOL_SETS:
+            for access in ('rw', 'ro'):
+                with self.subTest(tools=tools, access=access):
+                    text = prompt(tools, access)
+                    if tools in self.FILE_TOOL_SETS:
+                        self.assertIn('Never report a command or a test as run. ' + notice, text)
+                        self.assertEqual(text.count(notice), 1)
+                    else:
+                        self.assertNotIn(notice, text)
+
     def test_nothing_names_a_command_or_asks_for_a_test_run(self):
         for tools in self.TOOL_SETS:
             for access in ('rw', 'ro'):
                 with self.subTest(tools=tools, access=access):
                     text = prompt(tools, access)
-                    for phrase in ('run the required tests', 'exit status', 'executed tests', 'toolchain', 'Docker', 'outbox', BROWSER):
+                    for phrase in ('run the required tests', 'find a shell', 'exit status', 'executed tests',
+                                   'toolchain', 'Docker', 'outbox', BROWSER):
                         self.assertNotIn(phrase, text)
                     for name in COMMANDS:
                         self.assertNotRegex(text, rf'\b{name}"|\b{name}\b(?!_guard)')
@@ -141,18 +155,30 @@ class StageWithoutBashTests(unittest.TestCase):
         self.assertEqual(list(manifest(prompt(READER, 'ro'))), list(manifest(prompt(['bash'], 'ro'))))
 
     def test_only_the_places_that_write_and_edit_reach_are_named(self):
-        for tools, access, places in ((READER, 'ro', []), (READER, 'rw', []), (['read', 'write'], 'rw', ['/workspace', '/pi-state/tmp']),
-                                      (['read', 'edit'], 'ro', ['/pi-state/tmp'])):
-            with self.subTest(tools=tools, access=access):
-                text = prompt(tools, access)
-                self.assertEqual(manifest(text)['writable_locations'], places)
-                self.assertEqual(manifest(text)['temporary_directory'], '/pi-state/tmp' if places else None)
-                self.assertEqual('You can write files only below ' + ' and '.join(places) in text, bool(places))
-                self.assertEqual('/pi-state' in text, bool(places))
+        for tools in self.TOOL_SETS:
+            for access in ('rw', 'ro'):
+                with self.subTest(tools=tools, access=access):
+                    places = []
+                    if tools in self.FILE_TOOL_SETS:
+                        places = ['/workspace', '/pi-state/tmp'] if access == 'rw' else ['/pi-state/tmp']
+                    text = prompt(tools, access)
+                    facts = manifest(text)
+                    self.assertEqual(facts['workspace'], {'path': '/workspace', 'access': access})
+                    self.assertEqual(facts['writable_locations'], places)
+                    self.assertEqual(facts['temporary_directory'], '/pi-state/tmp' if places else None)
+                    self.assertEqual('You can write files only below ' + ' and '.join(places) in text, bool(places))
+                    self.assertEqual('/pi-state' in text, bool(places))
 
     def test_the_protected_paths_are_still_named(self):
-        self.assertIn('links there: "tests". ', prompt(READER, 'ro'))
-        self.assertIn('You may update other existing tests', prompt(['read', 'write'], 'rw'))
+        for tools in self.TOOL_SETS:
+            for access in ('rw', 'ro'):
+                with self.subTest(tools=tools, access=access):
+                    notice = ('Do not modify these protected paths of the project, anything below them or the targets '
+                              'of links there: "tests". ')
+                    if access == 'rw':
+                        notice += 'You may update other existing tests when the task changes the behavior they describe. '
+                    notice += 'Do not modify the acceptance criteria. '
+                    self.assertIn(notice, prompt(tools, access))
 
 
 class CopyLineTests(unittest.TestCase):

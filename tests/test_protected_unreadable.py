@@ -109,7 +109,7 @@ class HashTests(unittest.TestCase):
 
     def test_absent_path_below_a_closed_directory_is_not_taken_for_unchanged(self):
         before = lab.protected_before(self.root, ['sub/later'], [])
-        self.assertEqual(before, {'sub/later': {}})
+        self.assertEqual(before, {'/schema': 2, 'sub/later': {}})
         os.chmod(self.root / 'sub', 0)
         self.assertNotEqual(lab.protected_hashes(self.root, ['sub/later'], record_unreadable=True), before)
 
@@ -123,7 +123,8 @@ class HashTests(unittest.TestCase):
         paths = ['sub', 'sub/a', 'missing', 'sub/a/below']
         found = lab.protected_hashes(self.root, paths)
         self.assertEqual(found, lab.protected_hashes(self.root, paths, record_unreadable=True))
-        self.assertEqual(found, {'sub': lab.tree_hashes(self.root / 'sub', include_ignored=True),
+        self.assertEqual(found, {'/schema': 2, 'sub': {'.': 'directory', 'deep': 'directory',
+                                                     **lab.tree_hashes(self.root / 'sub', include_ignored=True)},
                                  'sub/a': lab.tree_hashes(self.root / 'sub/a', include_ignored=True),
                                  'missing': {}, 'sub/a/below': {}})
 

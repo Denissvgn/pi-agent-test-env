@@ -1,5 +1,6 @@
 """Offline attempt/scoring/recovery failures; synthetic Docker/Pi fixtures only."""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -12,6 +13,7 @@ from unittest import mock
 ROOT=(Path(__file__).resolve().parents[1] / 'skill')
 sys.path.insert(0,str(ROOT/'scripts'))
 import pi_lab as lab
+import experiments
 import outcomes
 
 
@@ -39,6 +41,54 @@ def mocked_suite(stack, stage=None):
 
 
 class AttemptTests(unittest.TestCase):
+    def test_experiment_reader_rejects_internal_exit_for_other_failures(self):
+        cases = (
+            (lab.AdmissionError('host-admission-busy'), None, 2),
+            (lab.LabError('synthetic missing key', 'missing-secret'), 'missing-secret', 3),
+            (ValueError('synthetic input error'), None, 2),
+        )
+        for error, command_failure, expected in cases:
+            with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory() as td:
+                top = Path(td)
+                args = fixture(top)
+                args.results_dir = str(top / 'runs')
+                initial = outcomes.initial()
+                initial['configuration_digest'] = 'fixture'
+                attempt = outcomes.Attempt(args, initial)
+                attempt.fail(error, command_failure=command_failure)
+                record = attempt.finalize()
+                path = attempt.root / 'result.json'
+                intent = {**initial, 'result_sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+                self.assertEqual(experiments.sealed_result(top, intent)['exit_code'], expected)
+                record['exit_code'] = record['verdict']['exit_code'] = 70
+                lab.save(path, record)
+                intent['result_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+                with self.assertRaisesRegex(experiments.ExperimentStateError, 'Inconsistent sealed attempt outcome'):
+                    experiments.sealed_result(top, intent)
+
+    def test_experiment_reader_accepts_new_and_historical_command_exits(self):
+        cases = ((lab.LabError('synthetic missing key', 'missing-secret'), 'missing-secret', 3),
+                 (RuntimeError('synthetic exception'), 'internal-error', 70))
+        for error, command_failure, code in cases:
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as td:
+                top = Path(td)
+                args = fixture(top)
+                args.results_dir = str(top / 'runs')
+                initial = outcomes.initial()
+                initial['configuration_digest'] = 'fixture'
+                attempt = outcomes.Attempt(args, initial)
+                attempt.fail(error, command_failure=command_failure)
+                record = attempt.finalize()
+                self.assertEqual(experiments.sealed_result(top, initial)['exit_code'], code)
+                record['infrastructure'].pop('command_failure')
+                record['exit_code'] = record['verdict']['exit_code'] = 2
+                lab.save(attempt.root / 'result.json', record)
+                self.assertEqual(experiments.sealed_result(top, initial), record)
+                record['exit_code'] = 125
+                lab.save(attempt.root / 'result.json', record)
+                with self.assertRaisesRegex(ValueError, 'Inconsistent sealed attempt outcome'):
+                    experiments.sealed_result(top, initial)
+
     def test_prerequisite_failures_have_initial_and_final_records(self):
         for name in ('load_endpoint','endpoint_secret','require_host','probe_image'):
             with self.subTest(prerequisite=name),tempfile.TemporaryDirectory() as td,contextlib.ExitStack() as stack:
@@ -84,6 +134,23 @@ class AttemptTests(unittest.TestCase):
             with mock.patch.object(outcomes.os,'mkdir',side_effect=PermissionError),contextlib.redirect_stdout(error):
                 self.assertEqual(lab.run_suite(a),2)
             self.assertEqual(json.loads(error.getvalue())['infrastructure']['reason'],'evidence_destination_unavailable')
+
+    def test_finalization_failure_emits_only_the_returned_command_failure(self):
+        with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+            args = fixture(Path(td))
+            mocked_suite(stack)
+            stack.enter_context(mock.patch.object(lab, 'require_host', side_effect=RuntimeError('synthetic runner error')))
+            stack.enter_context(mock.patch.object(outcomes.Attempt, 'finalize', side_effect=OSError('synthetic disk error')))
+            stack.enter_context(mock.patch.dict(lab.OUTPUT, format='json', op='run'))
+            stdout = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            stderr = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            code = lab.run_suite(args)
+            failure, report = json.loads(stderr.getvalue()), json.loads(stdout.getvalue())
+            self.assertEqual((code, failure['exit_code'], report['exit_code']), (2, 2, 2))
+            self.assertEqual(failure['reason'], 'evidence_finalization_failed')
+            self.assertEqual(failure['reason'], report['infrastructure']['reason'])
+            self.assertNotIn('command_failure', report['infrastructure'])
+            self.assertFalse((args._attempt_root / 'result.json').exists())
 
     def test_finalization_is_one_way_even_after_memory_mutation(self):
         with tempfile.TemporaryDirectory() as td:
@@ -318,6 +385,15 @@ class SegmentTests(unittest.TestCase):
             self.assertEqual(len(result['segments']),2)
             first,last=result['segments'];self.assertEqual(last['continues_segment_id'],first['segment_id'])
             self.assertEqual(last['session_id'],first['session_id']);self.assertTrue(last['session_sha256'])
+            history = lab.controls.history(run)
+            queued = next(event for event in history if event['status'] == 'queued'
+                          and event['id'] == last['command_id'])
+            applied, = [event for event in history if event['kind'] == 'steer' and event['status'] == 'applied']
+            details = {key: value for key, value in applied.items() if key not in lab.controls.HISTORY_FIELDS}
+            self.assertEqual(details, {'action': 'continuation_launch', 'successor_segment_id': last['segment_id'],
+                                       'session_sha256': last['session_sha256']})
+            self.assertEqual({key: applied[key] for key in lab.controls.HISTORY_CONTEXT},
+                             {key: queued[key] for key in lab.controls.HISTORY_CONTEXT})
             self.assertEqual(calls[1]['prior_turns'],2);self.assertEqual(calls[1]['prior_reported_tokens'],5)
             budget=lab.controls.read(run/'stages'/first['stage_id']/'budget.json')
             self.assertEqual(budget['revision'],1);self.assertEqual(budget['effective_limits']['timeout_seconds'],7)
@@ -365,6 +441,15 @@ class SegmentTests(unittest.TestCase):
             thread.join(timeout=15)
             self.assertFalse(thread.is_alive());self.assertEqual(result['termination_reason'],'interrupted')
             self.assertEqual(len(result['interrupts_applied']),1);self.assertTrue(result['cleanup_confirmed'])
+            requested, accepted, queued, applied = lab.controls.history(run)
+            self.assertEqual([event['status'] for event in (requested, accepted, queued, applied)],
+                             ['requested', 'accepted', 'queued', 'applied'])
+            self.assertEqual(applied['id'], result['interrupts_applied'][0])
+            self.assertEqual(applied['kind'], 'steer')
+            self.assertEqual({key: applied[key] for key in lab.controls.HISTORY_CONTEXT},
+                             {key: queued[key] for key in lab.controls.HISTORY_CONTEXT})
+            details = {key: value for key, value in applied.items() if key not in lab.controls.HISTORY_FIELDS}
+            self.assertEqual(details, {'action': 'interrupt_signal', 'host_applied': True})
 
     def test_explicit_cancellation_never_starts_a_successor(self):
         from test_controls import args

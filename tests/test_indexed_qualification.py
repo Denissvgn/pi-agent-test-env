@@ -1,11 +1,13 @@
 """Frozen maintainer intent/launch accounting, synthetic stores and no Docker/model."""
-import copy,json,os,shutil,sys,tempfile,time,unittest
+import copy,json,os,shutil,sys,tempfile,time,unittest,uuid
 from pathlib import Path
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'tools/qualification'),str(ROOT/'skill/scripts'),str(ROOT/'skill/runtime')]
 import indexed,indexed_budget,experiments,release_contracts,secret_store
 from test_indexed_contract import config
+from test_transient_retries import retry_trace
+from scripted_direct_retries import qualification_check, qualification_receipt
 # The totals below describe this two-release plan. The default selection is every
 # reviewed release, which a third release would grow past the hard launch ceiling.
 CHARACTERIZED=('0.87.1','1.2.0')
@@ -146,6 +148,25 @@ class IntentTests(unittest.TestCase):
         indexed.verify(self.root/'intent')
         path=self.root/'intent/worker.json';path.chmod(0o600);path.write_text('{}')
         with self.assertRaises(ValueError):indexed.verify(self.root/'intent')
+    def test_direct_policy_is_frozen_and_leaves_existing_launch_limits_intact(self):
+        result,manifest=self.frozen();root=self.root/'intent'
+        policy=manifest['direct_provider_retries']
+        self.assertEqual((result['direct_retry_requests_ceiling'],policy['additional_requests_ceiling']), (12,12))
+        self.assertEqual({name: row['per_cell'] for name,row in policy['batches'].items()},
+                         {'a-'+release+'-'+lane:int(release=='1.2.0') for release in CHARACTERIZED
+                          for lane in indexed.DIRECT_MODEL_LANES})
+        self.assertEqual((policy['preflight_retries'],policy['sdk_retries'],policy['base_delay_ms']), (0,0,2000))
+        self.assertEqual(manifest['launch_derivation']['whole'], {'containers':1470,'networks':196,'segments':318})
+        self.assertEqual((manifest['A_seconds'],manifest['B_seconds'],manifest['whole_seconds']), (10800,14400,26880))
+        self.assertNotIn('transient_retries',json.dumps(manifest['profiles']))
+        manifest['direct_provider_retries']['additional_requests_ceiling']+=1
+        path=root/'manifest.json'
+        indexed.controls.atomic(path,manifest)
+        integrity=experiments.read_json(root/'integrity.json')
+        integrity['manifest_sha256']=indexed.hashlib.sha256(path.read_bytes()).hexdigest()
+        indexed.controls.atomic(root/'integrity.json',integrity)
+        with self.assertRaisesRegex(ValueError,'Frozen retry policy'):
+            indexed.verify(root)
     def test_private_namespace_cannot_merge_distinct_same_name_sources(self):
         value=experiments.read_json(self.root/'profiles.json')
         value['a']['credential']={'source':'env','name':'SYNTHETIC_B_API_KEY'}
@@ -261,6 +282,37 @@ class IntentTests(unittest.TestCase):
         with patch.object(indexed.predecessor,'command',side_effect=AssertionError('No dispatch')):
             with self.assertRaises(ValueError):indexed.infrastructure(root)
             with self.assertRaises(ValueError):indexed.collect_phase(root,'A')
+    def test_campaign_refuses_started_root_and_requires_new_manifest_approval(self):
+        unused,manifest=self.frozen();root=self.root/'intent'
+        integrity=experiments.read_json(root/'integrity.json')
+        approval=self.write('approval.json',{'approved_manifest_sha256':integrity['manifest_sha256'],
+                                              'older_clients_quiesced':True})
+        original_freeze=(root/'manifest.json').read_bytes()
+        with patch.object(indexed,'infrastructure',side_effect=TimeoutError('synthetic endpoint deadline')) as dispatch:
+            with self.assertRaises(TimeoutError):indexed.run_campaign(root,approval)
+            failed=(root/'state.json').read_bytes()
+            self.assertEqual(json.loads(failed)['phase'],'blocked')
+            self.assertEqual(json.loads(failed)['approved_manifest_sha256'],integrity['manifest_sha256'])
+            with self.assertRaisesRegex(ValueError,'already started'):indexed.run_campaign(root,approval)
+            dispatch.assert_called_once()
+            self.assertEqual((root/'state.json').read_bytes(),failed)
+            state=json.loads(failed);state['phase']='B_qualified'
+            indexed.controls.atomic(root/'state.json',state);started=(root/'state.json').read_bytes()
+            with self.assertRaisesRegex(ValueError,'already started'):indexed.run_campaign(root,approval)
+            self.assertEqual((root/'state.json').read_bytes(),started)
+        self.assertEqual((root/'manifest.json').read_bytes(),original_freeze)
+        self.assertTrue(Path(manifest['private_root']).exists())
+        with patch.object(secret_store,'default_store',return_value=self.store):
+            with self.assertRaisesRegex(ValueError,'Fresh qualification root'):
+                indexed.freeze(root,self.root/'profiles.json',self.root/'images.json','fixture',releases=CHARACTERIZED)
+            new=self.root/'new-intent'
+            indexed.freeze(new,self.root/'profiles.json',self.root/'images.json','fixture',releases=CHARACTERIZED)
+        fresh=experiments.read_json(new/'manifest.json')
+        self.addCleanup(shutil.rmtree,fresh['private_root'],ignore_errors=True)
+        with patch.object(indexed,'infrastructure') as dispatch:
+            with self.assertRaisesRegex(ValueError,'Exact frozen approval'):indexed.run_campaign(new,approval)
+            dispatch.assert_not_called()
+        self.assertEqual(experiments.read_json(new/'state.json')['phase'],'frozen')
     def test_finish_requires_all_inspections_and_removes_only_private_fixture_namespace(self):
         result,manifest=self.frozen();root=self.root/'intent';now=time.monotonic()
         targets=[]
@@ -268,12 +320,22 @@ class IntentTests(unittest.TestCase):
             target=root/('implementation-'+str(number)+'.py');target.write_text('synthetic_fixture=True\n')
             reviewer=root/('reviewer-'+str(number)+'.txt');reviewer.write_text('Synthetic fixture inspection only.\n')
             targets.append({'run_id':str(number),'implementation_sha256':indexed.hashlib.sha256(target.read_bytes()).hexdigest(),'reviewer_sha256':indexed.hashlib.sha256(reviewer.read_bytes()).hexdigest()})
-        indexed.controls.atomic(root/'state.json',{'phase':'B_qualified','remaining_not_run':[],'segments':298,'observed_segments':298})
+        accounted={batch: [{'run_id':batch,'attempts':0}] for batch in manifest['direct_provider_retries']['batches']}
+        state={'phase':'B_qualified','remaining_not_run':[],'segments':298,'observed_segments':298,
+               'batches':[{'id':batch,'direct_provider_retries':rows} for batch,rows in accounted.items()]}
+        indexed.controls.atomic(root/'state.json',state)
         indexed.controls.atomic(root/'budget.json',{'whole_deadline':now+100})
         inspection=self.write('inspection.json',[{**target,'reviewed':True} for target in targets])
-        with patch.object(indexed,'inspection_targets',return_value=targets):
+        with patch.object(indexed,'inspection_targets',return_value=targets),patch.object(
+                indexed,'direct_retry_accounting',side_effect=lambda root,batch,manifest:accounted[batch['id']]):
+            changed=copy.deepcopy(state)
+            changed['batches'][0]['direct_provider_retries'][0]['attempts']=1
+            indexed.controls.atomic(root/'state.json',changed)
+            with self.assertRaisesRegex(RuntimeError,'accounting changed'):indexed.finish(root,inspection)
+            self.assertTrue(Path(manifest['private_root']).exists())
+            indexed.controls.atomic(root/'state.json',state)
             finished=indexed.finish(root,inspection)
-        self.assertEqual(finished['phase'],'qualified');self.assertFalse(Path(manifest['private_root']).exists())
+        self.assertEqual((finished['phase'],finished['direct_retry_requests']),('qualified',0));self.assertFalse(Path(manifest['private_root']).exists())
         self.assertTrue(self.store.exists());self.assertEqual(secret_store.read_secret('SYNTHETIC_A_API_KEY',self.store),'synthetic-qualification-a')
     def test_required_usage_and_effective_caps_cannot_be_replaced_with_unknown(self):
         record={'measurement':{'usage':{'categories':{'total':{'reported':100}}}},'agents':[{'process':{'stage_reported_tokens':100,'stage_turns':2}}]}
@@ -301,9 +363,80 @@ class IntentTests(unittest.TestCase):
                 folder,prepared=indexed.builder(root,batch,manifest,authority)
                 if prepared.name=='standalone':
                     definition=experiments.read_json(prepared/'definition.json');self.assertEqual(len(definition['variants'])*definition['repetitions'],batch['cells'])
+                    endpoints=[Path(variant['endpoint']) for variant in definition['variants'] if 'endpoint' in variant]
                 else:
                     metadata,matrix=experiments.verify(prepared,indexed.lab);self.assertEqual(len(matrix['cells']),batch['cells'])
+                    endpoints={prepared/cell['endpoint'] for cell in matrix['cells'] if metadata['schema']!=3}
                     if metadata['schema']==3:
                         for cell in matrix['cells']:self.assertTrue(experiments.read_json(prepared/cell['inference_bindings']))
+                for path in endpoints:
+                    endpoint=experiments.read_json(path)
+                    expected=batch['release']=='1.2.0' and batch['lane'] in indexed.DIRECT_MODEL_LANES
+                    self.assertEqual('transient_retries' in endpoint,expected)
+                    if expected:self.assertEqual(endpoint['transient_retries'],1)
+
+    def test_direct_oracle_checks_trace_and_sealed_retry_evidence(self):
+        run=self.root/str(uuid.uuid4())
+        endpoint=indexed.lab.normalize_endpoint(dict(base_url='http://fixture.invalid/v1',model='test-model',
+            context_window=32768,max_tokens=1024,api_key_env='SYNTHETIC_A_API_KEY',transient_retries=1))
+        trace=self.root/'stdout.jsonl';settings_path=self.root/'settings.json';events=retry_trace()
+        next(e for e in events if e['type']=='auto_retry_start')['maxAttempts']=1
+        stopped=next(e['message'] for e in events if e['type']=='message_end' and e['message'].get('stopReason')=='stop')
+        stopped['usage'].update(input=12,output=1,totalTokens=13)
+        trace.write_text(''.join(json.dumps(event)+'\n' for event in events))
+        _,settings,_,_=indexed.pi_contract.model_configuration(endpoint,'1.2.0')
+        indexed.controls.atomic(settings_path,settings)
+        evidence=indexed.analyze(trace,'test-model',[],0,release='1.2.0',provider_retries=1)
+        result=qualification_receipt(run,endpoint,trace,settings_path,evidence)
+        totals=result['measurement']['usage']['categories']['total']
+        self.assertEqual(totals,{'known_sum':13,'missing_messages':1,'reported':None})
+        process=result['agents'][0]['process']
+        self.assertIsNone(process['stage_reported_tokens'])
+        self.assertEqual(indexed.direct_retry_record(run,result,endpoint,'1.2.0')['attempts'],1)
+        finished=qualification_check(self.root/'finish','1.2.0',endpoint,trace,settings_path,evidence)
+        self.assertEqual(finished,{'retries':1,'reported_total_tokens':None,'counted_tokens':13})
+        changed=copy.deepcopy(result)
+        changed['agents'][0]['process']['stage_reported_tokens']=13
+        with self.assertRaisesRegex(RuntimeError,'stage accounting differs'):
+            indexed.direct_retry_record(run,changed,endpoint,'1.2.0')
+        for value in (None,0,2,True):
+            with self.subTest(value=value):
+                changed=copy.deepcopy(result)
+                if value is None:del changed['agents'][0]['provider_retries']
+                else:changed['agents'][0]['provider_retries']=value
+                with self.assertRaises(RuntimeError):indexed.direct_retry_record(run,changed,endpoint,'1.2.0')
+        saved_trace=next(run.glob('*/segments/*/stdout.jsonl'))
+        for mutant in ([e for e in events if e['type']!='auto_retry_start'],
+                       [e for event in events for e in [event]*(2 if event['type']=='auto_retry_start' else 1)]):
+            saved_trace.write_text(''.join(json.dumps(e)+'\n' for e in mutant))
+            with self.assertRaisesRegex(RuntimeError,'retry evidence is inconsistent'):
+                indexed.direct_retry_record(run,result,endpoint,'1.2.0')
+
+    def test_direct_recovery_requires_usage_for_replacement_and_checks_the_token_cap(self):
+        endpoint=indexed.lab.normalize_endpoint(dict(base_url='http://fixture.invalid/v1',model='test-model',
+            context_window=32768,max_tokens=1024,api_key_env='SYNTHETIC_A_API_KEY',transient_retries=1))
+        trace=self.root/'stdout.jsonl';settings_path=self.root/'settings.json'
+        events=retry_trace()
+        next(e for e in events if e['type']=='auto_retry_start')['maxAttempts']=1
+        failed=next(e['message'] for e in events if e['type']=='message_end' and e['message'].get('stopReason')=='error')
+        stopped=next(e['message'] for e in events if e['type']=='message_end' and e['message'].get('stopReason')=='stop')
+        for release in indexed.pi_contract.TRANSIENT_RETRY_RELEASES:
+            _,settings,_,_=indexed.pi_contract.model_configuration(endpoint,release)
+            indexed.controls.atomic(settings_path,settings)
+            for failed_tokens,tokens,error in ((0,13,None),(0,0,'outside a replaced request'),
+                                              (0,128001,'stage token/turn'),(1,128000,'stage token/turn')):
+                with self.subTest(release=release,failed_tokens=failed_tokens,tokens=tokens):
+                    failed['usage'].update(input=failed_tokens,totalTokens=failed_tokens)
+                    stopped['usage'].update(input=tokens,totalTokens=tokens)
+                    trace.write_text(''.join(json.dumps(e)+'\n' for e in events))
+                    evidence=indexed.analyze(trace,'test-model',[],0,release=release,provider_retries=1)
+                    self.assertTrue(evidence['agent_invocation_verified'],evidence['errors'])
+                    run=self.root/str(uuid.uuid4())
+                    result=qualification_receipt(run,endpoint,trace,settings_path,evidence)
+                    if error:
+                        with self.assertRaisesRegex(RuntimeError,error):
+                            indexed.direct_retry_record(run,result,endpoint,release)
+                    else:
+                        self.assertEqual(indexed.direct_retry_record(run,result,endpoint,release)['attempts'],1)
 
 if __name__=='__main__':unittest.main()

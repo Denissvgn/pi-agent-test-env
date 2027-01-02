@@ -79,6 +79,15 @@ CI's static job runs it. `--measure FILE` writes the duration of every file and
 `python3 -m unittest discover -s tests` still works, but without the scrubbed
 environment, the Node.js check and the skip ceiling.
 
+To check the first-run reply caps on the wire, use an offline ARM64 environment
+that allows loopback and has the newest reviewed Pi and Node.js installed.
+Run `python3 tests/scripted_reply_caps.py --pi /path/to/pi` from the exact candidate.
+The check prints the saved cap, the limit sent by Pi, and the scripted server's
+outcome for short, long and over-window requests. It also checks length stops
+at the requested cap and at a lower scripted provider cap against the retained
+diagnostic. The loopback service, candidate worker and Pi run in the same
+environment with synthetic inputs and a throwaway key.
+
 The strict package check also compares `skill/MANIFEST.sha256` with the package
 bytes. CI's Linux jobs run it through the container runner below, so a pull
 request that changes files under `skill/` regenerates the manifest (see
@@ -295,6 +304,27 @@ must contain the SHA-256 of the frozen `manifest.json` as
 `approved_manifest_sha256` and `"older_clients_quiesced": true`. The indexed
 `freeze` makes no native call, so it also checks that the campaign still fits
 changed code before any collection.
+
+For reviewed Pi releases that support transient retries, the indexed campaign
+freezes one extra provider request per real direct saved, explicit or serial
+cell. This adds at most 12 requests per eligible release. Pi classifies the
+provider or transport error and uses the existing backoff within the original
+stage and collection deadlines. Endpoint preflight, health checks, gateway
+routes and the scripted fault lanes keep their own policies. At finish, the
+campaign recounts direct retries from the sealed primaries and their traces.
+An unreported token total on a replaced error stays unknown in the retained
+measurement. The direct oracle requires usage on all other responses and checks
+the sum of reported tokens and the actual turn count against the frozen caps.
+
+Run `python3 tests/scripted_direct_retries.py --pi /path/to/pi` with the newest
+reviewed Pi in an offline ARM64 environment that allows loopback. The fixture
+compares request counts, retry schedules, started replacements and assistant
+stops for clean, dropped-stream, timeout-response, permanent refusal and
+interruption cases. It checks the retry ceiling with delayed output and runs
+recovered traces through the direct primary and finish accounting checks.
+Live direct-route qualification requires a new approved
+campaign and its own evidence. Keep the approved manifest, direct endpoint
+settings, primary ledger, segment traces and any failed batch evidence together.
 
 Campaigns use the shared host lease and registry by default. When that registry
 is blocked by retained ownership or lacks headroom (the indexed campaign reserves

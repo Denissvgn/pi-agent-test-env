@@ -21,10 +21,55 @@ from numeric_server import NumericHTTPServer
 
 # The address of the fake server inside a container; the host reaches it at its own loopback address.
 CONTAINER_URL = 'http://model-server:8080/v1'
+REPLY_LIMIT_CASES = ((8192, 1024), (16384, 2048), (32767, 4095), (32768, 10240), (131072, 10240))
 MODELS = {'data': [
     {'id': 'alpha', 'owned_by': 'me', 'meta': {'n_ctx_train': 40960, 'n_params': 7_000_000_000}},
     {'id': 'beta', 'max_model_len': 8192},
 ]}
+
+
+class DefaultReplyLimitTests(unittest.TestCase):
+    def limits(self, *options):
+        args = lab.parser().parse_args(['env', 'save', '--base-url', CONTAINER_URL, '--model', 'beta', *options])
+        return lab_env.default_limits(args, {'model': 'beta'}, None)
+
+    def test_declared_context_boundaries(self):
+        for context, cap in REPLY_LIMIT_CASES:
+            with self.subTest(context=context):
+                defaults = self.limits('--no-verify', '--context-window', str(context))
+                self.assertEqual(set(defaults), {'max_tokens'})
+                self.assertEqual(defaults['max_tokens']['value'], cap)
+                self.assertLess(cap, context)
+
+    def test_discovered_context_records_both_sources(self):
+        with mock.patch.object(lab_env, 'discovered_context', return_value=(32768, 'reported by the server')):
+            defaults = self.limits()
+            self.assertEqual(defaults['context_window'], {'value': 32768, 'source': 'reported by the server'})
+            self.assertEqual(defaults['max_tokens'], {'value': 10240,
+                            'source': 'default for a context window of at least 32768 tokens'})
+            self.assertEqual(set(self.limits('--max-tokens', '6144')), {'context_window'})
+
+    def test_unknown_context_requires_a_declared_window(self):
+        with mock.patch.object(lab_env, 'discovered_context', return_value=(None, '')) as discover:
+            for options in ((), ('--no-verify', '--max-tokens', '6144')):
+                with self.assertRaises(lab_env.EnvError) as raised:
+                    self.limits(*options)
+                self.assertEqual(raised.exception.reason, 'context-unknown')
+                self.assertIn('--context-window', raised.exception.advice)
+            discover.assert_called_once()
+
+    def test_explicit_and_default_caps_are_persisted_with_distinct_provenance(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {
+                'HOME': folder, 'PI_LAB_CONFIG_DIR': folder, 'PI_LAB_STATE_DIR': folder,
+                'PI_LAB_SECRETS_DIR': str(Path(folder) / 'secrets'), 'PI_API_KEY': 'synthetic-limit-test-key'}, clear=True):
+            base = ['env', 'save', '--base-url', CONTAINER_URL, '--model', 'beta', '--context-window', '32768', '--no-verify']
+            for options, cap in (([], 10240), (['--max-tokens', '6144'], 6144)):
+                with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(lab.main([*base, *options]), 0)
+                report = json.loads(out.getvalue())
+                endpoint = json.loads((Path(folder) / 'endpoint.json').read_text())
+                self.assertEqual((endpoint['context_window'], endpoint['max_tokens']), (32768, cap))
+                self.assertEqual('max_tokens' in report.get('defaults', {}), not options)
 
 
 class FakeServer:

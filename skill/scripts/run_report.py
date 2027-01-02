@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from diagnostics import LabError
 from report_filter import Filter, canonical_address
 import provenance
+import reply_diagnostics
 import run_changes
 
 QUOTE_LINES = 200  # Lines of an agent's text that the report quotes; the rest is named by its path.
@@ -333,7 +334,18 @@ class Report:
             ['Protected paths unchanged', code(result.get('protected_paths_unchanged'))],
             ['Scope', code(result.get('scope'))],
         ]
-        return ['## Outcome', '', *table(['Field', 'Value'], rows), '']
+        if get(result, 'last_process', 'launch_failure'):
+            rows.extend([
+                ['Failing phase', code(verdict.get('phase'))],
+                ['Failing stage', self.named(verdict.get('stage'))],
+                ['Container started', code(get(result, 'last_process', 'started'))],
+                ['Cleanup confirmed', code(get(result, 'last_process', 'cleanup_confirmed'))],
+                ['Run exit code', code(result.get('exit_code'))],
+            ])
+        out = ['## Outcome', '', *table(['Field', 'Value'], rows), '']
+        for row in reply_diagnostics.findings(result):
+            out += [f'- Stage {self.named(row["stage"])}. {reply_diagnostics.explanation(row)} {row["remedy"]}', '']
+        return out
 
     def usage(self) -> dict:
         return {row['stage']: row for row in rows_of(get(self.result, 'usage_summary', 'stages'))

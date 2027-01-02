@@ -126,17 +126,18 @@ Result `status` and CLI exit are derived in this order at finalization:
 | Condition | Status | Exit |
 |---|---|---|
 | Explicit user cancellation (including during scoring) | `INTERRUPTED` | 2 |
-| Infrastructure/preparation prevents any planned agent launch | `BLOCKED` | 2 |
-| Infrastructure fails after launch; termination other than completed; invocation invalid/not_started; protected inputs changed/unknown; scoring other than completed; task fail/partial/unknown | `FAIL` | 1 |
+| Infrastructure/preparation prevents any planned agent launch | `BLOCKED` | 2, or 3 for a missing key or 70 for an unexpected runner exception |
+| Infrastructure fails after launch; termination other than completed; invocation invalid/not_started; protected inputs changed/unknown; scoring other than completed; task fail/partial/unknown | `FAIL` | 1, or 70 for an unexpected runner exception |
 | All remaining gates pass, invocation recovered | `RECOVERED` | 1 |
 | All remaining gates pass, assistance assisted | `ASSISTED` | 1 |
 | Infrastructure ready, every planned invocation verified, completed normally, autonomous, inputs unchanged, scoring completed and task pass | `PASS` | 0 |
 
 `RECOVERED`/`ASSISTED` deliberately return 1 so consumers treating zero as a clean
 autonomous success cannot accidentally accept assisted results. A retry may earn
-its own PASS/0 but cannot change the primary outcome or denominator. Worker
-timeout 124 and Pi's actual exits belong in segment/process records, not in place
-of the orchestration exit. A command-only check can satisfy mechanical schema-1
+its own PASS/0 but cannot change the primary outcome or denominator. Result and
+verdict `exit_code` carry the orchestration exit. Segment and process records
+carry child statuses such as worker timeout 124 and Pi's actual exit code.
+A command-only check can satisfy mechanical schema-1
 acceptance with exit 0 under a declared scorer adapter, but has null score/test
 counts and cannot supply numeric quality or test-discovery claims.
 
@@ -182,6 +183,7 @@ Precedence, first match wins:
 | Row | Outcome and phase | Condition |
 |---|---|---|
 | 1 | `cancelled` | `termination.reason` is `cancelled`; the phase is where the run was |
+| 1a | `blocked` or `infrastructure_fault`, in the phase of the refused launch | Docker launch evidence confirms a refusal. A confirmed cleanup before any agent ran gives `blocked`; otherwise the verdict is `infrastructure_fault`. The process receipt records any unconfirmed cleanup. |
 | 2 | `blocked`; `admission`, `image`, `preflight` or `setup` | no agent stage was launched, and the run was not stopped by one of the stage failures of rows 3 to 6 |
 | 3 | `infrastructure_fault`, `cleanup` | a removal was not confirmed in any stage: `termination.reason` or `trigger` is `cleanup_error`, or a stage receipt has `cleanup_confirmed` false |
 | 4 | `endpoint_unreachable`, `endpoint_auth_failed`, `endpoint_error`; `preflight` or `agent` | the endpoint preflight failed (before any agent stage, for any reason but `model-not-found` and `context-too-small`), or an agent stage ended without a verified completion on provider errors that the retry policy did not absorb; the reason is `error` |
@@ -198,14 +200,20 @@ Precedence, first match wins:
 A failed record that no row names is `infrastructure_fault` with the reason
 `unclassified`: an unknown failure is never attributed to the model.
 
-Rows 2 to 6 share the runs that stop before any agent stage. Such a run keeps
-status `BLOCKED` and exit 2 whatever its outcome: a failed endpoint preflight is
-an endpoint outcome and a failed setup command is `setup_failed`, each with exit
-code 2 in the verdict. `blocked` is the rest, with a preflight that answered
+Rows 2 to 6 cover runs that can stop before any agent stage. Such a run keeps
+status `BLOCKED` and uses the exit in the finalization table. A failed endpoint
+preflight and a failed setup command each have exit 2, with an endpoint outcome
+and `setup_failed` respectively. `blocked` is the rest, with a preflight that answered
 `model-not-found` or `context-too-small`: the server answered, so the endpoint
 file or the loaded model has to change. Its phase is taken from
 `infrastructure.phase`: `image`, `preflight` and `setup` keep their name and
 every earlier phase is `admission`.
+
+A confirmed Docker launch refusal uses the phase and stage listed in
+[Container launch refusals](AUTOMATION.md#container-launch-refusals), including `agent` if Docker
+refuses the first agent container. If an earlier agent ran and Docker refuses a later agent,
+the overall invocation is `invalid` and retains the earlier agent's evidence and attempt count.
+The exit code still follows the same status table.
 
 A check that ran and returned a failing score is `check_failed`. A check that
 could not run is `infrastructure_fault` with phase `check`: scoring status
@@ -275,11 +283,11 @@ or cleanup state that cannot be trusted is `experiment-state-unsafe`; all three 
 code, is `internal-error`. A class name is never recorded as a reason. For an
 `internal-error` that is not a `LabError` or `ControlError` the record also carries
 `infrastructure.error_class`, the class name alone and never a message, so that a bug
-report still says what was raised. The terminal line keeps the class too: a
-`ValueError` or `OSError` that the runner did not map prints
-`BLOCKED [internal-error] (ValueError): message` with exit code 2, any other
-unexpected class prints `INTERNAL [ClassName]: message` with exit code 70, and an error
-that names its own code prints `BLOCKED [code]: message` with no class.
+report still says what was raised. The terminal line for an unmapped `ValueError`
+or `OSError` keeps the class after `[internal-error]`. Another unexpected class
+prints `INTERNAL [ClassName]: message` with exit code 70. An error that names its
+own code prints that code with the outcome, as in `BLOCKED [code]: message` before
+launch or `FAIL [code]: message` after an agent ran.
 Records of earlier releases, which hold class names as reasons, are still read as
 described above. The endpoint reasons are marked `endpoint` in the table but are not
 attributed through this section, because row 4 names them before row 2 applies. For a
@@ -446,9 +454,17 @@ one out:
   unreadable appears in `changes.json` as deleted and here with its reason. The
   checks run on a copy that leaves such a path out.
 
-Empty directories are not recorded anywhere. The secret-name patterns apply to the
+The general change inventory omits empty directories. The secret-name patterns apply to the
 project snapshot, not to `changes.json`: a new file named `.env.local` or `api.key`
 is an ordinary entry.
+
+`protected-before.json` and `protected-after.json` record directories and special entries in
+addition to file modes, hashes and links. The top-level `/schema` key has value `2` in these
+records. The reader also accepts historical files without that key. Comparing records of
+different formats counts as changed. Each record has a 1 MiB limit. A baseline that exceeds
+the limit stops the run before dispatch. If the inventory grows past the limit after dispatch,
+the result records the protected inputs as changed and `protected-after.json` reports the
+inventory size in bytes under `/overflow`.
 
 ## Showing and applying a change
 
@@ -464,6 +480,11 @@ record marks no reviewer stage, so the report names none. It refuses a run that 
 (also an agent or check whose name or log is no text), and writes nothing then. An older run without a change summary shows
 its files with unknown counts. `--output` writes a new file, never replaces one, and refuses a place inside any run directory. Every value is a Markdown code span,
 so names cannot make links, images, tables or mentions.
+
+When the record shows a reply cut by the provider, an empty final answer, or a required tool call that did not
+complete, the Outcome section gives the affected stage and recovery guidance. For a cut it uses the retained
+`length` stop, the configured reply cap when known, and any provider-reported output counts for the cut replies.
+The report keeps the checks in their own table and renders the diagnosis without model text.
 
 **What the agents wrote is left out.** The default report has one line instead: the text is left out, `--agent-text` adds
 it, and where each `final.txt` is (relative to the run directory). With `--agent-text` the report adds the final text of

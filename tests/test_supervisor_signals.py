@@ -7,7 +7,9 @@ signals, process groups and inherited dispositions are real. Run this module in
 the foreground: a shell background job starts with SIGINT ignored.
 """
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
+from contextvars import Context
 import io
 import json
 import os
@@ -671,7 +673,16 @@ class IgnoredSigintEntryPointTests(unittest.TestCase):
                     # pi_lab.py: cli() owns the interrupt path and returns 130.
                     self.assertEqual(install + 1, statements.index('sys.exit(cli())'))
                     body = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'cli')
-                    self.assertTrue(ast.unparse(body.body[0]).startswith('OUTPUT.update('))
+                    entry_point = f'{path.name}:cli()'
+                    decorators = [ast.unparse(decorator) for decorator in body.decorator_list]
+                    self.assertEqual(decorators, ['secret_store.diagnostic_scope()'],
+                                     f'{entry_point} must use only @secret_store.diagnostic_scope() '
+                                     'before entering the interrupt-protected body')
+                    first = body.body[0]
+                    self.assertTrue(isinstance(first, ast.Expr) and isinstance(first.value, ast.Call)
+                                    and ast.unparse(first.value.func) == 'OUTPUT.update',
+                                    f'{entry_point} must start with an OUTPUT.update(...) call before the '
+                                    f'interrupt try block, found {ast.unparse(first)!r}')
                     self.assertIsInstance(body.body[1], ast.Try)
                     exit_text = 'return 130'
                 else:
@@ -696,6 +707,24 @@ class IgnoredSigintEntryPointTests(unittest.TestCase):
 
 
 class DeadlineAndControlTests(unittest.TestCase):
+    def test_non_start_evidence_does_not_override_supervision(self):
+        state = {'StartedAt': '0001-01-01T00:00:00Z', 'Error': 'engine refused to start'}
+        cases = [
+            (None, {}),
+            (1, {'cancelled': True}),
+            (1, {'timed_out': True}),
+            (1, {'log_limit_exceeded': True}),
+            (1, {'interrupts_applied': ['directive']}),
+            (1, {'capture_errors': ['reader failed']}),
+            (1, {'budget_error': 'settlement failed'}),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            for code, flags in cases:
+                with self.subTest(code=code, flags=flags):
+                    result = {'started': True, 'container_state': state, **flags}
+                    lab.observe_container_start(result, Path(td), code)
+                    self.assertEqual(result, {'started': False, 'container_state': state, **flags})
+
     def test_stopped_lock_holder_cannot_delay_host_deadline(self):
         with tempfile.TemporaryDirectory() as td:
             top = Path(td)
@@ -964,6 +993,37 @@ class DeadlineAndControlTests(unittest.TestCase):
 
 class BudgetHistoryTests(unittest.TestCase):
     LIMITS = {'max_turns': 10, 'timeout_seconds': 60, 'max_total_tokens': 1000}
+    NATIVE_LIMITS = {'max_tool_calls': 10, 'reporting_reserve_calls': 2, 'reporting_reserve_seconds': 10}
+
+    def test_extension_requires_history_capacity_for_both_events(self):
+        for use_native in (False, True):
+            for capacity in ('PARENT_EVENTS', 'HISTORY_BYTES'):
+                with self.subTest(use_native=use_native, capacity=capacity), tempfile.TemporaryDirectory() as td:
+                    native_limits = self.NATIVE_LIMITS if use_native else {}
+                    native = FakeNativeControl() if use_native else None
+                    run, desc = prepare_stage(Path(td), 30, native_limits=native_limits, native_control=native)
+                    proposed = {**self.LIMITS, **native_limits}
+                    if use_native:
+                        proposed['max_tool_calls'] = 20
+                    request, response = queue_extension(run, desc, proposed)
+                    budget = controls.budget_path(run, desc)
+                    ledger = run / 'interventions.jsonl'
+                    worker_limits = Path(desc['inbox']) / 'limits.json'
+                    before = {path: path.read_bytes() for path in (budget, ledger, worker_limits)}
+                    if capacity == 'PARENT_EVENTS':
+                        limit = len(controls.history(run)) + 1
+                    else:
+                        accepted = controls._history_event(2, request, 'accepted', {
+                            'before': controls.read(budget)['effective_limits'], 'after': proposed,
+                        })
+                        limit = len(before[ledger]) + len(controls._encode_event(accepted))
+                    with mock.patch.object(controls, capacity, limit), self.assertRaises(controls.ControlError) as caught:
+                        controls.process_budget_requests(run, desc, native_control=native)
+                    self.assertEqual(caught.exception.reason, 'invalid-stage-control')
+                    self.assertEqual({path: path.read_bytes() for path in before}, before)
+                    self.assertFalse(response.exists())
+                    if native:
+                        self.assertEqual(native.extended, [])
 
     def test_busy_history_delays_extension_whole_and_retry_applies_it_once(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1006,7 +1066,7 @@ class BudgetHistoryTests(unittest.TestCase):
             self.assertEqual(controls.assistance(run), {'status': 'assisted', 'intervention_ids': [request['intervention_id']]})
 
     def test_native_extension_runs_unlocked_and_busy_history_fails_closed_once(self):
-        native_limits = {'max_tool_calls': 10, 'reporting_reserve_calls': 2, 'reporting_reserve_seconds': 10}
+        native_limits = self.NATIVE_LIMITS
         with tempfile.TemporaryDirectory() as td:
             top = Path(td)
             seen = []
@@ -1034,6 +1094,33 @@ class BudgetHistoryTests(unittest.TestCase):
             self.assertEqual(native.extended, [request['id']])
             self.assertEqual(len(events(run, request, 'accepted')), 1)
             self.assertEqual(events(run, request, 'applied'), [])
+
+    def test_native_extension_reserves_history_for_its_result_while_helper_reads(self):
+        with tempfile.TemporaryDirectory() as td, ThreadPoolExecutor(max_workers=1) as writers:
+            def other_writer():
+                with controls.bounded_locks(0):
+                    controls.audit(run, other, 'requested')
+
+            def during_extend():
+                self.assertTrue(history_free(run, 'shared'))
+                self.assertEqual(len(events(run, request, 'accepted')), 1)
+                with self.assertRaises(controls.LockBusy):
+                    writers.submit(Context().run, other_writer).result(timeout=5)
+
+            native = FakeNativeControl(during_extend)
+            run, desc = prepare_stage(Path(td), 30, native_limits=self.NATIVE_LIMITS, native_control=native)
+            proposed = {**self.LIMITS, **self.NATIVE_LIMITS, 'max_tool_calls': 20}
+            request, response = queue_extension(run, desc, proposed)
+            state = controls.resolve(run, desc['stage_id'])[1]
+            other = controls.command_record(desc, state, 'extend_budget', {'expected_budget_revision': 1, 'limits': proposed})
+            budget = controls.process_budget_requests(run, desc, native_control=native)
+
+            self.assertEqual(native.extended, [request['id']])
+            self.assertEqual(len(events(run, request, 'applied')), 1)
+            self.assertEqual(controls.read(response)['status'], 'applied')
+            self.assertEqual(budget['revision'], 1)
+            writers.submit(Context().run, other_writer).result(timeout=5)
+            self.assertEqual(len(events(run, other, 'requested')), 1)
 
 
 class EngineCancellationTests(unittest.TestCase):

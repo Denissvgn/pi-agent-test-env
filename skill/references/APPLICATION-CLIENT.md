@@ -253,12 +253,12 @@ available. Parent-owned helpers stay with their trial through stage transitions.
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" validate-experiment \
-  --definition /path/to/application-experiment.json
+  --definition /path/to/application-experiment.json &&
 python3 "$SKILL_DIR/scripts/pi_lab.py" experiment-prepare \
   --definition /path/to/application-experiment.json \
-  --experiment-dir /path/to/new-application-experiment --session "$SESSION"
+  --experiment-dir /path/to/new-application-experiment --session "$SESSION" &&
 python3 "$SKILL_DIR/scripts/pi_lab.py" experiment-run \
-  --experiment /path/to/new-application-experiment --session "$SESSION"
+  --experiment /path/to/new-application-experiment --session "$SESSION" &&
 python3 "$SKILL_DIR/scripts/pi_lab.py" experiment-report \
   --experiment /path/to/new-application-experiment
 ```

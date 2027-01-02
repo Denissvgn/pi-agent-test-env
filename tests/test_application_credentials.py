@@ -142,10 +142,15 @@ class TransportTests(unittest.TestCase):
     def test_docker_diagnostics_are_redacted(self):
         with tempfile.TemporaryDirectory() as td, mock.patch.object(lab.subprocess, 'Popen', side_effect=OSError(KEY_A)), mock.patch.object(lab, 'command', return_value=argparse.Namespace(returncode=1, stdout='', stderr=KEY_A)):
             root = Path(td)
-            with self.assertRaises(OSError):
-                lab.stream_run(['docker', 'run', '--env', 'PI_APP_KEY', 'image'], root, 5, 'synthetic', application_secrets={'PI_APP_KEY': KEY_A})
+            result = lab.stream_run(['docker', 'run', '--env', 'PI_APP_KEY', 'image'], root, 5, 'synthetic',
+                                    application_secrets={'PI_APP_KEY': KEY_A})
+            self.assertEqual((result['started'], result['launch_failure'], result['launch_evidence']),
+                             (False, 'docker-error', 'docker-cli-not-executed'))
             self.assertNotIn(KEY_A, (root / 'process.json').read_text())
             self.assertNotIn(KEY_A, (root / 'command.json').read_text())
+            stderr = (root / 'stderr.log').read_text()
+            self.assertNotIn(KEY_A, stderr)
+            self.assertIn('<REDACTED>', stderr)
 
 
 class LifecycleTests(unittest.TestCase):

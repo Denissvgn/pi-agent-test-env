@@ -18,7 +18,13 @@ import stage_control as controls
 
 def register(subparsers):
     parser = subparsers.add_parser(
-        'registry-compact', help='Archive released registry records to free capacity (experimental)')
+        'registry-compact',
+        help='Archive released records (stable only for the tested dry-run then manual sequence on a dedicated lease)',
+        description='The native ARM64 campaign used an existing dedicated lease with released '
+                    'records and one unreleased record. A dry run changed nothing, then manual '
+                    'compaction archived the released records and left the unreleased one untouched. '
+                    'The next admission reconciled that record and succeeded. '
+                    'Automatic compaction and other registry states are experimental.')
     parser.add_argument('--dry-run', action='store_true',
                         help='Report what would be archived and change nothing (default: off, which archives and removes the selected records)')
     parser.add_argument('--lock-file', default=_default_lock(),

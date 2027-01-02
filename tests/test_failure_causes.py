@@ -24,6 +24,9 @@ SENTINEL = 'sentinel-raw-text-0451'
 # The classes that need arguments a probe message cannot supply.
 FACTORIES = {
     'AdmissionError': lambda cls: cls('host-admission-busy'),
+    'ContainerStartError': lambda cls: cls(
+        {'started': False, 'launch_failure': 'docker-error', 'cleanup_confirmed': True, 'docker_exit_code': 125},
+        'preflight', 'boundary'),
     'IndexedError': lambda cls: cls('catalog-invalid'),
     'RegistryError': lambda cls: cls(SENTINEL),
 }
@@ -101,7 +104,7 @@ class EveryClassTests(unittest.TestCase):
             'ParallelError': 'internal-error', 'CleanupError': 'internal-error', 'ClientError': 'internal-error',
             'EvidenceError': 'internal-error', 'ReadError': 'internal-error', 'NativeExecutionError': 'internal-error',
             'CompletionReportingError': 'internal-error', 'NativeBudgetReportingError': 'internal-error',
-            'LabError': 'internal-error',
+            'LabError': 'internal-error', 'ContainerStartError': 'docker-error',
         }
         for name, code in expected.items():
             with self.subTest(name=name):

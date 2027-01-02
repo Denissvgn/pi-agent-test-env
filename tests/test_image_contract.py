@@ -109,7 +109,7 @@ class PageNamesWhatTheRunnerEmits(unittest.TestCase):
                 argv[-2:-2] = lab.scorer_mount_arguments(top / 'scorer')
                 argv[-2:-2] = lab.stage_identity_arguments('run', 'attempt')
                 segments.agent_launch_arguments(argv, ['PI_APP_ALIAS_1'], top / 'profile', 'segment')
-                emitted(argv, found)
+                emitted(lab.docker_launch_arguments(argv, top / 'logs'), found)
         return found
 
     def test_the_options_the_variables_and_the_mounts_are_exactly_the_ones_on_the_page(self):

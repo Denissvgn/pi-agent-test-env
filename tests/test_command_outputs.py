@@ -68,6 +68,8 @@ ROWS = {
     ('smoke',): ('both', [], 2, 'both'),
     ('run',): ('both', [], 2, 'both'),
     ('status',): ('stderr', ['--run', MISSING], 2, 'stderr'),
+    ('steer',): ('stderr', ['--run', MISSING, '--message', 'Continue'], 2, 'stderr'),
+    ('extend-budget',): ('stderr', ['--run', MISSING, '--turns', '+2'], 2, 'stderr'),
     ('defaults', 'show'): ('both', ['--config', MISSING + '.json'], 2, 'stderr'),
     ('delegate',): ('both', ['--project', '{root}/project', '--task', 'x', '--check', 'true'], 2, 'both'),
     ('quickstart',): ('both', [], 2, 'stderr'),
@@ -103,6 +105,8 @@ SUCCESS_EVIDENCE = {
     ('diff',): ('test_run_changes', 'test_json_document_and_failed_run'),
     ('apply',): ('test_run_changes', 'test_the_command_line_finds_the_latest_run'),
     ('runs', 'show'): ('test_runs_command', 'test_show_prints_the_status_view_of_a_run_by_id_latest_or_directory'),
+    ('steer',): ('test_command_outputs', 'test_an_active_run_queues_both_controls'),
+    ('extend-budget',): ('test_command_outputs', 'test_an_active_run_queues_both_controls'),
 }
 # The commands of the saved environment and of the catalog, which succeed on files of this module's temporary home.
 ENVIRONMENT_COMMANDS = {('env', 'save'), ('env', 'status'), ('env', 'confirm'), ('env', 'check'), ('env', 'discover'),
@@ -589,6 +593,471 @@ class StatusOfAMissingRunTests(Isolated):
         code, out, err = self.invoke(['status', '--run', str(self.root / 'afile'), '--format', 'json'])
         self.assertEqual((code, out), (2, ''))
         self.assertEqual(self.failure_object(err, 2)['reason'], 'run-not-found')
+
+
+class RunControlTargetTests(Isolated):
+    CONTROLS = (('steer', '--message', 'Continue'), ('extend-budget', '--turns', '+2'))
+
+    def command(self, words, output_format, *extra, history_limits=None):
+        entry = [str(SCRIPTS / 'pi_lab.py')]
+        if history_limits is not None:
+            events, size = history_limits
+            entry = ['-c', f'import sys; sys.path.insert(0, {str(SCRIPTS)!r}); import pi_lab; '
+                     f'pi_lab.controls.PARENT_EVENTS = {events}; pi_lab.controls.HISTORY_BYTES = {size}; '
+                     'sys.exit(pi_lab.cli(sys.argv[1:]))']
+        return subprocess.run([sys.executable, *entry, *words, '--format', output_format, *map(str, extra)],
+                              cwd=self.root, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+
+    def snapshot(self, root):
+        records = {}
+        for path in root.rglob('*'):
+            try:
+                content = path.read_bytes() if path.is_file() else None
+            except PermissionError:
+                content = 'unreadable'
+            records[path.relative_to(root)] = (path.stat().st_mode, content)
+        return records
+
+    def assert_refused(self, reason, results, *extra, commands=CONTROLS, selector_args=None, history_limits=None):
+        selector_args = ('--results-dir', results) if selector_args is None else selector_args
+        for words in commands:
+            for output_format in ('text', 'json'):
+                with self.subTest(command=words[0], format=output_format, selector=selector_args, target=extra):
+                    before = self.snapshot(results)
+                    done = self.command(words, output_format, *selector_args, *extra, history_limits=history_limits)
+                    self.assertEqual(self.snapshot(results), before)
+                    self.assertEqual((done.returncode, done.stdout), (2, ''), done.stderr)
+                    if output_format == 'json':
+                        failure = self.failure_object(done.stderr, 2)
+                        self.assertEqual((failure['status'], failure['reason']), ('BLOCKED', reason))
+                    else:
+                        refusals = [line for line in done.stderr.splitlines() if line.startswith('BLOCKED [')]
+                        self.assertEqual(len(refusals), 1, done.stderr)
+                        self.assertTrue(refusals[0].startswith(f'BLOCKED [{reason}]'), done.stderr)
+
+    def test_missing_target_does_not_fall_back_to_an_existing_run(self):
+        from test_controls import prepare
+
+        results = self.root / 'results'
+        results.mkdir()
+        prepare(results)
+        before = self.snapshot(results)
+        self.assert_refused('run-not-found', results, '--run', results / 'missing')
+        self.assertEqual(self.snapshot(results), before)
+
+    def test_explicit_run_path_requires_each_component_to_exist(self):
+        from test_controls import prepare
+
+        results = self.root / 'results'
+        results.mkdir()
+        run, _ = prepare(results)
+        path = run / 'absent-directory' / '..'
+        self.assertFalse(path.exists())
+        self.assert_refused('run-not-found', results, '--run', path)
+
+    def test_empty_selector_does_not_fall_back_to_an_active_run(self):
+        from test_controls import prepare
+
+        results = self.root / 'results'
+        results.mkdir()
+        run, desc = prepare(results, limits={'max_turns': 10, 'timeout_seconds': 600, 'max_total_tokens': 1000})
+        (results / 'latest').symlink_to(run.name)
+        self.assert_refused('run-not-found', results, '--run', '')
+        self.assertEqual(lab.controls.history(run), [])
+        self.assertFalse((Path(desc['inbox']) / 'directives').exists())
+        self.assertFalse((run / 'stages' / desc['stage_id'] / 'budget-requests').exists())
+
+    def test_absent_and_empty_results_select_no_run(self):
+        results = self.root / 'results'
+        self.assert_refused('run-not-found', results)
+        self.assertFalse(results.exists())
+        results.mkdir()
+        self.assert_refused('run-not-found', results)
+        self.assertEqual(list(results.iterdir()), [])
+
+    def test_invalid_results_selector_does_not_select_an_active_run(self):
+        from test_controls import prepare
+
+        run, _ = prepare(self.root, limits={'max_turns': 10, 'timeout_seconds': 600, 'max_total_tokens': 1000})
+        (self.root / 'latest').symlink_to(run.name)
+        selectors = ('', Path('absent-directory') / '..')
+        for selector in selectors:
+            self.assert_refused('run-not-found', run, selector_args=('--results-dir', selector))
+
+    def test_configured_invalid_selectors_do_not_select_an_active_run(self):
+        from test_controls import prepare
+
+        results = self.root / 'results'
+        results.mkdir()
+        run, _ = prepare(results, limits={'max_turns': 10, 'timeout_seconds': 600, 'max_total_tokens': 1000})
+        (results / 'latest').symlink_to(run.name)
+        config = self.root / 'project' / 'defaults.json'
+        user = lab.lab_env.config_dir() / 'defaults.json'
+        user.parent.mkdir(parents=True)
+        for reason, suffix in (('run-not-found', 'absent-directory/..'),
+                               ('invalid-stage-control', '../afile/../results')):
+            with self.subTest(source='environment', selector=suffix):
+                with mock.patch.dict(os.environ, {'PI_LAB_RESULTS_DIR': f'results/{suffix}'}):
+                    self.assert_refused(reason, run, selector_args=())
+            for path, args in ((user, ()), (config, ('--config', config))):
+                with self.subTest(source=path, selector=suffix):
+                    relative = os.path.relpath(results, path.parent)
+                    path.write_text(json.dumps({'schema': 1, 'results_dir': f'{relative}/{suffix}'}))
+                    with mock.patch.dict(os.environ, {'PI_LAB_RESULTS_DIR': ''}):
+                        self.assert_refused(reason, run, selector_args=args)
+                    path.unlink()
+        config.write_text(json.dumps({'schema': 1, 'results_dir': ''}))
+        self.assert_refused('invalid-defaults', run, selector_args=('--config', config))
+
+    def test_malformed_intervention_history_leaves_the_run_unchanged(self):
+        from test_controls import prepare
+
+        run, desc = prepare(self.root, limits={'max_turns': 10, 'timeout_seconds': 600, 'max_total_tokens': 1000})
+        history = run / 'interventions.jsonl'
+        # Refusal must preserve already existing queue entries as well as history.
+        for words in self.CONTROLS:
+            done = self.command(words, 'json', '--run', run)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        original = history.read_bytes()
+        events = lab.controls.history(run)
+        requested = {**events[0], 'sequence': len(events) + 1}
+        accepted = {**events[1], 'sequence': requested['sequence']}
+        encoded = json.dumps(requested).encode()
+        malformed = {
+            'partial JSON': b'{\n',
+            'partial final record': encoded[:-1],
+            'unterminated complete record': encoded,
+            'non-object': b'[]\n',
+            'only header': b'{"schema":2,"status":"requested","sequence":6}\n',
+            'duplicate key': encoded[:-1] + b', "kind": "steer"}\n',
+        }
+        for name, changes in (
+            ('unknown schema', {'schema': 1}),
+            ('wrong kind type', {'kind': ['steer']}),
+            ('unknown kind', {'kind': 'other'}),
+            ('unknown status', {'status': 'pending'}),
+            ('unknown field', {'note': 'legacy note'}),
+            ('wrong sequence', {'sequence': 1}),
+            ('bad timestamp', {'timestamp': 'yesterday'}),
+            ('bad identifier', {'id': ''}),
+            ('missing command kind', {'kind': None}),
+            ('bad hash', {'payload_digest': 'digest'}),
+            ('bad revision', {'expected_stage_revision': False}),
+            ('bad source', {'authorization_source': 'unknown'}),
+            ('status-specific required field', {'status': 'application_error'}),
+            ('status-specific forbidden field', {'host_applied': True}),
+            ('bad budget limits', {'kind': 'extend_budget', 'status': 'accepted',
+                                   'expected_stage_revision': 1, 'expected_budget_revision': 0,
+                                   'before': {'timeout_seconds': 600}, 'after': {'timeout_seconds': '700'}}),
+            ('bad observation status', {'status': 'observed', 'expected_stage_revision': 1,
+                                        'trusted': False, 'observation_digest': 'b' * 64, 'child_status': []}),
+            ('unresolved stage with a revision', {'stage_id': None, 'expected_stage_revision': 1}),
+            ('unresolved stage with a segment', {'stage_id': None, 'segment_id': requested['stage_id']}),
+            ('partial run identity', {'stage_id': None, 'attempt_id': None}),
+        ):
+            malformed[name] = (json.dumps({**requested, **changes}) + '\n').encode()
+        for status in ('rejected', 'application_error'):
+            failure = {**requested, 'status': status, 'reason_code': 'control_operation_failed'}
+            for key in ('id', 'intervention_id', 'kind', 'payload_digest'):
+                malformed[f'{status} without {key}'] = (json.dumps({**failure, key: None}) + '\n').encode()
+            aggregate = dict.fromkeys(('id', 'intervention_id', 'kind', 'segment_id', 'payload_digest',
+                                       'expected_stage_revision', 'expected_budget_revision'))
+            malformed[f'{status} with aggregate identities'] = (json.dumps({**failure, **aggregate}) + '\n').encode()
+        applied = {**accepted, 'status': 'applied', 'action': 'interrupt_signal', 'host_applied': True}
+        for name, changes in (
+            ('unconfirmed interrupt', {'host_applied': False}),
+            ('interrupt with continuation fields', {'successor_segment_id': requested['stage_id'],
+                                                    'session_sha256': 'c' * 64}),
+            ('continuation with interrupt fields', {'action': 'continuation_launch'}),
+        ):
+            malformed[name] = (json.dumps({**applied, **changes}) + '\n').encode()
+        for name, entry in malformed.items():
+            with self.subTest(record=name):
+                history.write_bytes(original + entry)
+                self.assert_refused('invalid-stage-control', run, '--run', run)
+
+    def test_controls_append_to_baseline_unresolved_stage_history(self):
+        from test_controls import prepare
+
+        # Captured from the earlier CLI for both commands, before and after
+        # creating identity.json, while no stage could be resolved.
+        original = (TESTS / 'fixtures' / 'intervention-unresolved-history.jsonl').read_bytes()
+        run = self.root / 'run'
+        run.mkdir()
+        last = json.loads(original.splitlines()[-1])
+        identity = {key: last[key] for key in ('run_id', 'attempt_id')}
+        lab.save(run / 'identity.json', {'schema': 2, **identity})
+        _, desc = prepare(self.root, limits={'max_turns': 10, 'timeout_seconds': 600, 'max_total_tokens': 1000})
+        history = run / 'interventions.jsonl'
+        history.write_bytes(original)
+        legacy = lab.controls.history(run)
+        self.assertEqual(len(legacy), 8)
+        for offset in range(0, len(legacy), 2):
+            requested, rejected = legacy[offset:offset + 2]
+            self.assertEqual((requested['status'], rejected['status']), ('requested', 'rejected'))
+            self.assertEqual(rejected['reason_code'], 'control_operation_failed')
+            self.assertEqual(requested['kind'], ('steer', 'extend_budget')[offset // 2 % 2])
+            for key in lab.controls.HISTORY_CONTEXT:
+                self.assertEqual(requested[key], rejected[key])
+            for key in ('run_id', 'attempt_id'):
+                self.assertEqual(requested[key], identity[key] if offset >= 4 else None)
+            for key in ('stage_id', 'segment_id', 'expected_stage_revision', 'expected_budget_revision'):
+                self.assertIsNone(requested[key])
+
+        expected = []
+        for output_format in ('text', 'json'):
+            for words in self.CONTROLS:
+                with self.subTest(command=words[0], format=output_format):
+                    done = self.command(words, output_format, '--run', run)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    expected.extend(('requested', 'accepted', 'queued') if words[0] == 'steer' else ('requested', 'queued'))
+        self.assertTrue(history.read_bytes().startswith(original))
+        appended = lab.controls.history(run)[len(legacy):]
+        self.assertEqual([row['status'] for row in appended], expected)
+        self.assertEqual([row['stage_id'] for row in appended], [desc['stage_id']] * len(expected))
+
+    def test_controls_append_to_historical_schema_two_records(self):
+        from test_controls import prepare
+
+        run, desc = prepare(self.root, limits={'max_turns': 10, 'timeout_seconds': 600, 'max_total_tokens': 1000})
+        history = run / 'interventions.jsonl'
+        # Independently encode the historical writer's schema, including the
+        # second-only timestamp and both shapes of observation.
+        context = {key: desc[key] for key in ('run_id', 'attempt_id', 'stage_id', 'segment_id')}
+        steer = {**context, 'id': '00000000-0000-4000-8000-000000000001',
+                 'intervention_id': '00000000-0000-4000-8000-000000000002', 'kind': 'steer',
+                 'payload_digest': 'a' * 64, 'expected_stage_revision': 1, 'expected_budget_revision': None}
+        budget = {**steer, 'id': '00000000-0000-4000-8000-000000000003',
+                  'intervention_id': '00000000-0000-4000-8000-000000000004',
+                  'kind': 'extend_budget', 'expected_budget_revision': 0}
+        limits = {'before': {'timeout_seconds': 60}, 'after': {'timeout_seconds': 120}}
+        patch = {**steer, 'id': '00000000-0000-4000-8000-000000000005',
+                 'intervention_id': '00000000-0000-4000-8000-000000000006', 'kind': 'patch'}
+        failed_patch = {**patch, 'stage_id': None, 'segment_id': None, 'expected_stage_revision': None}
+        summary = {**dict.fromkeys(steer), **context, 'segment_id': None, 'trusted': False, 'observations_left_out': 2}
+        events = [
+            ('requested', {**steer, 'expected_stage_revision': None}),
+            ('accepted', steer), ('queued', steer),
+            ('observed', {**steer, 'child_status': 'applied', 'observation_digest': 'b' * 64, 'trusted': False}),
+            ('observed', summary),
+            ('applied', {**steer, 'action': 'continuation_launch', 'session_sha256': 'c' * 64,
+                         'successor_segment_id': '00000000-0000-4000-8000-000000000007'}),
+            ('requested', {**budget, 'expected_stage_revision': None, 'expected_budget_revision': None}),
+            ('queued', budget), ('accepted', {**budget, **limits}),
+            ('applied', {**budget, **limits, 'budget_revision': 1, 'host_applied': True}),
+            ('observed', {**budget, 'child_status': 'applied', 'observation_digest': 'e' * 64,
+                          'child_budget_revision': 1, 'trusted': False}),
+            ('rejected', {**budget, 'reason_code': 'budget_rejected'}),
+            ('requested', failed_patch),
+            ('rejected', {**failed_patch, 'reason_code': 'control_operation_failed'}),
+            ('accepted', {**patch, 'patch_sha256': 'd' * 64}),
+            ('applied', {**patch, 'patch_sha256': 'd' * 64, 'host_applied': True}),
+            ('application_error', {**patch, 'expected_stage_revision': None, 'reason_code': 'control_operation_failed'}),
+        ]
+        original = ''.join(json.dumps({**record, 'schema': 2, 'sequence': sequence, 'status': status,
+                                       'timestamp': '2025-01-01T00:00:00+00:00',
+                                       'authorization_source': 'parent_cli'}) + '\n'
+                           for sequence, (status, record) in enumerate(events, 1)).encode()
+        history.write_bytes(original)
+        expected = []
+        for output_format in ('text', 'json'):
+            for words in self.CONTROLS:
+                with self.subTest(command=words[0], format=output_format):
+                    done = self.command(words, output_format, '--run', run)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    expected.extend(('requested', 'accepted', 'queued') if words[0] == 'steer' else ('requested', 'queued'))
+        self.assertTrue(history.read_bytes().startswith(original))
+        appended = lab.controls.history(run)[len(events):]
+        self.assertEqual([row['status'] for row in appended], expected)
+        self.assertEqual([row['sequence'] for row in appended], list(range(len(events) + 1, len(events) + len(expected) + 1)))
+
+    def test_controls_refuse_when_only_the_first_event_would_fit(self):
+        from test_controls import prepare
+
+        run, _ = prepare(self.root, limits={'max_turns': 10, 'timeout_seconds': 600, 'max_total_tokens': 1000})
+        for words in self.CONTROLS:
+            done = self.command(words, 'json', '--run', run)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        history = run / 'interventions.jsonl'
+        original = history.read_bytes()
+        # Leave room for one event but insufficient room for the whole command.
+        for limits in ((len(original.splitlines()) + 1, lab.controls.HISTORY_BYTES),
+                       (lab.controls.PARENT_EVENTS, len(original) + len(original.splitlines(keepends=True)[0]))):
+            with self.subTest(limits=limits):
+                self.assert_refused('invalid-stage-control', run, '--run', run, history_limits=limits)
+
+    @unittest.skipIf(os.getuid() == 0, 'file mode does not deny access to root')
+    def test_inaccessible_targets_are_refused_without_writes(self):
+        from test_controls import prepare
+
+        results = self.root / 'results'
+        results.mkdir()
+        run, _ = prepare(results)
+        (results / 'latest').symlink_to(run.name)
+        before = self.snapshot(results)
+        for path, mode, target in ((run, 0, ('--run', run)), (results, 0o100, ())):
+            original = path.stat().st_mode
+            path.chmod(mode)
+            try:
+                self.assert_refused('invalid-stage-control', results, *target)
+            finally:
+                path.chmod(original)
+            self.assertEqual(self.snapshot(results), before)
+
+    def test_malformed_targets_are_refused_without_writes(self):
+        from test_controls import prepare
+
+        results = self.root / 'results'
+        results.mkdir()
+        run, desc = prepare(results)
+        for path, content in ((run / 'stages' / desc['stage_id'] / 'state.json', '{}'),
+                              (run / 'active_stage.json', '{')):
+            original = path.read_bytes()
+            path.write_text(content)
+            before = self.snapshot(results)
+            self.assert_refused('invalid-stage-control', results, '--run', run)
+            self.assertEqual(self.snapshot(results), before)
+            path.write_bytes(original)
+        before = self.snapshot(results)
+        self.assert_refused('invalid-stage-control', results, '--run', self.root / 'afile')
+        self.assertEqual(self.snapshot(results), before)
+        self.assertEqual((self.root / 'afile').read_text(), 'x')
+
+    def test_implicit_stage_requires_a_supported_schema_and_stage_id(self):
+        from test_controls import prepare
+
+        results = self.root / 'results'
+        results.mkdir()
+        run, desc = prepare(results)
+        active = run / 'active_stage.json'
+        original = lab.controls.read(active)
+        for field, value in (('schema', None), ('schema', 2.0), ('schema', 1),
+                             ('stage_id', None), ('stage_id', desc['label'])):
+            with self.subTest(field=field, value=value):
+                lab.controls.atomic(active, {**original, field: value})
+                self.assert_refused('invalid-stage-control', results)
+                self.assert_refused('invalid-stage-control', results, '--run', run)
+
+    def test_incomplete_descriptor_and_invalid_lifecycle_leave_the_run_unchanged(self):
+        from test_controls import prepare
+
+        results = self.root / 'results'
+        results.mkdir()
+        run, desc = prepare(results)
+        stage = run / 'stages' / desc['stage_id']
+        descriptor = stage / 'descriptor.json'
+        state = stage / 'state.json'
+        lifecycle = lab.controls.read(state)
+        for field in ('kind', 'run_id', 'attempt_id'):
+            with self.subTest(missing_field=field):
+                lab.controls.atomic(descriptor, {k: v for k, v in desc.items() if k != field})
+                self.assert_refused('invalid-stage-control', results, '--run', run)
+        lab.controls.atomic(descriptor, desc)
+        for field, value in (('status', 'unknown'), ('revision', -1), ('segment_id', [])):
+            with self.subTest(field=field):
+                lab.controls.atomic(state, {**lifecycle, field: value})
+                self.assert_refused('invalid-stage-control', results, '--run', run)
+
+    def test_missing_stage_lock_does_not_get_created(self):
+        from test_controls import prepare
+
+        run, desc = prepare(self.root)
+        (run / 'stages' / desc['stage_id'] / 'lock').unlink()
+        self.assert_refused('invalid-stage-control', run, '--run', run)
+
+    def test_missing_or_malformed_budget_record_leaves_the_run_unchanged(self):
+        from test_controls import prepare
+
+        run, desc = prepare(self.root)
+        budget = lab.controls.budget_path(run, desc)
+        original = lab.controls.read(budget)
+        budget.unlink()
+        extend = self.CONTROLS[1:]
+        self.assert_refused('invalid-stage-control', run, '--run', run, commands=extend)
+        for value in ('{}', '{', json.dumps({**original, 'effective_limits': {'timeout_seconds': '30'}})):
+            with self.subTest(record=value):
+                budget.write_text(value)
+                self.assert_refused('invalid-stage-control', run, '--run', run, commands=extend)
+
+    @unittest.skipIf(os.getuid() == 0, 'file mode does not deny access to root')
+    def test_unreadable_budget_and_unwritable_steering_inbox_leave_the_run_unchanged(self):
+        from test_controls import prepare
+
+        run, desc = prepare(self.root)
+        history = run / 'interventions.jsonl'
+        history.touch()
+        before = self.snapshot(run)
+        for path, mode, commands in ((lab.controls.budget_path(run, desc), 0, self.CONTROLS[1:]),
+                                     (Path(desc['inbox']), 0o500, self.CONTROLS[:1]),
+                                     (history, 0, self.CONTROLS)):
+            original = path.stat().st_mode
+            path.chmod(mode)
+            try:
+                self.assert_refused('invalid-stage-control', run, '--run', run, commands=commands)
+            finally:
+                path.chmod(original)
+            self.assertEqual(self.snapshot(run), before)
+
+    def test_damaged_control_destinations_leave_the_run_unchanged(self):
+        from test_controls import prepare
+
+        run, desc = prepare(self.root)
+        stage = run / 'stages' / desc['stage_id']
+        inbox = Path(desc['inbox'])
+        inbox.rename(inbox.with_name('old-inbox'))
+        self.assert_refused('invalid-stage-control', run, '--run', run)
+        inbox.with_name('old-inbox').rename(inbox)
+        for path, commands in ((inbox / 'directives', self.CONTROLS[:1]),
+                               (stage / 'budget-requests', self.CONTROLS[1:]),
+                               (stage / 'budget-updates', self.CONTROLS[1:])):
+            with self.subTest(destination=path.name):
+                path.write_text('fixture')
+                self.assert_refused('invalid-stage-control', run, '--run', run, commands=commands)
+                path.unlink()
+
+    def test_an_active_run_queues_both_controls(self):
+        from test_controls import prepare
+
+        os.environ.pop('PI_LAB_RESULTS_DIR')
+        results = Path(lab.default_runs_dir())
+        results.mkdir(parents=True)
+        run, desc = prepare(results, limits={'max_turns': 10, 'timeout_seconds': 600, 'max_total_tokens': 1000})
+        relative_run = run.relative_to(self.root)
+        config = self.root / 'project' / 'defaults.json'
+        through_run = relative_run / '..'
+        config.write_text(json.dumps({'schema': 1, 'results_dir': str(Path('..') / through_run)}))
+        invalid = 'absent-directory/..'
+        other_config = config.with_name('other.json')
+        other_config.write_text(json.dumps({'schema': 1, 'results_dir': invalid}))
+        targets = (
+            ((), {}),
+            (('--results-dir', results), {}),
+            (('--results-dir', through_run, '--config', config), {'PI_LAB_RESULTS_DIR': invalid}),
+            (('--run', run), {}),
+            (('--run', relative_run / 'stages' / '..', '--stage', desc['label']), {}),
+            (('--config', other_config), {'PI_LAB_RESULTS_DIR': str(through_run)}),
+            (('--config', config), {}),
+            (('--config', config), {'PI_LAB_RESULTS_DIR': ''}),
+        )
+        for target, env in targets:
+            for output_format in ('text', 'json'):
+                for words in self.CONTROLS:
+                    with self.subTest(command=words[0], format=output_format, target=target, env=env):
+                        with mock.patch.dict(os.environ, env):
+                            done = self.command(words, output_format, *target)
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                        if output_format == 'json':
+                            self.assertEqual(done.stderr, '')
+                        queued = self.one(done.stdout, 'stdout')
+                        self.assertEqual((queued['status'], queued['stage_id']), ('queued', desc['stage_id']))
+                        folder = (Path(desc['inbox']) / 'directives' if words[0] == 'steer'
+                                  else run / 'stages' / desc['stage_id'] / 'budget-requests')
+                        record = lab.controls.read(folder / (queued['command_id'] + '.json'))
+                        self.assertEqual(record['stage_id'], desc['stage_id'])
+                        if words[0] == 'steer':
+                            self.assertEqual(record['message'], 'Continue')
+                        else:
+                            self.assertEqual(record['limits']['max_turns'], 12)
 
 
 if __name__ == '__main__':

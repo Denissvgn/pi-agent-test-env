@@ -29,7 +29,7 @@ def _listed(texts):
 
 def analyze(path: Path, model: str, required_tools: list[str], exit_code: int,
             completion_contract: str='settled', *, release, allow_retries=False,
-            allowed_tools=None, historical=False, provider_retries=0) -> dict:
+            allowed_tools=None, historical=False, provider_retries=0, requested_reply_cap=None) -> dict:
     """provider_retries is the endpoint's opt-in transient_retries budget (0 = disabled)."""
     if completion_contract not in ('settled','process-exit'):raise ValueError('Unknown completion contract')
     protocol=[];policy=[];counts={};assistants=[];failed_tools=[];succeeded={}
@@ -37,6 +37,7 @@ def analyze(path: Path, model: str, required_tools: list[str], exit_code: int,
     retry=False;will_retry=False;compaction=False;compaction_retry=False;summarization=False;queue=False
     declared={};started={};finished=set();turn_calls=set();last_assistant=None;header=None;retry_attempt=0;retry_max=None;truncated_tail=False
     repetition=RepetitionGuard();retry_starts=0;retried_errors=[]
+    scheduled_retry_missing_total=None;retry_replays=0;retry_unreported_totals=0
     def error(text):protocol.append(text)
     selected = None
     if completion_contract == 'process-exit':
@@ -68,6 +69,12 @@ def analyze(path: Path, model: str, required_tools: list[str], exit_code: int,
         elif kind=='agent_start':
             if agent or turn or message:error('Overlapping agent lifecycle')
             if ever_started and not (retry or will_retry or compaction_retry):error('New low-level run without pending continuation')
+            if provider_retries and (retry or will_retry):
+                if scheduled_retry_missing_total is not None:
+                    retry_replays+=1
+                    retry_unreported_totals+=scheduled_retry_missing_total
+                else:error('Provider retry run lacks a paired retry start')
+                scheduled_retry_missing_total=None
             agent=True;ever_started=True;will_retry=False;compaction_retry=False
         elif kind=='turn_start':
             if not agent or turn or message or compaction:error('Invalid turn_start ordering')
@@ -139,14 +146,24 @@ def analyze(path: Path, model: str, required_tools: list[str], exit_code: int,
             retry=True;will_retry=False;retry_starts+=1
             if provider_retries:
                 # Pi reports its configured maxRetries as maxAttempts; both must match the endpoint budget.
-                if type(maximum) is not int or maximum!=provider_retries or type(attempt) is not int or attempt>provider_retries:
+                if type(maximum) is not int or maximum!=provider_retries or type(attempt) is not int or retry_starts>provider_retries:
                     policy.append('Retry exceeds the endpoint transient_retries budget')
-                retried_errors.append(str(event.get('errorMessage',''))[:500])
+                detail=event.get('errorMessage')
+                if (scheduled_retry_missing_total is not None or not last_assistant or last_assistant.get('stopReason')!='error'
+                        or not isinstance(detail,str) or not detail.strip() or detail!=last_assistant.get('errorMessage')):
+                    error('Provider retry start lacks a matching failed assistant message')
+                else:
+                    scheduled_retry_missing_total=summarize([last_assistant])['categories']['total']['missing_messages']
+                    retried_errors.append(detail[:500])
             elif not allow_retries:policy.append('Retry disabled by invocation policy')
         elif kind=='auto_retry_end':
             if not retry or type(event.get('success')) is not bool:error('Unpaired retry completion')
+            if provider_retries and event.get('success') is True and (scheduled_retry_missing_total is not None or not last_assistant
+                    or last_assistant.get('stopReason')=='error'):
+                error('Provider retry completion lacks a matching replacement outcome')
             if event.get('success') is False:policy.append('Provider retries exhausted')
             if event.get('attempt')!=retry_attempt:error('Retry completion attempt mismatch')
+            scheduled_retry_missing_total=None
             retry=False;will_retry=False;retry_attempt=0;retry_max=None
         elif kind=='compaction_start':
             if compaction or agent or turn or message is not None:error('Invalid compaction start')
@@ -193,9 +210,9 @@ def analyze(path: Path, model: str, required_tools: list[str], exit_code: int,
     failures=[m.get('stopReason') for m in assistants if m.get('stopReason') in ('error','aborted','length')]
     retained=list(failures)
     if provider_retries:
-        # Each traced provider retry accounts for one failed (error) attempt it replaced.
-        for unused in range(min(retry_starts,retained.count('error'))):retained.remove('error')
-    if retained and not allow_retries:policy.append('Unsuccessful assistant messages retained')
+        # A schedule that never began cannot account for a failed response.
+        for unused in range(min(retry_replays,retained.count('error'))):retained.remove('error')
+    if retained and (not allow_retries or 'length' in retained):policy.append('Unsuccessful assistant messages retained')
     completion=not protocol and not policy
     clean=completion and not retained
     measurement=summarize(assistants)
@@ -203,6 +220,15 @@ def analyze(path: Path, model: str, required_tools: list[str], exit_code: int,
     total=measurement['categories']['total']['reported']
     conflict=any('identity' in e for e in policy);valid=not protocol
     protocol=_listed(protocol);policy=_listed(policy)
+    reply_details={}
+    if 'length' in failures:
+        reply_details['length_stop_output_tokens']=[
+            summarize([msg])['categories']['output']['reported']
+            for msg in assistants if msg.get('stopReason')=='length']
+        if type(requested_reply_cap) is int and requested_reply_cap>0:
+            reply_details['requested_reply_cap']=requested_reply_cap
+    if valid and final.get('stopReason')=='stop' and not text.strip():
+        reply_details['empty_final_reply']=True
     return {'schema':2,'protocol_valid':valid,'protocol_errors':protocol,'policy_errors':policy,
             'completion_verified':completion,'agent_invocation_verified':clean,
             'invocation_status':'verified' if clean else ('recovered' if completion and retained else 'invalid'),
@@ -210,9 +236,12 @@ def analyze(path: Path, model: str, required_tools: list[str], exit_code: int,
             'analysis_scope':'historical trace inspection' if historical else 'release-specific trace analysis; live qualification separate',
             'release_contract':release_contracts.identity(release) if selected else None,
             'unsuccessful_messages':failures,'session_id':identity.get('id'),
+            **reply_details,
             'session_cwd':identity.get('cwd'),'events':{kind[:TEXT]:counts[kind] for kind in [*list(counts)[:LISTED],*({'turn_start'}&set(counts))]},'assistant_responses':len(assistants),
             'successful_tools':{name[:TEXT]:count for name,count in succeeded.items()},'failed_tools':[name[:TEXT] for name in failed_tools],'tool_repetition':repetition.summary(),
             'provider_retries':{'allowed':provider_retries,'attempts':retry_starts,'retried_errors':retried_errors},
+            **({'provider_retry_replays':retry_replays,
+                'provider_retry_unreported_totals':retry_unreported_totals} if provider_retries else {}),
             'provider_reported_total_tokens':total,
             'usage_reported':total is not None,'usage':measurement,'response_ids':[m['responseId'][:TEXT] for m in assistants if isinstance(m.get('responseId'),str)],
             'final_text':text,'truncated_tail':truncated_tail,'identity_conflict':conflict,'identity_verified':bool(assistants) and not conflict}

@@ -238,10 +238,17 @@ model's context. [PI-1.5.2.md](PI-1.5.2.md#settings-and-profiles) and
 the classification differs there.
 
 Every attempt stays in the trace. `auto_retry_start` must report the endpoint
-budget as `maxAttempts`; each traced retry accounts for one failed attempt;
-exhausted retries and any other failed message still fail the stage. Stage
-evidence lists the attempts and their error text under `provider_retries`, and
-the run summary records the count per agent. A retried stage can still be
+budget as `maxAttempts`. The worker loads a trusted extension that enforces
+the same total across a process segment. It checks the next low-level run
+inside Pi before provider dispatch, independently of trace delivery. A retry
+accounts for a failed response once the replacement
+run begins. The trace retains scheduled retries and their error text under
+`provider_retries` and counts begun replacement runs under
+`provider_retry_replays`. The trace also counts replaced errors with unknown
+token totals. Those errors still leave the overall reported total unknown.
+Exhaustion, interruption and any other failed message
+still fail clean completion. The run summary records the schedule count per
+agent. A retried stage can still be
 `verified`, because the model never saw the failed attempt; filter on
 `provider_retries` when comparing cohorts. Indexed bindings reject
 `transient_retries`: their gateway cannot prove an abandoned upstream request has

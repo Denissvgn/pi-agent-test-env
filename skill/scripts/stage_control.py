@@ -43,6 +43,7 @@ _LOCK_RETRY_SECONDS = 0.02
 _lock_wait = contextvars.ContextVar('control_lock_wait', default=None)
 # (resolved run root, descriptor) of the intervention history held by history_lock().
 _history_held = contextvars.ContextVar('control_history_held', default=None)
+_history_writer_held = contextvars.ContextVar('control_history_writer_held', default=None)
 
 
 @contextmanager
@@ -96,16 +97,16 @@ def atomic(path, value, mode=0o600):
 RECORD_LIMIT = 1024 * 1024
 
 @registry_diagnostics.observed('record_read')
-def read(path):
+def read(path, *, limit_bytes=False):
     path = Path(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd) as f:
+    with os.fdopen(fd, 'rb' if limit_bytes else 'r') as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
             raise ControlError('Record is not a regular file', 'symlink-refused')
         data = f.read(RECORD_LIMIT + 1)
     if len(data) > RECORD_LIMIT:
         raise ControlError('Record exceeds limit')
-    return json.loads(data)
+    return json.loads(data.decode('utf-8') if limit_bytes else data)
 
 def valid_id(value):
     try:
@@ -114,9 +115,10 @@ def valid_id(value):
         return False
 
 @contextmanager
-def lock(runroot, stage_id=None):
+def lock(runroot, stage_id=None, *, create=True):
     path = Path(runroot) / (('stages/' + stage_id + '/lock') if stage_id else 'control.lock')
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    flags = os.O_RDWR | os.O_NOFOLLOW
+    fd = os.open(path, flags | (os.O_CREAT if create else 0), 0o600)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_nlink != 1:
             raise ControlError('Unsafe control lock', 'symlink-refused')
@@ -320,31 +322,27 @@ def process_budget_requests(runroot,desc,closing=False,native_control=None):
             response={'schema':2,'id':request.get('id'),'stage_id':desc['stage_id'],
                       'status':'rejected' if reason else 'applied','reason':reason,
                       'before':dict(budget['effective_limits']),'updated_at':now()}
-            # The history lock is taken before the first event and held until the
-            # response and its last event exist. A busy history (LockBusy under
-            # bounded_locks) therefore leaves this request untouched and it is
-            # processed whole on a later pass: never an applied response whose
-            # applied event a retry would skip.
-            native=False
-            with history_lock(runroot):
-                if not reason and not requested(runroot,request):reason='Missing parent intervention request'
-                response['reason']=reason;response['status']='rejected' if reason else 'applied'
-                if reason:
-                    if request.get('intervention_id'):audit(runroot,request,'rejected',reason_code='budget_rejected')
-                    atomic(responses/path.name,response)
-                    continue
-                audit(runroot,request,'accepted',before=response['before'],after=request['limits'])
-                native=bool(set(values) & set(NATIVE_LIMIT_MAX))
-                if native:
-                    # Only a retained, explicitly requested parent command may
-                    # grow helper authority. Failure is uncertain: stop the
-                    # supervisor instead of applying/retrying a local-only cap.
+            # Keep competing writers out across both phases of an extension.
+            # The helper can still read the accepted event between those phases.
+            with _history_writer_lock(runroot):
+                with history_lock(runroot):
+                    if not reason and not requested(runroot,request):reason='Missing parent intervention request'
+                    response['reason']=reason;response['status']='rejected' if reason else 'applied'
+                    if reason:
+                        if request.get('intervention_id'):audit(runroot,request,'rejected',reason_code='budget_rejected')
+                        atomic(responses/path.name,response)
+                        continue
+                    accepted={'before':response['before'],'after':dict(values)}
+                    applied={**accepted,'budget_revision':budget['revision']+1,'host_applied':True}
+                    check_history_append(runroot, [[(request,'accepted',accepted), (request,'applied',applied)]])
+                    audit(runroot,request,'accepted',**accepted)
+                    native=bool(set(values) & set(NATIVE_LIMIT_MAX))
+                    if not native:
+                        _commit_budget_update(runroot,desc,budget,request,response,responses/path.name,applied)
+                        continue
                     atomic(responses/path.name,{**response,'status':'applying','helper_applied':'unverified'})
-                else:
-                    _commit_budget_update(runroot,desc,budget,request,values,response,responses/path.name)
-            if native:
-                # The helper extension is answered by a process that reads this
-                # history itself (the parallel engine), so it runs unlocked.
+                # The helper answers by reading the history. Keep the writer
+                # lock, and release the ledger's exclusive lock during the call.
                 try:
                     budget['native_tool_budget']=native_control.extend(
                         command_id=request['id'], max_tool_calls=values['max_tool_calls'],
@@ -353,10 +351,8 @@ def process_budget_requests(runroot,desc,closing=False,native_control=None):
                     _native_unconfirmed(runroot,desc,budget,response,responses/path.name)
                 try:
                     with history_lock(runroot):
-                        _commit_budget_update(runroot,desc,budget,request,values,response,responses/path.name)
+                        _commit_budget_update(runroot,desc,budget,request,response,responses/path.name,applied)
                 except LockBusy:
-                    # The host record of an applied extension cannot be completed:
-                    # the existing fail-closed outcome of an unconfirmed update.
                     _native_unconfirmed(runroot,desc,budget,response,responses/path.name)
         if closing:
             budget['phase']='stopped';atomic(budget_path(runroot,desc),budget)
@@ -366,20 +362,15 @@ def process_budget_requests(runroot,desc,closing=False,native_control=None):
     return budget
 
 
-def _commit_budget_update(runroot,desc,budget,request,values,response,target):
-    """Apply an accepted request: budget, view, response, then its applied event.
-
-    Called under the stage lock and history_lock(), so the published applied
-    response and its applied event exist together or not at all.
-    """
-    budget['effective_limits']=values;budget['revision']+=1
-    budget['deadline_host_monotonic']=budget['started_host_monotonic']+values['timeout_seconds']
+def _commit_budget_update(runroot,desc,budget,request,response,target,applied):
+    """Apply the accepted limits and record the result before publishing the response."""
+    budget['effective_limits']=applied['after']
+    budget['revision']=applied['budget_revision']
+    budget['deadline_host_monotonic']=budget['started_host_monotonic']+applied['after']['timeout_seconds']
     atomic(budget_path(runroot,desc),budget)
     publish_budget(runroot,desc,budget,request['id'])
-    response.update(budget_revision=budget['revision'],after=dict(values),host_applied=True,
-                    worker_applied='unverified')
-    atomic(target,response)
-    audit(runroot,request,'applied',before=response['before'],after=values,budget_revision=budget['revision'],host_applied=True)
+    audit(runroot,request,'applied',**applied)
+    atomic(target,{**response,**applied,'worker_applied':'unverified'})
 
 
 def _native_unconfirmed(runroot,desc,budget,response,target):
@@ -420,6 +411,140 @@ def settle_budget_without_lock(runroot,desc,closing=False,native_control=None):
 PARENT_EVENTS=10000
 HISTORY_BYTES=32*1024*1024
 CHILD_STATUSES=('active','observed','applied','rejected','unknown')
+HISTORY_CONTEXT=('intervention_id','id','run_id','attempt_id','stage_id','segment_id',
+                 'kind','payload_digest','expected_stage_revision','expected_budget_revision')
+HISTORY_FIELDS=frozenset((*HISTORY_CONTEXT,'schema','sequence','status','timestamp','authorization_source'))
+
+# Extra fields emitted by each command event. Failures, observations and
+# applied steering have distinct variants selected below.
+COMMAND_EVENT_FIELDS={
+    'steer': {'requested': (), 'accepted': (), 'queued': ()},
+    'extend_budget': {'requested': (), 'queued': (), 'accepted': ('before','after'),
+                      'applied': ('before','after','budget_revision','host_applied')},
+    'patch': {'requested': (), 'accepted': ('patch_sha256',),
+              'applied': ('patch_sha256','host_applied')},
+}
+HISTORY_LIMITS={**LIMIT_MAX, **NATIVE_LIMIT_MAX}
+
+
+def _revision(value):
+    return type(value) is int and value>=0
+
+
+def _digest(value):
+    return isinstance(value,str) and len(value)==64 and all(char in '0123456789abcdef' for char in value)
+
+
+def _utc_timestamp(value):
+    if not isinstance(value,str) or len(value) not in (25,32):
+        return False
+    try:
+        timestamp=dt.datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    precision='seconds' if len(value)==25 else 'microseconds'
+    return timestamp.tzinfo==dt.timezone.utc and timestamp.isoformat(timespec=precision)==value
+
+
+def _budget_limits(value):
+    return (isinstance(value,dict) and 'timeout_seconds' in value
+            and all(key in HISTORY_LIMITS and type(limit) is int and 0<limit<=HISTORY_LIMITS[key]
+                    for key,limit in value.items()))
+
+
+def _event_fields(event):
+    kind,status=event['kind'],event['status']
+    if kind is not None and status in ('rejected','application_error'):
+        reason=event.get('reason_code')
+        if reason=='control_operation_failed' or (status=='rejected' and kind=='extend_budget' and reason=='budget_rejected'):
+            return ('reason_code',)
+    if kind=='steer' and status=='applied':
+        if event.get('action')=='interrupt_signal':
+            return ('action','host_applied')
+        if event.get('action')=='continuation_launch':
+            return ('action','successor_segment_id','session_sha256')
+    if status=='observed' and event.get('trusted') is False:
+        if kind is None:
+            count=event.get('observations_left_out')
+            if _revision(count) and count>0:
+                return ('trusted','observations_left_out')
+        elif event.get('child_status') in CHILD_STATUSES and _digest(event.get('observation_digest')):
+            fields=('trusted','child_status','observation_digest')
+            if 'child_budget_revision' not in event:
+                return fields
+            revision=event['child_budget_revision']
+            if _revision(revision) and revision<=10000:
+                return (*fields,'child_budget_revision')
+    return COMMAND_EVENT_FIELDS.get(kind,{}).get(status)
+
+
+def _valid_event(event,sequence):
+    if (not isinstance(event,dict) or not HISTORY_FIELDS<=event.keys()
+            or type(event['schema']) is not int or event['schema']!=SCHEMA
+            or type(event['sequence']) is not int or event['sequence']!=sequence
+            or event['authorization_source']!='parent_cli' or not _utc_timestamp(event['timestamp'])):
+        return False
+    kind,status=event['kind'],event['status']
+    if not (kind is None or isinstance(kind,str) and kind in COMMAND_EVENT_FIELDS) or not isinstance(status,str):
+        return False
+    fields=_event_fields(event)
+    if fields is None or event.keys()-HISTORY_FIELDS!=set(fields):
+        return False
+    if kind is None:
+        return (all(valid_id(event[key]) for key in ('run_id','attempt_id','stage_id'))
+                and all(event[key] is None for key in ('id','intervention_id','segment_id','payload_digest',
+                                                       'expected_stage_revision','expected_budget_revision')))
+    if not (all(valid_id(event[key]) for key in ('id','intervention_id')) and _digest(event['payload_digest'])):
+        return False
+    if event['segment_id'] is not None and not valid_id(event['segment_id']):
+        return False
+    # Older CLI requests and rejections could precede stage resolution. The
+    # fallback copied the run identity if present and left other fields unset.
+    if event['stage_id'] is None:
+        unresolved=(status=='requested' or
+                    (status=='rejected' and event.get('reason_code')=='control_operation_failed'))
+        run_identity=(event['run_id'],event['attempt_id'])
+        return (unresolved and (all(map(valid_id,run_identity)) or run_identity==(None,None))
+                and all(event[key] is None for key in ('segment_id','expected_stage_revision',
+                                                      'expected_budget_revision')))
+    # CLI request and failure records can precede command normalization.
+    early=status=='requested' or event.get('reason_code')=='control_operation_failed'
+    if not all(valid_id(event[key]) for key in ('run_id','attempt_id','stage_id')):
+        return False
+    stage_revision=event['expected_stage_revision']
+    budget_revision=event['expected_budget_revision']
+    if not (_revision(stage_revision) or early and stage_revision is None):
+        return False
+    if kind=='extend_budget':
+        if not (_revision(budget_revision) or early and budget_revision is None):
+            return False
+    elif budget_revision is not None:
+        return False
+    if 'patch_sha256' in event and not _digest(event['patch_sha256']):
+        return False
+    if 'host_applied' in event and event['host_applied'] is not True:
+        return False
+    if 'before' in event:
+        before,after=event['before'],event['after']
+        if not (_budget_limits(before) and _budget_limits(after) and before.keys()==after.keys()):
+            return False
+    if 'budget_revision' in event and (not _revision(event['budget_revision'])
+                                       or event['budget_revision']!=budget_revision+1):
+        return False
+    if event.get('action')=='continuation_launch':
+        return valid_id(event['successor_segment_id']) and _digest(event['session_sha256'])
+    return True
+
+
+def _invalid_constant(value):
+    raise ValueError(f'Unsupported JSON constant: {value}')
+
+
+def _unique_fields(pairs):
+    result=dict(pairs)
+    if len(result)!=len(pairs):
+        raise ValueError('Duplicate intervention field')
+    return result
 
 
 def _history_fd(fd):
@@ -430,8 +555,21 @@ def _history_fd(fd):
         if not chunk:break
         chunks.append(chunk);remaining-=len(chunk)
     data=b''.join(chunks)
-    if len(data)>HISTORY_BYTES:raise ControlError('Intervention history limit exceeded')
-    return [json.loads(line) for line in data.splitlines() if line.strip()]
+    if len(data)>HISTORY_BYTES:
+        raise ControlError('Intervention history limit exceeded', 'invalid-stage-control')
+    if data and not data.endswith(b'\n'):
+        raise ControlError('Intervention history has an incomplete final line', 'invalid-stage-control')
+    records=[]
+    for number,line in enumerate(data.split(b'\n'),1):
+        if not line.strip():continue
+        try:
+            record=json.loads(line.decode('utf-8'),parse_constant=_invalid_constant,object_pairs_hook=_unique_fields)
+        except (ValueError,RecursionError) as exc:
+            raise ControlError(f'Invalid intervention history JSON at line {number}', 'invalid-stage-control') from exc
+        if not _valid_event(record,len(records)+1):
+            raise ControlError(f'Unsupported intervention history record at line {number}', 'invalid-stage-control')
+        records.append(record)
+    return records
 
 
 def _held_history(runroot):
@@ -440,32 +578,44 @@ def _held_history(runroot):
 
 
 @contextmanager
-def history_lock(runroot):
-    """Hold the intervention history exclusively across a multi-event commit.
+def _history_writer_lock(runroot):
+    """Serialize writers on the run directory while allowing ledger reads."""
+    root=Path(runroot).resolve()
+    if _history_writer_held.get()==root:
+        yield
+        return
+    fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        _flock(fd,fcntl.LOCK_EX)
+        token=_history_writer_held.set(root)
+        try:
+            yield
+        finally:
+            _history_writer_held.reset(token)
+    finally:
+        os.close(fd)
 
-    audit() and history() in this context use the held descriptor, so a commit
-    that must append several events (accepted, then applied) takes the lock
-    once, before it publishes anything. Under bounded_locks() a busy history
-    raises LockBusy here, while nothing of the commit exists yet. Nesting is
-    reentrant. The lock is per open file, so it is never held across a call
-    that another process answers by reading the history itself.
-    """
+
+@contextmanager
+def history_lock(runroot):
+    """Hold the intervention ledger exclusively across a multi-event write."""
     key=str(Path(runroot).resolve())
     held=_history_held.get()
     if held is not None and held[0]==key:
         yield
         return
-    fd=os.open(Path(runroot)/'interventions.jsonl',os.O_RDWR|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_nlink!=1:raise ControlError('Unsafe intervention history', 'symlink-refused')
-        _flock(fd,fcntl.LOCK_EX)
-        token=_history_held.set((key,fd))
+    with _history_writer_lock(key):
+        fd=os.open(Path(key)/'interventions.jsonl',os.O_RDWR|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
         try:
-            yield
+            if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_nlink!=1:raise ControlError('Unsafe intervention history', 'symlink-refused')
+            _flock(fd,fcntl.LOCK_EX)
+            token=_history_held.set((key,fd))
+            try:
+                yield
+            finally:
+                _history_held.reset(token)
         finally:
-            _history_held.reset(token)
-    finally:
-        os.close(fd)
+            os.close(fd)
 
 
 def history(runroot):
@@ -483,26 +633,16 @@ def history(runroot):
 
 def audit(runroot,context,status,**details):
     """Append and fsync parent events. Only sanitized identifiers/hashes/numbers."""
-    held=_held_history(runroot)
-    if held is not None:return _append_event(held,runroot,context,status,details)
-    path=Path(runroot)/'interventions.jsonl'
-    fd=os.open(path,os.O_RDWR|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_nlink!=1:raise ControlError('Unsafe intervention history', 'symlink-refused')
-        _flock(fd,fcntl.LOCK_EX)
-        return _append_event(fd,runroot,context,status,details)
-    finally:os.close(fd)
+    with history_lock(runroot):
+        return _append_event(_held_history(runroot),runroot,context,status,details)
 
 
 def _append_event(fd,runroot,context,status,details):
-    """Append one event on an exclusively locked history descriptor."""
+    """Validate existing records and append one event under the same exclusive lock."""
     records=_history_fd(fd)
-    if status!='observed' and sum(e.get('status')!='observed' for e in records)>=PARENT_EVENTS:
-        raise ControlError('Intervention event limit exceeded')
-    event={k:context.get(k) for k in ('intervention_id','id','run_id','attempt_id','stage_id','segment_id','kind','payload_digest','expected_stage_revision','expected_budget_revision')}
-    event.update(schema=2,sequence=len(records)+1,status=status,timestamp=now(),
-                 authorization_source='parent_cli',**details)
-    encoded=(json.dumps(event,ensure_ascii=False)+'\n').encode()
+    event=_history_event(len(records)+1,context,status,details)
+    encoded=_encode_event(event)
+    _check_history_capacity(fd,records,int(status!='observed'),len(encoded))
     view=memoryview(encoded)
     while view:
         written=os.write(fd,view)
@@ -513,6 +653,37 @@ def _append_event(fd,runroot,context,status,details):
     try:os.fsync(directory_fd)
     finally:os.close(directory_fd)
     return event
+
+
+def _history_event(sequence,context,status,details):
+    event={key:context.get(key) for key in HISTORY_CONTEXT}
+    event.update(schema=SCHEMA,sequence=sequence,status=status,
+                 timestamp=dt.datetime.now(dt.timezone.utc).isoformat(timespec='microseconds'),
+                 authorization_source='parent_cli',**details)
+    if not _valid_event(event,sequence):
+        raise ControlError('Unsupported new intervention history record', 'invalid-stage-control')
+    return event
+
+
+def _encode_event(event):
+    return (json.dumps(event,ensure_ascii=False)+'\n').encode()
+
+
+def _check_history_capacity(fd,records,count,byte_count):
+    if count and sum(e['status']!='observed' for e in records)+count>PARENT_EVENTS:
+        raise ControlError('Intervention event limit exceeded', 'invalid-stage-control')
+    if os.fstat(fd).st_size+byte_count>HISTORY_BYTES:
+        raise ControlError('Intervention append exceeds history byte limit', 'invalid-stage-control')
+
+
+def check_history_append(runroot,paths):
+    """Check possible append paths under the caller's history lock."""
+    fd=_held_history(runroot)
+    records=_history_fd(fd)
+    for path in paths:
+        byte_count=sum(len(_encode_event(_history_event(sequence,context,status,details)))
+                       for sequence,(context,status,details) in enumerate(path,len(records)+1))
+        _check_history_capacity(fd,records,len(path),byte_count)
 
 
 def requested(runroot,record):

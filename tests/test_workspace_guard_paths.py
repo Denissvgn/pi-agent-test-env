@@ -10,6 +10,8 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -103,7 +105,7 @@ fs.statSync = (name, ...options) => name === outbox || links[name]?.startsWith(o
 """
 
 
-def judged(commands, cwd, links={}):
+def judged(commands, cwd, links={}, **environment):
     """Which of these shell commands the guard blocks."""
     return node(f"""{container(links)}
 const {{ default: register }} = await import('{GUARD.as_uri()}');
@@ -111,7 +113,7 @@ let handler;
 register({{ on(event, given) {{ if (event === 'tool_call') handler = given; }} }});
 console.log(JSON.stringify({json.dumps(commands)}.map((command) =>
   handler({{ toolName: 'bash', input: {{ command }} }}, {{ cwd: {json.dumps(cwd)} }})?.block === true)));
-""")
+""", **environment)
 
 
 def node(script, **environment):
@@ -277,6 +279,115 @@ const answers = [isWritablePath(path, '/workspace'), handler({{ toolName: 'bash'
 console.log(JSON.stringify([...answers, steps < 100]));
 """)
         self.assertEqual(steps, [False, True, True])
+
+
+class PythonFileTests(unittest.TestCase):
+    @staticmethod
+    def inline(code):
+        return 'python3 -c ' + shlex.quote(code)
+
+    @staticmethod
+    def snapshot(directory):
+        return (
+            stat.S_IMODE(directory.stat().st_mode),
+            {p.name: (p.read_bytes(), stat.S_IMODE(p.stat().st_mode)) for p in directory.iterdir()},
+        )
+
+    def test_reads_and_writes_only_the_selected_output(self):
+        with workspace(()) as places:
+            protected = Path(places['out'])
+            source = protected / 'a.txt'
+            source.chmod(0o444)
+            before = self.snapshot(protected)
+            output = Path(places['tmp'])
+            cd = 'cd ' + shlex.quote(str(protected)) + ' && '
+            commands = [
+                self.inline(f'print(open("{source}").read())'),
+                self.inline(f'open("copy.txt", "w").write(open("{source}", "r").read())'),
+                "python3 -I - <<'PY'\nfrom pathlib import Path\n"
+                f'Path("here.txt").write_text(Path("{source}").read_text(encoding="utf-8"))\nPY',
+                cd + self.inline('print(open("a.txt").read())'),
+                cd + self.inline('print(open("a.txt").read())') + ' > ' + shlex.quote(str(output / 'stdout.txt')),
+                cd + "python3 -I - <<'PY'\nfrom pathlib import Path\n"
+                'data = Path("a.txt").read_bytes()\n'
+                f'Path("{output / "copy.bin"}").write_bytes(data)\nPY',
+            ]
+            answers = judged(commands, str(output), {str(protected): '/opt/fixture'}, TMPDIR=str(output))
+            for command, blocked, stdout in zip(commands, answers, ['text\n', '', '', 'text\n', '', ''], strict=True):
+                with self.subTest(command=command):
+                    self.assertFalse(blocked)
+                    done = subprocess.run(['bash', '--noprofile', '--norc', '-c', command], cwd=output,
+                                          env={'PATH': os.environ['PATH']}, capture_output=True, text=True, timeout=15)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual(done.stdout, stdout)
+            self.assertEqual({p.name: p.read_bytes() for p in output.iterdir()},
+                             {'copy.txt': b'text', 'here.txt': b'text', 'stdout.txt': b'text\n', 'copy.bin': b'text'})
+            self.assertEqual(self.snapshot(protected), before)
+
+    def test_refuses_protected_and_ambiguous_destinations(self):
+        with workspace(()) as places:
+            protected = Path(places['out'])
+            source = protected / 'a.txt'
+            source.chmod(0o444)
+            before = self.snapshot(protected)
+            output = Path(places['tmp'])
+            cd = 'cd ' + shlex.quote(str(protected)) + ' && '
+            read = self.inline('print(open("a.txt").read())')
+            commands = [
+                self.inline(f'open("{source}", "w").write(open("{source}").read())'),
+                self.inline(f'open("{places["work"]}/copy.txt", "w").write(open("{source}").read())'),
+                self.inline(f'from pathlib import Path; Path("copy.txt").write_text(Path("{source}").read_text())'),
+                cd + self.inline('open("copy.txt", "w").write(open("a.txt").read())'),
+                cd + self.inline('destination = "copy.txt"; open(destination, "w").write(open("a.txt").read())'),
+                cd + read + ' > copy.txt',
+                cd + read + ' >> ' + shlex.quote(str(source)),
+                cd + read + ' && touch copy.txt',
+                cd + "python3 - <<PY\nprint(open('a.txt').read())\nPY",
+                cd + self.inline('from pathlib import Path; print(Path("a.txt").read_text())'),
+            ]
+            answers = judged(commands, str(output), {str(protected): '/opt/fixture'}, TMPDIR=str(output))
+            for command, blocked in zip(commands, answers, strict=True):
+                with self.subTest(command=command):
+                    self.assertTrue(blocked)
+            self.assertEqual(self.snapshot(protected), before)
+            self.assertEqual(list(output.iterdir()), [])
+
+    def test_output_containment_resolves_links_before_parent_components(self):
+        with workspace(()) as places:
+            protected = Path(places['out'])
+            source = protected / 'a.txt'
+            source.chmod(0o444)
+            before = self.snapshot(protected)
+            output = Path(places['tmp'])
+            outside = Path(places['work']) / 'src'
+            sentinel = outside / 'a.txt'
+            before_outside = (sentinel.read_bytes(), stat.S_IMODE(sentinel.stat().st_mode))
+            (outside / 'nested').mkdir()
+            (output / 'nested').mkdir()
+            (output / 'local').symlink_to('nested')
+            (output / 'elsewhere').symlink_to(outside / 'nested')
+            links = {
+                str(protected): '/opt/fixture',
+                '/workspace/local': '/workspace/nested',
+                '/workspace/elsewhere': str(outside / 'nested'),
+            }
+            read = f'open("{source}").read()'
+            for root in (str(output), '/workspace'):
+                cases = []
+                for alias, blocked in (('local', False), ('elsewhere', True)):
+                    relative = f'{alias}/../a.txt'
+                    for target in (relative, f'{root}/{relative}'):
+                        cases.extend([
+                            (self.inline(f'open("{target}", "w").write({read})'), blocked),
+                            (self.inline(f'print({read})') + ' > ' + shlex.quote(target), blocked),
+                        ])
+                # Check the decision only. No shell opens these destinations.
+                answers = judged([command for command, _ in cases], root, links, TMPDIR=str(output))
+                for (command, blocked), answer in zip(cases, answers, strict=True):
+                    with self.subTest(root=root, command=command):
+                        self.assertEqual(answer, blocked)
+            self.assertEqual(self.snapshot(protected), before)
+            self.assertEqual((sentinel.read_bytes(), stat.S_IMODE(sentinel.stat().st_mode)), before_outside)
 
 
 if __name__ == '__main__':

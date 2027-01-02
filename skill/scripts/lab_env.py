@@ -34,13 +34,19 @@ import input_rules
 import key_rules
 import no_redirects
 import pi_contract
+from reasons import remedy
 import untrusted
 
 SESSION_RE = re.compile(r'[A-Za-z0-9_.-]{1,64}')
 SESSION_TTL_SECONDS = 7 * 24 * 3600
 EXIT_NO_ENV, EXIT_NEEDS_CONFIRM, EXIT_BROKEN = 10, 11, 12
 DUMMY_KEY = 'local-no-auth'
-REPLY_CAP = 4096  # the largest reply cap that `env save` chooses by itself
+LARGE_CONTEXT_MIN = 32768
+LARGE_REPLY_CAP = 10240
+SMALL_REPLY_CAP_MAX = 4096
+SMALL_REPLY_CAP_RULE = f'the smaller of {SMALL_REPLY_CAP_MAX} and one eighth of the context window (rounded down)'
+DEFAULT_REPLY_LIMIT_HELP = (f'{LARGE_REPLY_CAP} tokens for a context window of at least {LARGE_CONTEXT_MIN} tokens, '
+                            f'otherwise {SMALL_REPLY_CAP_RULE}')
 # No address here: the printer of quickstart hides every URL, and would hide the one to use.
 LOOPBACK_ADVICE = ('Inside Docker this address is the container. In --base-url write host.docker.internal in place of its '
                    'host name, and keep this address as --host-base-url.')
@@ -613,8 +619,8 @@ def add_parser(sub) -> None:
                     help='Declare the model context window in tokens (default: the context that the server reports for the model). '
                          'Required when the server reports none and with --no-verify.')
     sv.add_argument('--max-tokens', type=int,
-                    help='Declare the maximum output tokens per response '
-                         f'(default: the smaller of {REPLY_CAP} and one eighth of the context window)')
+                    help='Declare the maximum output tokens per response (default: unset). '
+                         f'If omitted, the saved reply cap is {DEFAULT_REPLY_LIMIT_HELP}.')
     sv.add_argument('--image-input', action='store_true',
                     help='Declare support for text and image input across the full path (default: text only)')
     sv.add_argument('--reasoning', action='store_true',
@@ -773,12 +779,15 @@ def default_limits(args, endpoint: dict, store) -> dict:
         context, source = (None, '') if args.no_verify else discovered_context(endpoint, store)
         if context is None:
             why = 'it is not asked with --no-verify' if args.no_verify else 'the server does not report it'
-            raise EnvError(f'The context window of the model {endpoint["model"]} is unknown: {why}. Declare it with --context-window, '
-                           'and the reply cap with --max-tokens', 'invalid-input', 'context-unknown')
+            raise EnvError(f'The context window of the model {endpoint["model"]} is unknown: {why}.',
+                           'invalid-input', 'context-unknown', remedy('context-unknown'))
         chosen['context_window'] = {'value': context, 'source': source}
     if args.max_tokens is None:
-        chosen['max_tokens'] = {'value': min(REPLY_CAP, context // 8),
-                                'source': f'the smaller of {REPLY_CAP} and one eighth of the context window'}
+        if context >= LARGE_CONTEXT_MIN:
+            chosen['max_tokens'] = {'value': LARGE_REPLY_CAP,
+                                    'source': f'default for a context window of at least {LARGE_CONTEXT_MIN} tokens'}
+        else:
+            chosen['max_tokens'] = {'value': min(SMALL_REPLY_CAP_MAX, context // 8), 'source': SMALL_REPLY_CAP_RULE}
     return chosen
 
 

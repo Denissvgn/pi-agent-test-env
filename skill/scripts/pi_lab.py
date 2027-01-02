@@ -49,10 +49,12 @@ import ownership_registry
 import browser_security
 import pr_review_gate
 import lab_env
+import container_route
 import stage_control as controls
 import input_rules
 import workspace_patch
 import outcomes
+import reply_diagnostics
 import reasons
 import run_store
 import scoring
@@ -71,7 +73,7 @@ import pi_contract
 import release_contracts
 import untrusted
 from untrusted import json_text, printable, printable_command, printable_line, printable_lines, shell_quote
-from diagnostics import ENVIRONMENT_STATE_CODES, LabError, classify_docker_error, failure_text, first_line, remedy
+from diagnostics import ContainerStartError, ENVIRONMENT_STATE_CODES, LabError, classify_docker_error, failure_text, first_line, remedy
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'runtime'
@@ -435,13 +437,51 @@ def note_control_lock_busy(result):
     if 'control_lock_busy' not in warnings:result['control_warnings']=[*warnings,'control_lock_busy']
 
 
+def docker_launch_arguments(argv, logdir):
+    """Docker writes this host-only ID after creation and before starting the container."""
+    return [*argv[:2], '--cidfile', str(logdir / 'container.cid'), *argv[2:]]
+
+
+def observe_container_start(result, logdir, code):
+    """Observe whether the container started before removing it."""
+    state = result.get('container_state', {})
+    never_started = state.get('StartedAt') == '0001-01-01T00:00:00Z' and not state.get('OOMKilled')
+    if never_started:
+        result['started'] = False
+    if code is None or any(result.get(key) for key in
+            ('cancelled', 'timed_out', 'log_limit_exceeded', 'interrupts_applied', *outcomes.SUPERVISOR_FAULTS)):
+        return
+    if never_started:
+        result.update(launch_failure='docker-error', launch_evidence='container-never-started', docker_exit_code=code)
+        return
+    # Without the engine's start time, use the reserved CLI exits and ID receipt together.
+    if state or code not in (125, 126, 127):
+        return
+    try:
+        if (logdir / 'container.cid').stat().st_size:
+            return
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return
+    detail = ''
+    with contextlib.suppress(OSError):
+        with (logdir / 'stderr.log').open(errors='replace') as stream:
+            detail = stream.read(8192)
+    reason = 'docker-too-old' if 'bind-recursive' in detail else classify_docker_error(detail)
+    result.update(started=False, launch_failure=reason, launch_evidence='container-id-not-issued', docker_exit_code=code)
+
+
 def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
                secret: str = '', max_bytes: int = 64 * 1024 * 1024, stage=None, keep_budget=False, resume_budget=False,
                application_secrets=None, redaction_secrets=(), native_control=None) -> dict:
     """Drain both pipes continuously. Bound wall time/log size; remove the container on all exits."""
     logdir.mkdir(parents=True, exist_ok=True)
+    docker_run = argv[:2] == ['docker', 'run']
     registry=ownership_registry.CURRENT.get();launch=None
-    if registry is not None and argv[:2]==['docker','run']:
+    if docker_run:
+        argv = docker_launch_arguments(argv, logdir)
+    if registry is not None and docker_run:
         launch,argv=registry.intent(argv,name,binding={'stage_id':stage[1]['stage_id'],'segment_id':controls.read(stage[0]/'stages'/stage[1]['stage_id']/'state.json').get('segment_id')} if stage else None)
     save(logdir / 'command.json', {'argv': argv, 'api_key_inherited': bool(secret), 'started_at': now()})
     application_secrets = application_secrets or {}
@@ -460,7 +500,7 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
     budget = None
     cleanup_deadline = None
     grace = max(0.1, min(30,timeout-stage[1]['original_limits']['timeout_seconds'])) if stage else 10
-    p = None
+    p = code = None
     result = {'exit_code': 2, 'started':False, 'timed_out': False, 'log_limit_exceeded': False}
     if key_rules.skips_redaction(held_secrets):
         result['redaction'] = key_rules.SKIPPED
@@ -509,7 +549,17 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
             with controls.bounded_locks():
                 budget=controls.read(controls.budget_path(stage[0],stage[1])) if resume_budget else controls.start_budget(stage[0],stage[1],start,grace,native_control=native_control)
             if resume_budget:controls.publish_budget(stage[0],stage[1],budget)
-        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, start_new_session=True)
+        try:
+            p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, start_new_session=True)
+        except OSError as exc:
+            if not docker_run:
+                raise
+            reason = ('docker-cli-missing' if isinstance(exc, FileNotFoundError) else
+                      'docker-permission-denied' if isinstance(exc, PermissionError) else 'docker-error')
+            result.update(launch_failure=reason, launch_evidence='docker-cli-not-executed')
+            (logdir / 'stderr.log').write_text(redactor.value(str(exc)), errors='backslashreplace')
+            guard.protect()
+            return result
         if native_control is not None:native_control.mark_running()
         result['started']=True
         threads = [threading.Thread(target=drain, args=(p.stdout, logdir / 'stdout.jsonl'), daemon=True),
@@ -525,7 +575,7 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
                 result['log_limit_exceeded'] = over.is_set()
                 cleanup_deadline=time.monotonic()+grace
                 with resources.deferred_interrupts():
-                    if argv[:2] == ['docker','run']:
+                    if docker_run:
                         docker_command(['docker','rm','-f',name])
                     else:
                         os.killpg(p.pid,signal.SIGTERM)
@@ -542,7 +592,7 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
                         state=controls.resolve(stage[0],stage[1]['stage_id'])[1]
                         for directive in segments.pending(stage[0],stage[1],state.get('segment_id'),set(result.get('interrupts_applied',[]))):
                             if directive.get('interrupt'):
-                                sent=docker_command(['docker','kill','--signal=SIGUSR1',name],DOCKER_SIGNAL_SECONDS) if argv[:2]==['docker','run'] else None
+                                sent=docker_command(['docker','kill','--signal=SIGUSR1',name],DOCKER_SIGNAL_SECONDS) if docker_run else None
                                 if sent is None:
                                     try:p.send_signal(signal.SIGUSR1)
                                     except ProcessLookupError:sent=argparse.Namespace(returncode=1)
@@ -593,13 +643,13 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
                     if 'native_tool_budget' in final_budget:result['native_tool_budget']=final_budget['native_tool_budget']
                 except (OSError,ValueError,controls.ControlError) as exc:
                     result['budget_error']=str(exc);result['exit_code']=2
-            if argv[:2] == ['docker', 'run']:
+            if docker_run:
                 cleanup_deadline=max(cleanup_deadline,time.monotonic()+DOCKER_CLEANUP_WINDOW_SECONDS)
                 inspect = docker_command(['docker', 'inspect', name])
                 if inspect.returncode == 0:
                     try:
                         data = json.loads(inspect.stdout)[0]
-                        result['container_state'] = {k: data.get('State', {}).get(k) for k in ('ExitCode', 'OOMKilled', 'Error')}
+                        result['container_state'] = {k: data.get('State', {}).get(k) for k in ('ExitCode', 'OOMKilled', 'Error', 'StartedAt')}
                         result['applied_limits'] = {k: data.get('HostConfig', {}).get(k) for k in ('NanoCpus', 'CpuPeriod', 'CpuQuota', 'Memory', 'MemorySwap', 'PidsLimit')}
                         if result['container_state'].get('OOMKilled'):
                             result['exit_code'] = result.get('exit_code') or 137
@@ -607,7 +657,8 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
                         result['inspection_warning'] = str(exc)
                 else:
                     result['inspection_warning'] = inspect.stderr.strip()
-            cleanup = docker_command(['docker', 'rm', '-f', name]) if argv[:2]==['docker','run'] else argparse.Namespace(returncode=0,stderr='')
+                observe_container_start(result, logdir, code)
+            cleanup = docker_command(['docker', 'rm', '-f', name]) if docker_run else argparse.Namespace(returncode=0,stderr='')
             # `docker run` that is still at work can create the container after a removal that found nothing.
             # Until it has ended, or its container was removed, no answer of Docker proves that nothing is left.
             while (launch is not None and cleanup.returncode and p is not None and p.poll() is None
@@ -624,7 +675,7 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
                 result['cleanup_confirmed']=not launching and registry.confirm_absent(launch)
                 result['ownership_launch_id']=launch['launch_id']
             if p is not None:
-                if argv[:2] != ['docker','run']:
+                if not docker_run:
                     try:os.killpg(p.pid,signal.SIGKILL)
                     except ProcessLookupError:pass
                 elif p.poll() is None:p.kill()
@@ -633,6 +684,7 @@ def stream_run(argv: list[str], logdir: Path, timeout: int, name: str,
             trigger='timeout' if result['timed_out'] else ('log_limit' if result['log_limit_exceeded'] else ('completed' if result['exit_code']==0 else 'process_error'))
             if result.get('container_state',{}).get('OOMKilled'):trigger='oom'
             if result.get('interrupts_applied') and trigger=='process_error':trigger='interrupted'
+            if result.get('launch_failure'):trigger='not_started'
             if result.get('cancelled'):trigger='cancelled'
             result['termination_reason']=trigger
             if not result.get('cleanup_confirmed'):
@@ -675,16 +727,9 @@ def image_info(image: str, selected_platform: str) -> dict:
             'default_user': data.get('Config', {}).get('User') or ''}
 
 
-def require_started_container(result: dict, detail: str) -> None:
-    """Name the engine when Docker itself could not start the probe (exit code 125); else the image is at fault."""
-    if result.get('exit_code') != 125:
-        return
-    if 'bind-recursive' in detail:
-        raise LabError('Docker does not accept the mount option bind-recursive=disabled: its command or its engine is '
-                       f'older than {host_support.MINIMUM_ENGINE_TEXT}', 'docker-too-old', remedy('docker-too-old'))
-    reason = classify_docker_error(detail)
-    if reason in ENGINE_REASONS:
-        raise docker_failure('Docker could not start the image probe', detail, reason)
+def require_started_container(result: dict, phase: str, stage: str) -> None:
+    if result.get('launch_failure'):
+        raise ContainerStartError(result, phase, stage)
 
 
 def probe_timeout(environment: dict) -> int:
@@ -728,9 +773,9 @@ def probe_image(args, image: str, observe_only=False) -> dict:
             if receipt_path and (top/'logs/process.json').exists():
                 probe_receipt['process']=controls.read(top/'logs/process.json')
                 controls.atomic(receipt_path,probe_receipt)
+        require_started_container(result, 'image', 'image-probe')
         if result['exit_code']:
             detail = (top / 'logs/stderr.log').read_text(errors='replace')[-6000:]
-            require_started_container(result, detail)
             raise LabError(f'Image capability probe failed: {detail}', 'image-probe-failed')
         try:
             info['capabilities'] = untrusted.loads((top / 'logs/stdout.jsonl').read_bytes())
@@ -974,7 +1019,7 @@ def layer_image(args) -> dict:
             receipt['release_contract'] = admit_image(receipt, base_release)
             require_image_contract(receipt)
         except LabError as exc:
-            if exc.reason in ENGINE_REASONS or exc.reason == 'command-failed':
+            if isinstance(exc, ContainerStartError) or exc.reason in ENGINE_REASONS or exc.reason == 'command-failed':
                 raise  # Docker failed or did not answer: that says nothing about the image
             raise LabError(f'The layered image is refused and not named {args.image}: {exc}',
                            'image-incompatible', LAYER_REMEDY) from exc
@@ -1058,7 +1103,7 @@ def ensure_image(args) -> dict:
                     save(checked_path(Path(args.receipt)), receipt)
                 return receipt
             except LabError as exc:
-                if exc.reason in ENGINE_REASONS or exc.reason == 'command-failed':
+                if isinstance(exc, ContainerStartError) or exc.reason in ENGINE_REASONS or exc.reason == 'command-failed':
                     raise  # Docker failed or did not answer, whatever the candidate: a build would fail in the same way
                 if exc.reason == 'image-contract-violated':
                     raise  # an image that exists and breaks a clause is refused under every policy, never built over
@@ -1133,10 +1178,13 @@ def load_endpoint_document(path: Path) -> dict:
     return json.loads(path.expanduser().read_text())
 
 
-def load_endpoint(path: Path, recorded=False, templates=None) -> dict:
+def load_endpoint(path: Path, recorded=False, templates=None, *, for_host_probe=False) -> dict:
     """The validated endpoint of a file. The names of its `${NAME}` templates are added to the list `templates`."""
     document = load_endpoint_document(path)
     endpoint = normalize_endpoint(document, recorded)
+    if for_host_probe and 'host_base_url' not in document:
+        # A host probe needs to distinguish an omitted route from an explicit copy of base_url.
+        del endpoint['host_base_url']
     if templates is not None:
         templates += input_rules.templates(document)
     return endpoint
@@ -1851,21 +1899,26 @@ _KINDS = ((stat.S_ISLNK, 'symlink'), (stat.S_ISREG, 'file'), (stat.S_ISDIR, 'dir
           (stat.S_ISSOCK, 'socket'), (stat.S_ISBLK, 'block-device'), (stat.S_ISCHR, 'char-device'))
 
 
-def entry_kind(path: Path) -> str:
-    try:
-        mode = path.lstat().st_mode
-    except OSError:
-        return 'unknown'
+def mode_kind(mode: int) -> str:
     return next((name for test, name in _KINDS if test(mode)), 'unknown')
 
 
-def tree_hashes(root: Path, include_ignored: bool = False, omitted: list | None = None) -> dict[str, str]:
+def entry_kind(path: Path) -> str:
+    try:
+        return mode_kind(path.lstat().st_mode)
+    except OSError:
+        return 'unknown'
+
+
+def tree_hashes(root: Path, include_ignored: bool = False, omitted: list | None = None, *,
+                include_entry_kinds: bool = False) -> dict[str, str]:
     """Hash regular files and record links, by path relative to `root`.
 
     The returned values never depend on `omitted`. When a list is given, the paths that the
     hashes leave out are appended to it as {'path', 'rule', 'kind'} and an unreadable path no
     longer raises: the topmost excluded name (its contents are not walked), a path that is
-    neither a regular file, a directory nor a link, and a path that could not be read."""
+    neither a regular file, a directory nor a link, and a path that could not be read.
+    The protected-input inventory also records directories and special entries by metadata."""
     result = {}
     if not root.exists():
         return result
@@ -1873,9 +1926,10 @@ def tree_hashes(root: Path, include_ignored: bool = False, omitted: list | None 
         if omitted is not None:
             omitted.append({'path': rel, 'rule': rule, 'kind': kind})
     def entry(p, rel, listed=False):
-        if omitted is not None:
+        info = None
+        if omitted is not None or include_entry_kinds:
             try:
-                p.lstat()
+                info = p.lstat()
             except PermissionError as exc:  # the directory can be listed but not entered
                 if not listed:  # the walk reports a directory by itself
                     note(rel, 'unreadable:' + type(exc).__name__, 'unknown')
@@ -1897,6 +1951,12 @@ def tree_hashes(root: Path, include_ignored: bool = False, omitted: list | None 
                 if omitted is None:
                     raise
                 note(rel, 'unreadable:' + type(exc).__name__, 'file')
+        elif include_entry_kinds and info is not None:
+            kind = mode_kind(info.st_mode)
+            # Special entries are described by lstat alone. Inode and change time
+            # distinguish a replacement by another entry of the same kind.
+            result[rel] = ('directory' if kind == 'directory' else
+                           f'special:{kind}:{info.st_dev}:{info.st_ino}:{info.st_rdev}:{info.st_ctime_ns}')
         elif omitted is not None and not p.is_dir():
             kind = entry_kind(p)
             if kind != 'unknown':
@@ -1906,7 +1966,11 @@ def tree_hashes(root: Path, include_ignored: bool = False, omitted: list | None 
             note(Path(exc.filename).relative_to(root).as_posix(), 'unreadable:' + type(exc).__name__, 'directory')
         except (TypeError, ValueError):
             pass
-    if root.is_file() or root.is_symlink():
+    if include_entry_kinds:
+        entry(root, '.')
+        if result.get('.') != 'directory':
+            return result
+    elif root.is_file() or root.is_symlink():
         entry(root, '.')
         return result
     for base, dirs, files in os.walk(root, followlinks=False, onerror=unlistable if omitted is not None else None):
@@ -2014,6 +2078,9 @@ LINK_HOPS = 40
 # Where protected_hashes() lists what is no longer as recorded on the way of a link. No project path
 # starts with a slash.
 CHANGED_PASSAGES = '/passages'
+PROTECTED_SCHEMA = '/schema'
+PROTECTED_ENTRY_SCHEMA = 2
+PROTECTED_OVERFLOW = '/overflow'
 
 
 def entry_state(path: Path) -> str:
@@ -2208,7 +2275,7 @@ def protected_passages(runroot: Path) -> list[dict]:
 
 def protected_hashes(workspace: Path, paths: list[str], record_unreadable: bool = False,
                      passages: list | tuple = ()) -> dict:
-    """The hashes below each protected path.
+    """The hashes and entry kinds at and below each protected path.
 
     What cannot be read stops the run while no agent has started: it could not be compared later. With
     `record_unreadable`, for a workspace that agents or checks have used, 'unreadable:ERROR' stands in
@@ -2216,7 +2283,7 @@ def protected_hashes(workspace: Path, paths: list[str], record_unreadable: bool 
 
     Of `passages` only those are listed, under CHANGED_PASSAGES, whose state differs from the recorded
     one: the result is then not the first record either."""
-    result={}
+    result = {PROTECTED_SCHEMA: PROTECTED_ENTRY_SCHEMA}
     def unreadable(path,rule):
         if not record_unreadable:
             raise LabError('Protected path cannot be read: '+printable(path),'project-unreadable',WHOLE_PROJECT_REMEDY)
@@ -2244,7 +2311,7 @@ def protected_hashes(workspace: Path, paths: list[str], record_unreadable: bool 
                 break
         else:
             omitted=[]
-            result[name]=tree_hashes(workspace/name,include_ignored=True,omitted=omitted)
+            result[name]=tree_hashes(workspace/name,include_ignored=True,omitted=omitted,include_entry_kinds=True)
             for row in omitted:
                 if row['rule'].startswith('unreadable:'):
                     result[name][row['path']]=unreadable((Path(name)/row['path']).as_posix(),row['rule'])
@@ -2258,6 +2325,54 @@ def protected_hashes(workspace: Path, paths: list[str], record_unreadable: bool 
     return result
 
 
+_PROTECTED_FILE_HASH = re.compile(r'[0-7]{4}:[0-9a-f]{64}')
+_PROTECTED_SPECIAL = re.compile(r'special:(?:fifo|socket|block-device|char-device|unknown):-?\d+:\d+:-?\d+:-?\d+')
+
+
+def read_protected_record(path: Path) -> dict:
+    """Read historical and entry-kind records without normalizing away the schema."""
+    def invalid(detail):
+        return LabError(f'{path.name}: {detail}', 'protected-record-invalid')
+
+    try:
+        record = controls.read(path, limit_bytes=True)
+    except controls.ControlError as exc:
+        raise invalid(str(exc)) from exc
+    except (OSError, ValueError, RecursionError) as exc:
+        raise invalid(f'cannot read protected input record ({type(exc).__name__})') from exc
+    if not isinstance(record, dict):
+        raise invalid('expected a protected input object')
+    version = record.get(PROTECTED_SCHEMA, 1)
+    if PROTECTED_SCHEMA in record and (type(version) is not int or version != PROTECTED_ENTRY_SCHEMA):
+        raise invalid('unsupported protected input schema')
+    if PROTECTED_OVERFLOW in record:
+        size = record[PROTECTED_OVERFLOW]
+        if set(record) == {PROTECTED_SCHEMA, PROTECTED_OVERFLOW} and type(size) is int and size > controls.RECORD_LIMIT:
+            return record
+        raise invalid('invalid protected input size diagnostic')
+
+    def entry_value(value):
+        return (value.startswith(('symlink:', 'unreadable:')) or _PROTECTED_FILE_HASH.fullmatch(value)
+                or (version == PROTECTED_ENTRY_SCHEMA and
+                    (value == 'directory' or _PROTECTED_SPECIAL.fullmatch(value))))
+
+    for name, entries in record.items():
+        if name == PROTECTED_SCHEMA:
+            continue
+        if not isinstance(entries, dict) or not all(isinstance(value, str) for value in entries.values()):
+            raise invalid('invalid protected input entries')
+        if name == CHANGED_PASSAGES:
+            continue
+        if name.startswith('/') or not name:
+            raise invalid('invalid protected input path')
+        if (set(entries) == {'linked_component', 'link_target_digest'} and entries['linked_component']
+                and re.fullmatch(r'[0-9a-f]{64}', entries['link_target_digest'])):
+            continue
+        if not all(entry_value(value) for value in entries.values()):
+            raise invalid('invalid protected input entry value')
+    return record
+
+
 def protected_before(workspace: Path, declared: list[str], added: list[dict]) -> dict:
     """The hashes of the declared protected paths and their link targets, as protected-before.json keeps them.
 
@@ -2265,10 +2380,15 @@ def protected_before(workspace: Path, declared: list[str], added: list[dict]) ->
     that take it past the limit stop the run here, before any stage, with too-many-links."""
     hashes = protected_hashes(workspace, list(declared) + [row['path'] for row in added])
     size = record_size(hashes)
-    if added and size > controls.RECORD_LIMIT >= record_size({name: hashes[name] for name in declared}):
-        raise LabError(f'The protected paths hold links to {len(added)} other paths, whose hashes take protected-before.json '
-                       f'to {size} bytes, above the {controls.RECORD_LIMIT} bytes (1 MiB) that a record may hold; '
-                       'protect fewer paths or remove the links', 'too-many-links')
+    limit = controls.RECORD_LIMIT
+    if size > limit:
+        declared_hashes = {PROTECTED_SCHEMA: PROTECTED_ENTRY_SCHEMA, **{name: hashes[name] for name in declared}}
+        if added and record_size(declared_hashes) <= limit:
+            raise LabError(f'The protected paths hold links to {len(added)} other paths, whose hashes take protected-before.json '
+                           f'to {size} bytes, above the {limit} bytes (1 MiB) that a record may hold; '
+                           'protect fewer paths or remove the links', 'too-many-links')
+        raise LabError(f'Protected input entries take protected-before.json to {size} bytes, above the {limit} bytes '
+                       '(1 MiB) that a record may hold; protect fewer paths', 'protected-record-too-large')
     return hashes
 
 
@@ -2643,6 +2763,15 @@ def require_profile_admitted(profile: dict, release: str) -> None:
     except ValueError as exc: raise LabError(str(exc), 'unsupported-agent-profile') from exc
 
 
+def run_failure_without_result(record, exc, phase):
+    """Report a command failure when this invocation cannot return a sealed result."""
+    failure = classify_failure(exc, phase)
+    code = _print_failure(exc, failure)
+    emit_document(outcomes.fallback(record, phase, failure['reason'], status=failure['status'], exit_code=code),
+                  indent=None)
+    return code
+
+
 @secret_store.diagnostic_scope()
 def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity=None):
     """Run under ordinary admission or an explicitly bound existing native lease.
@@ -2659,28 +2788,29 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
     initial=copy.deepcopy(initial_record) if initial_record is not None else outcomes.initial()
     try:attempt=outcomes.Attempt(args,initial)
     except (OSError,ValueError,controls.ControlError) as exc:
-        report=outcomes.fallback(initial,'evidence_destination','evidence_destination_unavailable')
-        emit_failure(LabError(str(exc),'evidence_destination_unavailable'),phase='evidence_destination')
-        emit_document(report,indent=None)
-        return 2
+        return run_failure_without_result(initial, LabError(str(exc), 'evidence_destination_unavailable'),
+                                          'evidence_destination')
     failure = None
-    internal_error = False
-    process_code = None
+    held_by = ''
     args._attempt_root=attempt.root
     args._attempt_identity={k:attempt.record[k] for k in ('run_id','attempt_id')}
     import resources;resources.describe_holder(run_id=attempt.record['run_id'])
     ended=None   # what ended the run early
     kept=None    # why a sealed pass without its proof could not be taken back
-    def note(error):
+    def record_error(error):
         """Write into the record how the run ended early; the first error stays."""
-        nonlocal ended
+        nonlocal ended, failure, held_by
         if ended is not None or attempt.sealed is not None:return
         ended=error
         _observe_last_process(attempt)
         private=getattr(args,'_parallel_session',None)
         if not isinstance(error,KeyboardInterrupt):
             secret_store.remember_secrets(getattr(args, '_application_values', ()))
-            attempt.fail(error)
+            failure = classify_failure(error, attempt.record['infrastructure']['phase'])
+            # These command-level errors have dedicated exits. Other refusals use the sealed run outcome.
+            command_failure = failure['reason'] if failure['exit_code'] in (EXIT_NEEDS_SECRET, 70) else None
+            attempt.fail(error, command_failure=command_failure)
+            held_by = _busy_holder(attempt.record['infrastructure'], error)
         elif private is not None and private.owner_lost and not private.cancelled:
             attempt.record['controller_interruption']={'kind':'controller_lost','scope':'private admission owner channel closed'}
             attempt.record['infrastructure'].update(status='failed',reason='controller_lost')
@@ -2694,7 +2824,7 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
     def seal(error):
         """Called by the registry when the lease of a run with an application helper closes, before its proof."""
         if error is not None:
-            note(error)
+            record_error(error)
             if getattr(args,'score_after_cancel',False) and isinstance(error,KeyboardInterrupt) and attempt.record['scoring']['status']=='skipped':
                 attempt.record['scoring']['reason']='post_cancellation_scoring_unavailable'  # nothing may be written after the proof
         # Interrupts are held meanwhile, so a stage command that was stopped with the lock is not waited for.
@@ -2709,7 +2839,7 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
         except (OSError,ValueError,controls.ControlError):
             kept=failure
             return
-        note(failure)
+        record_error(failure)
         try:
             with controls.bounded_locks():attempt.finalize()
         except (OSError,ValueError,controls.ControlError):pass  # tried again below, where an interrupt can end it
@@ -2747,8 +2877,7 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
             # The run was complete, with its proof, before the lease delivered the interrupt.
             emit_document(attempt.finalize(),ensure_ascii=False)
             raise
-        note(exc)
-        if kept is None and isinstance(ended,Exception):failure=ended
+        record_error(exc)
         if (attempt.sealed is None and isinstance(ended,KeyboardInterrupt) and not attempt.record.get('controller_interruption')
                 and getattr(args,'score_after_cancel',False) and attempt.record['scoring']['status']=='skipped'):
             try:
@@ -2761,33 +2890,27 @@ def run_suite(args, smoke=False, initial_record=None, *, existing_lease_identity
     except Exception as exc:
         if attempt.sealed is not None and ended is None and kept is None:
             # Complete, with its proof, so its files stay as they are; the lease failed after it.
-            code=emit_failure(exc,phase='admission')
-            emit_document(outcomes.fallback(attempt.record,'admission',outcomes.failure_fields(exc,admission_diagnostic(exc))['reason']),indent=None)
-            return code
-        note(exc)
-        if kept is None:failure=exc
+            return run_failure_without_result(attempt.record, exc, 'admission')
+        record_error(exc)
     if kept is not None:
-        emit_failure(LabError('The run is no pass, whatever its result.json says: its owner proof could not be published, and the result '
-                              f'could not be taken back. Later runs under its lease are refused. Run: {printable(str(attempt.root))}',
-                              'evidence_finalization_failed'),
-                     phase='finalization')
-        emit_document(outcomes.fallback(attempt.record,'finalization','evidence_finalization_failed'),indent=None)
-        return 2
-    if failure is not None:
-        held_by=_busy_holder(attempt.record['infrastructure'],failure)
-        code = emit_failure(failure, phase=attempt.record['infrastructure']['phase'], held_by=held_by)
-        internal_error = code == 70
-        process_code = EXIT_NEEDS_SECRET if code == EXIT_NEEDS_SECRET else None
+        return run_failure_without_result(attempt.record, LabError(
+            'The run is no pass, whatever its result.json says: its owner proof could not be published, and the result '
+            f'could not be taken back. Later runs under its lease are refused. Run: {printable(str(attempt.root))}',
+            'evidence_finalization_failed'), 'finalization')
     try:report=attempt.finalize()
     except (OSError,ValueError,controls.ControlError) as exc:
-        report=outcomes.fallback(attempt.record,'finalization','evidence_finalization_failed')
-        emit_failure(LabError(str(exc),'evidence_finalization_failed'),phase='finalization')
-        emit_document(report,indent=None)
-        return 2
+        return run_failure_without_result(attempt.record, LabError(str(exc), 'evidence_finalization_failed'),
+                                          'finalization')
+    if failure is not None:
+        failure['exit_code'] = report['exit_code']
+        if failure['kind'] == 'blocked':
+            failure['status'] = report['status']
+        _print_failure(ended, failure, held_by=held_by)
+    if not json_output() and not getattr(args,'_wrapped_run',False):
+        for line in reply_diagnostics.text_lines(report,reply_diagnostics.findings(report)):
+            note(line)
     emit_document(report,ensure_ascii=False)
-    if internal_error:
-        return 70
-    return process_code if process_code is not None else report['exit_code']
+    return report['exit_code']
 
 
 def _observe_last_process(attempt):
@@ -2800,6 +2923,16 @@ def _observe_last_process(attempt):
         if desc['kind']=='agent' and result.get('started'):
             attempt.record['invocation']['status']='invalid'
     except (OSError,ValueError,controls.ControlError):pass
+
+
+def require_started_agent(result, invocation, label):
+    if not result.get('launch_failure'):
+        return
+    # A refused continuation still belongs to a stage whose earlier segment ran.
+    if not any(segment['process'].get('started') for segment in result.get('segments', [])):
+        invocation['attempted_stages'] -= 1
+    invocation['status'] = 'invalid' if invocation['attempted_stages'] else 'not_started'
+    require_started_container(result, 'agent', label)
 
 
 @contextlib.contextmanager
@@ -2828,6 +2961,8 @@ def _execute_suite(args,attempt,smoke=False):
     summary['infrastructure']['phase']='endpoint'
     indexed=getattr(args,'_indexed_session',None)
     endpoint = copy.deepcopy(indexed.original) if indexed else endpoint_for_run(args)
+    summary['reply_cap_source']=('inference-binding' if indexed else
+                                 'endpoint-file' if getattr(args,'endpoint',None) else 'saved-environment')
     upstream_endpoint=copy.deepcopy(endpoint)
     preflight_arguments=['preflight'];preflight_timeout=150
     if indexed:
@@ -2883,19 +3018,25 @@ def _execute_suite(args,attempt,smoke=False):
     summary['network']=egress.admit(sys.modules[__name__],args,endpoint,admitted_plan)
     args.frozen_browser_security = browser_security.freeze(args, runroot / 'browser-security')
     summary['browser_security'] = args.frozen_browser_security
-    summary['infrastructure']['phase']='image'
-    image = probe_image(args, args.image);summary['image']=image
-    args.release_contract = admit_image(image)
-    args.observed_pi_version = args.release_contract['release']
-    summary['release_contract'] = args.release_contract
-    require_event_contract(args.event_contract, args.observed_pi_version)
-    reasoning_receipt=model_receipt(endpoint,args.observed_pi_version)
-    require_profile_admitted(profile, args.observed_pi_version)
-    if indexed:
-        for binding in indexed.bindings.values():pi_contract.model_configuration(binding['configuration']['endpoint'],args.observed_pi_version)
-    summary['reasoning']=reasoning_receipt
-    summary['provenance']=provenance.execution(upstream_endpoint,image,ROOT)
-    attempt.persist()
+
+    def observe_runtime():
+        summary['infrastructure']['phase']='image'
+        image = probe_image(args, args.image);summary['image']=image
+        args.release_contract = admit_image(image)
+        args.observed_pi_version = args.release_contract['release']
+        summary['release_contract'] = args.release_contract
+        require_event_contract(args.event_contract, args.observed_pi_version)
+        summary['reasoning']=model_receipt(endpoint,args.observed_pi_version)
+        require_profile_admitted(profile, args.observed_pi_version)
+        if indexed:
+            for binding in indexed.bindings.values():pi_contract.model_configuration(binding['configuration']['endpoint'],args.observed_pi_version)
+        summary['provenance']=provenance.execution(upstream_endpoint,image,ROOT)
+        attempt.persist()
+        return image
+
+    proof_workspace = not args.in_place and any('max_tool_calls' in task for task in (admitted_plan or {}).get('agents', []))
+    if not proof_workspace:
+        image = observe_runtime()
     if project is not None:require_project_directory(project)
     secret_store_outside(project, args)
     summary['infrastructure']['phase']='plan'
@@ -2948,6 +3089,11 @@ def _execute_suite(args,attempt,smoke=False):
             if redactor.contains(json.dumps(plan, ensure_ascii=False).encode()) or not application_credentials.workspace_inspected_clean(workspace, redactor):
                 shutil.rmtree(workspace)
                 raise LabError('Credential-bearing or uninspectable plan/snapshot; no worker dispatched', 'application-credentials')
+        if proof_workspace:
+            from application_owner_cleanup import check_initial_workspace
+            check_initial_workspace(workspace)
+            image = observe_runtime()
+            summary['infrastructure']['phase']='plan'
         summary['provenance']['agent_profile']={'id':profile['id'],'sha256':agent_profiles.identity(profile),'assets':{a['target']:a['sha256'] for a in profile['assets']}}
         check_project_contract(workspace, plan)
         save(runroot / 'plan.json', plan)
@@ -2981,11 +3127,13 @@ def _execute_suite(args,attempt,smoke=False):
         endpoint=egress.begin(sys.modules[__name__],args,image,runroot,endpoint,summary['network'])
         boundary_result = run_stage(args, image['id'], runroot, workspace, 'boundary', ['boundary'], network='none', redaction_secrets=redaction_secrets)
         attempt.process(boundary_result)
+        require_started_container(boundary_result, 'preflight', 'boundary')
         if boundary_result['exit_code'] or boundary_result.get('cleanup_confirmed') is not True:
             raise LabError('Filesystem isolation probe failed; inspect boundary/stderr.log', 'isolation-probe-failed')
         api = run_stage(args, image['id'], runroot, workspace, 'preflight', preflight_arguments,
                         endpoint=endpoint, secret=secret, timeout=preflight_timeout, redaction_secrets=redaction_secrets)
         attempt.process(api)
+        require_started_container(api, 'preflight', 'preflight')
         if api['exit_code'] or api.get('cleanup_confirmed') is not True:
             raise preflight_error(args, runroot, 'preflight', endpoint,
                                   'Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.')
@@ -2993,6 +3141,7 @@ def _execute_suite(args,attempt,smoke=False):
             browser_result = run_stage(args, image['id'], runroot, workspace, 'browser',
                                       ['browser'] + (['--webgl'] if args.software_webgl else []), network='none', redaction_secrets=redaction_secrets)
             attempt.process(browser_result)
+            require_started_container(browser_result, 'preflight', 'browser')
             if browser_result['exit_code'] or browser_result.get('cleanup_confirmed') is not True:
                 raise LabError('Real Chromium smoke failed. Inspect browser/stderr.log; do not auto-disable its sandbox.', 'browser-probe-failed')
         summary['infrastructure']['phase']='setup'
@@ -3001,10 +3150,11 @@ def _execute_suite(args,attempt,smoke=False):
             r = run_stage(args, image['id'], runroot, workspace, label, ['check'], task=t,
                           network=args.network if t['network'] == 'inherit' else 'none', timeout=t['timeout_seconds'], redaction_secrets=redaction_secrets)
             attempt.process(r)
+            require_started_container(r, 'setup', label)
             if r['exit_code'] or r.get('cleanup_confirmed') is not True:
                 raise LabError(f'Setup command failed: {label}', 'setup-failed')
         summary['infrastructure'].update(status='ready',phase='agents')
-        failed = False
+        any_recovered = False
         for i, task in enumerate(plan['agents']):
             if indexed:endpoint,secret=indexed.stage(task['name'],args)
             if indexed:pi_contract.model_configuration(endpoint,args.observed_pi_version)
@@ -3015,24 +3165,28 @@ def _execute_suite(args,attempt,smoke=False):
                     ['preflight','--request-timeout',str(limits['request_timeout_seconds'])],endpoint=endpoint,secret=secret,
                     timeout=limits['container_timeout_seconds'],redaction_secrets=redaction_secrets)
                 attempt.process(preflight)
+                require_started_container(preflight, 'preflight', 'preflight-'+str(i+1))
                 if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:
                     raise preflight_error(args,runroot,'preflight-'+str(i+1),endpoint,'Indexed stage preflight failed')
             if indexed:
                 pi_contract.model_configuration(endpoint,args.observed_pi_version)
             label = f'agent-{i+1}-{task["name"]}'
-            previous_invocation=summary['invocation']['status']
             summary['invocation']['attempted_stages']+=1
             summary['invocation']['status']='invalid'
             attempt.persist()
             r = run_stage(args, image['id'], runroot, workspace, label, ['agent'], task=task,
                           endpoint=endpoint, secret=secret, access=task['access'], timeout=task['timeout_seconds'] + 30,
                           application_secrets=stage_credentials.get(task['name']), redaction_secrets=redaction_secrets)
-            summary['invocation']['status']='invalid'
+            require_started_agent(r, summary['invocation'], label)
             attempt.cause(r.get('termination_reason','completed' if r['exit_code']==0 else 'process_error'),r['exit_code'])
             if not r.get('cleanup_confirmed',False):attempt.cause('cleanup_error')
             version=re.search(r'\b(\d+\.\d+\.\d+)\b',image.get('capabilities',{}).get('pi',''))
             evidence = r.get('evidence') or analyze(runroot / label / 'stdout.jsonl', endpoint['model'], task['require_tools'], r['exit_code'], args.event_contract,
-                               release=version.group(1) if version else None, provider_retries=endpoint.get('transient_retries',0))
+                               release=version.group(1) if version else None, provider_retries=endpoint.get('transient_retries',0),
+                               requested_reply_cap=endpoint.get('max_tokens'))
+            if not r.get('evidence') and (evidence.get('empty_final_reply') or 'length' in evidence.get('unsuccessful_messages',[])):
+                r['evidence']={key:evidence[key] for key in ('unsuccessful_messages','length_stop_output_tokens',
+                                                             'requested_reply_cap','empty_final_reply') if key in evidence}
             save(runroot / label / 'evidence.json', evidence)
             (runroot / label / 'final.txt').write_text(evidence['final_text'], encoding='utf-8', errors='backslashreplace')
             observations=[{'segment_id':s['segment_id'],**s['evidence'].get('agent_profile',{})} for s in r.get('segments',[])]
@@ -3048,11 +3202,13 @@ def _execute_suite(args,attempt,smoke=False):
                 summary['native_tool_budgets']=native_budget_reporting.record_projection(summary,
                     stage_names=[stage['name'] for stage in plan['agents']],required_stages=native_required)
             save(runroot / 'summary.json', summary)
-            summary['invocation']['status']=evidence.get('invocation_status','verified' if evidence['agent_invocation_verified'] else 'invalid')
-            if previous_invocation=='recovered' and evidence.get('completion_verified',evidence['agent_invocation_verified']):summary['invocation']['status']='recovered'
-            if not evidence.get('completion_verified',evidence['agent_invocation_verified']) or r.get('cleanup_confirmed') is not True:
+            stage_status = evidence.get('invocation_status', 'verified' if evidence['agent_invocation_verified'] else 'invalid')
+            any_recovered = any_recovered or stage_status == 'recovered'
+            complete = evidence.get('completion_verified', evidence['agent_invocation_verified'])
+            if i + 1 == len(plan['agents']):
+                summary['invocation']['status'] = 'recovered' if complete and any_recovered else stage_status
+            if not complete or r.get('cleanup_confirmed') is not True:
                 summary['scoring'].update(status='skipped',reason='invocation_failed')
-                failed = True
                 break
         summary['measurement']={'usage':combine_usage([row['process'].get('usage',summarize_usage([])) for row in summary['agents']]),
             'agent_process_seconds':sum(row['process'].get('timing',{}).get('stage_end_to_end_seconds',row['process'].get('elapsed_seconds',0)) for row in summary['agents']),
@@ -3109,12 +3265,16 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
     elif summary['termination']['reason']=='cancelled' and not post_cancel:reason='user_cancelled'
     if reason:
         summary['scoring'].update(status='skipped',reason=reason,results=skipped(reason));return
-    expected=controls.read(runroot/'protected-before.json')
+    expected=read_protected_record(runroot/'protected-before.json')
     protected=effective_protected(runroot,plan['protected_paths'])
     passages=protected_passages(runroot)
     current=protected_hashes(workspace,protected,record_unreadable=True,passages=passages)
-    summary['protected_paths_unchanged']=current==expected
-    summary['protected_inputs']['status']='unchanged' if current==expected else 'changed'
+    size=record_size(current)
+    unchanged=current==expected and size<=controls.RECORD_LIMIT
+    summary['protected_paths_unchanged']=unchanged
+    summary['protected_inputs']['status']='unchanged' if unchanged else 'changed'
+    if size>controls.RECORD_LIMIT:
+        current={PROTECTED_SCHEMA: PROTECTED_ENTRY_SCHEMA, PROTECTED_OVERFLOW: size}
     save(runroot/'protected-after.json',current)
     frozen=runroot/'score-workspace'
     try:snapshot(workspace,frozen,[],args.max_project_mb,score_copy=True,include=getattr(args,'include',None))
@@ -3168,10 +3328,14 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
         except (OSError,LabError,controls.ControlError):
             # A launch/cleanup exception cannot authorize another runtime stage.
             process={'exit_code':2,'cleanup_confirmed':False}
-        output=(runroot/label/'stdout.jsonl').read_text(errors='replace') if (runroot/label/'stdout.jsonl').exists() else ''
-        result=scoring.evaluate(check.get('scorer'),receipts.get(index),process,output,summary['run_id'],summary['attempt_id'])
-        if process.get('cleanup_confirmed') is True and protected_hashes(copy_root,protected,record_unreadable=True,passages=passages)!=protected_before:
-            result.update(status='error',reason='acceptance_inputs_changed',task_status='unknown',score=None,test_counts=None)
+        if process.get('launch_failure'):
+            result = scoring.blank(check.get('scorer'), receipts.get(index))
+            result['reason'] = process['launch_failure']
+        else:
+            output=(runroot/label/'stdout.jsonl').read_text(errors='replace') if (runroot/label/'stdout.jsonl').exists() else ''
+            result=scoring.evaluate(check.get('scorer'),receipts.get(index),process,output,summary['run_id'],summary['attempt_id'])
+            if process.get('cleanup_confirmed') is True and protected_hashes(copy_root,protected,record_unreadable=True,passages=passages)!=protected_before:
+                result.update(status='error',reason='acceptance_inputs_changed',task_status='unknown',score=None,test_counts=None)
         result['command_sha256']=hashlib.sha256(json.dumps(check['argv']).encode()).hexdigest()
         result['post_cancellation']=post_cancel
         save(runroot/label/'score.json',result);results.append(result)
@@ -3180,6 +3344,9 @@ def _score_artifacts(args,attempt,plan,image,workspace,receipts,post_cancel,reda
         # Only a confirmed cleanup frees the copy: until then a container may still hold it.
         if process.get('cleanup_confirmed') is True:run_store.drop_score_copy(args,attempt,copy_root.name,note)
         else:run_store.keep_score_copy(attempt,copy_root.name,'cleanup-unconfirmed')
+        if process.get('launch_failure'):
+            summary['scoring']['results'].extend(skipped(process['launch_failure'], index+1))
+            require_started_container(process, 'check', label)
         if process.get('cleanup_confirmed') is not True:
             results.extend(skipped('cleanup_unconfirmed',index+1));break
     summary['scoring'],summary['task_result']=scoring.aggregate(results)
@@ -3269,24 +3436,40 @@ def preflight_only(args):
               **({'cli_defaults': args._cli_defaults} if getattr(args, '_cli_defaults', None) else {})}
     if 'redaction' in result:
         report['redaction'] = result['redaction']
-    if result['exit_code']:
+    failure = None
+    if result['exit_code'] or result.get('launch_failure'):
         tail = (runroot / 'preflight' / 'stderr.log').read_text(errors='replace')[-2000:] if (runroot / 'preflight' / 'stderr.log').exists() else ''
         report['stderr_tail'] = tail
-        failure = preflight_error(args, runroot, 'preflight', c,
-                                  'Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.')
+        failure = (ContainerStartError(result, 'preflight', 'preflight') if result.get('launch_failure') else
+                   preflight_error(args, runroot, 'preflight', c,
+                                   'Model endpoint preflight failed; inspect preflight/stderr.log. No fallback used.'))
         report.update(reason=failure.reason, remedy=failure.remedy)
+        if isinstance(failure, ContainerStartError):
+            report.update(phase=failure.phase, stage=failure.stage)
     save(runroot / 'summary.json', report)
     emit_document(report)
     # Not for the preflight that an indexed health check runs inside another command.
-    if result['exit_code'] and json_output() and OUTPUT['op'] == 'preflight':
+    if failure and json_output() and OUTPUT['op'] == 'preflight':
         emit_failure(failure, phase='preflight')
-    return 0 if result['exit_code'] == 0 else 2
+    return 2 if failure else 0
 
 
-def find_run_dir(args) -> Path:
-    if getattr(args, 'run', None):
-        return checked_path(Path(args.run))
-    results = checked_path(Path(args.results_dir))
+def find_run_dir(args, *, for_control=False) -> Path:
+    run = getattr(args, 'run', None)
+    if for_control and run == '':
+        raise LabError('Pass a nonempty run directory with --run', 'run-not-found')
+    if run:
+        if for_control:
+            # Check the supplied path before normalization can discard any components.
+            os.stat(os.path.expanduser(run))
+        return checked_path(Path(run))
+    results_dir = args.results_dir
+    if for_control:
+        if results_dir == '':
+            raise LabError('Pass a nonempty directory with --results-dir', 'run-not-found')
+        # Open the supplied directory before resolving it or following latest.
+        os.close(os.open(os.path.join(os.path.expanduser(results_dir), '.'), os.O_RDONLY | os.O_DIRECTORY))
+    results = checked_path(Path(results_dir))
     try:
         try:
             return (results / 'latest').resolve(strict=True)
@@ -3300,9 +3483,13 @@ def find_run_dir(args) -> Path:
             runs = sorted([Path(entry.path) for entry in entries
                            if entry.name != 'latest' and not entry.name.startswith('.') and entry.is_dir()],
                           key=lambda p: p.stat().st_mtime)
-    except (FileNotFoundError, NotADirectoryError):
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        if for_control and isinstance(exc, NotADirectoryError):
+            raise
         runs = []
     except OSError as exc:  # not "no runs": the folder is there and cannot be looked at
+        if for_control:
+            raise
         raise LabError(f'The results directory cannot be read: {results}: {exc.strerror or type(exc).__name__}', 'run-not-found',
                        'Give yourself access to the results directory: chmod u+rwx ' + shell_quote(results)
                        + ', or pass --results-dir with the directory that holds runs.') from None
@@ -3320,14 +3507,20 @@ def stage_channels(runroot: Path, stage_label: str) -> tuple[Path, Path]:
         return runroot / 'controls' / stage_label / 'inbox', runroot / 'controls' / stage_label / 'outbox'
 
 
-def mutable_stage(args):
-    runroot = find_run_dir(args)
+def control_run_dir(args):
+    """Select a run directory before creating an intervention record."""
     try:
-        desc,state = controls.resolve(runroot, getattr(args,'stage',None))
-        controls.check_mutable(desc,state,getattr(args,'revision',None))
-        return runroot,desc,state
-    except (OSError,ValueError,controls.ControlError) as exc:
-        raise LabError(str(exc), 'invalid-stage-control') from exc
+        runroot = find_run_dir(args, for_control=True)
+        mode = runroot.stat().st_mode
+    except FileNotFoundError as exc:
+        raise LabError('No run directory at that path: pass the run directory that `run` printed', 'run-not-found') from exc
+    except LabError:
+        raise
+    except (OSError, RuntimeError) as exc:
+        raise LabError(f'Cannot access the run target: {exc}', 'invalid-stage-control') from exc
+    if not stat.S_ISDIR(mode):
+        raise LabError(f'Run target is not a directory: {runroot}', 'invalid-stage-control')
+    return runroot
 
 
 def budget_warnings(heartbeat: dict, threshold: float = 0.8) -> list[str]:
@@ -3400,6 +3593,11 @@ def status_view(args) -> tuple[dict, list[str]]:
     out.append(f"Run Directory: {printable(str(runroot))}")
     out.append(f"Overall Status: {summary.get('status', 'UNKNOWN')} (Started: {summary.get('started_at', 'unknown')})")
     out.extend(outcomes.verdict_lines(summary))
+    replies = reply_diagnostics.findings(summary) if view['sealed'] else []
+    if replies:
+        view['reply_diagnostics'] = replies
+        view['task_result'] = summary.get('task_result')
+        out.extend(reply_diagnostics.text_lines(summary, replies))
     if unproven:
         out.append('Owner proof: not published, so the run is not complete. If nothing works on it any more, later runs under its '
                    f'lease are refused: see REGISTRY-RECOVERY.md, "{run_store.BLOCKED_LEASE}".')
@@ -3521,8 +3719,7 @@ def cmd_status(args):
     return view['exit_code'] if type(view['exit_code']) is int else 2
 
 
-def audited_command(args,kind,function):
-    runroot=find_run_dir(args)
+def require_open_control_run(runroot):
     import run_cleanup
     lease=default_lock_file()
     ended=run_cleanup.sealed(runroot) or run_cleanup.abandoned(runroot)
@@ -3530,40 +3727,165 @@ def audited_command(args,kind,function):
         # The record of the request goes into the run directory, which later runs check when an owner proof covers it.
         # A live run with a helper has no proof yet and takes the command.
         raise LabError('The run has ended, so none of its stages takes a command', 'invalid-stage-control')
+
+
+def resolve_control_stage(runroot, target):
     try:
-        desc,state=controls.resolve(runroot,getattr(args,'stage',None));desc={**desc,'segment_id':state.get('segment_id',desc['segment_id'])}
-    except (OSError,ValueError,controls.ControlError):
-        identity=controls.read(runroot/'identity.json') if (runroot/'identity.json').exists() else {}
-        desc={**identity,'stage_id':None,'segment_id':None}
+        if target is None:
+            active = controls.read(runroot / 'active_stage.json')
+            if (not isinstance(active, dict) or type(active.get('schema')) is not int
+                    or active['schema'] != controls.SCHEMA or not controls.valid_id(active.get('stage_id'))):
+                raise ValueError('Malformed active stage identity')
+            target = active['stage_id']
+        desc, state = controls.resolve(runroot, target)
+        if type(desc['schema']) is not int:
+            raise ValueError('Malformed stage descriptor schema')
+        if not all(controls.valid_id(desc[key]) for key in ('run_id', 'attempt_id', 'stage_id')):
+            raise ValueError('Malformed stage identifiers')
+        if desc['kind'] not in ('agent', 'check', 'probe', 'boundary', 'preflight', 'browser', 'gateway'):
+            raise ValueError('Malformed stage kind')
+        segment = desc['segment_id']
+        if any(value is not None and not controls.valid_id(value)
+               for value in (segment, state.get('segment_id'))):
+            raise ValueError('Malformed segment identifier')
+        if (type(state.get('schema')) is not int or state['schema'] != controls.SCHEMA
+                or type(state.get('revision')) is not int or state['revision'] < 0
+                or state.get('status') not in ('pending', 'running', 'stopping', 'stopped', 'finalized')):
+            raise ValueError('Malformed stage state')
+    except (OSError, ValueError, controls.ControlError, AttributeError, KeyError, TypeError, RecursionError) as exc:
+        raise LabError(f'Cannot use the selected stage: {exc}', 'invalid-stage-control') from exc
+    return desc, state
+
+
+def check_control_eligibility(args, kind, runroot, desc, state):
+    try:
+        controls.check_mutable(desc, state, getattr(args, 'revision', None))
+    except controls.ControlError as exc:
+        # Preserve the audit of a lifecycle refusal for a well-formed stage.
+        with audit_intervention(args, kind, runroot, desc, state):
+            raise LabError(str(exc), 'invalid-stage-control') from exc
+
+
+@contextlib.contextmanager
+def locked_control_stage(args, kind):
+    runroot = control_run_dir(args)
+    require_open_control_run(runroot)
+    desc, state = resolve_control_stage(runroot, getattr(args, 'stage', None))
+    check_control_eligibility(args, kind, runroot, desc, state)
+    # Recheck the same stage under the lock used by lifecycle writers.
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(controls.lock(runroot, desc['stage_id'], create=False))
+        except (OSError, controls.ControlError) as exc:
+            raise LabError(f'Cannot lock the selected stage: {exc}', 'invalid-stage-control') from exc
+        require_open_control_run(runroot)
+        desc, state = resolve_control_stage(runroot, desc['stage_id'])
+        check_control_eligibility(args, kind, runroot, desc, state)
+        yield runroot, desc, state
+
+
+def control_queue(parent, name, *, required=False):
+    """Check a control destination without creating a queue."""
+    path = parent / name
+    try:
+        if not stat.S_ISDIR(parent.lstat().st_mode):
+            raise ValueError('Queue parent is not a directory')
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            if required:
+                raise
+            writable = parent
+        else:
+            if not stat.S_ISDIR(mode):
+                raise ValueError('Queue is not a directory')
+            writable = path
+        if not os.access(writable, os.W_OK | os.X_OK):
+            raise ValueError('Queue cannot be written')
+    except (OSError, ValueError) as exc:
+        raise LabError(f'Cannot use the control queue {path}: {exc}', 'invalid-stage-control') from exc
+    return path
+
+
+def read_control_budget(path):
+    """Read the supervisor fields used to authorize and queue an extension."""
+    try:
+        budget = controls.read(path)
+        limits = budget['effective_limits']
+        original_limits = budget['original_limits']
+        ceilings = {**controls.LIMIT_MAX, **controls.NATIVE_LIMIT_MAX}
+        start = budget['started_host_monotonic']
+        deadline = budget['deadline_host_monotonic']
+        if (type(budget['schema']) is not int or budget['schema'] != controls.SCHEMA
+                or budget['phase'] not in ('active', 'stopped')
+                or type(budget['revision']) is not int or budget['revision'] < 0
+                or type(start) not in (int, float) or not -math.inf < start < math.inf
+                or type(deadline) not in (int, float) or not -math.inf < deadline < math.inf
+                or not isinstance(limits, dict) or 'timeout_seconds' not in limits
+                or not isinstance(original_limits, dict) or limits.keys() != original_limits.keys()
+                or any(key not in ceilings or type(value) is not int or not 0 < value <= ceilings[key]
+                       for key, value in limits.items())):
+            raise ValueError('Malformed supervisor budget')
+    except (OSError, ValueError, controls.ControlError, KeyError, TypeError, RecursionError) as exc:
+        raise LabError(f'Cannot use the supervisor budget: {exc}', 'invalid-stage-control') from exc
+    return budget
+
+
+@contextlib.contextmanager
+def audit_intervention(args,kind,runroot,desc,state=None,*,will_queue=False,budget_revision=None):
     payload={k:getattr(args,k,None) for k in ('stage','revision','budget_revision','turns','timeout','tokens','message','interrupt','target')}
     if getattr(args,'tool_calls',None) is not None:payload['tool_calls']=args.tool_calls
     context={k:desc.get(k) for k in ('run_id','attempt_id','stage_id','segment_id')}
+    if state is not None:
+        context['segment_id'] = state.get('segment_id', context['segment_id'])
     context.update(id=str(uuid.uuid4()),intervention_id=str(uuid.uuid4()),kind=kind,
                    payload_digest=hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest())
     args._intervention=context
-    controls.audit(runroot,context,'requested')
-    try:
-        result=function(args)
-    except (LabError,controls.ControlError,OSError,ValueError) as exc:
-        accepted=any(e.get('id')==context['id'] and e['status']=='accepted' for e in controls.history(runroot))
-        controls.audit(runroot,context,'application_error' if accepted else 'rejected',reason_code='control_operation_failed')
-        raise
-    return result
+    failure={'reason_code':'control_operation_failed'}
+    with contextlib.ExitStack() as stack:
+        if kind in ('steer','extend_budget'):
+            try:
+                stack.enter_context(controls.history_lock(runroot))
+                requested=(context,'requested',{})
+                paths=[(requested,(context,'rejected',failure))]
+                if will_queue:
+                    # The normalized queue record has the same identities and
+                    # a digest of the same encoded length as the request.
+                    normalized={**context,'expected_stage_revision':state['revision'],
+                                'expected_budget_revision':budget_revision}
+                    prefix=(requested,(normalized,'accepted',{})) if kind=='steer' else (requested,)
+                    paths.append((*prefix,(normalized,'queued',{})))
+                    if kind=='steer':
+                        paths.append((*prefix,(context,'application_error',failure)))
+                controls.check_history_append(runroot,paths)
+                controls.audit(runroot,context,'requested')
+            except (OSError,controls.ControlError) as exc:
+                raise LabError(f'Cannot use the intervention history: {exc}', 'invalid-stage-control') from exc
+        else:
+            controls.audit(runroot,context,'requested')
+        try:
+            yield
+        except (LabError,controls.ControlError,OSError,ValueError):
+            accepted=any(e.get('id')==context['id'] and e['status']=='accepted' for e in controls.history(runroot))
+            controls.audit(runroot,context,'application_error' if accepted else 'rejected',**failure)
+            raise
 
 
 def cmd_extend_budget(args):
-    return audited_command(args,'extend_budget',_cmd_extend_budget)
-
-
-def _cmd_extend_budget(args):
-    runroot,desc,state = mutable_stage(args)
-    wait=float(getattr(args,'wait_seconds',0))
-    if not math.isfinite(wait) or not 0<=wait<=10:raise LabError('wait-seconds must be finite and 0..10', 'invalid-arguments')
-    with controls.lock(runroot,desc['stage_id']):
-        desc,state=controls.resolve(runroot,desc['stage_id'])
-        controls.check_mutable(desc,state,getattr(args,'revision',None))
-        result=_extend_budget(args,runroot,desc,state)
-    response=controls.budget_path(runroot,desc).parent/'budget-updates'/(result['command_id']+'.json')
+    with locked_control_stage(args, 'extend_budget') as (runroot, desc, state):
+        budget_path = controls.budget_path(runroot, desc)
+        budget = read_control_budget(budget_path)
+        folder = control_queue(budget_path.parent, 'budget-requests')
+        updates = control_queue(budget_path.parent, 'budget-updates')
+        # The supervisor publishes the updated limits into the existing inbox.
+        control_queue(Path(desc['control']), 'inbox', required=True)
+        with audit_intervention(args, 'extend_budget', runroot, desc, state,
+                                will_queue=True, budget_revision=budget['revision']):
+            wait = float(getattr(args, 'wait_seconds', 0))
+            if not math.isfinite(wait) or not 0 <= wait <= 10:
+                raise LabError('wait-seconds must be finite and 0..10', 'invalid-arguments')
+            result = _extend_budget(args, runroot, desc, state, budget, folder)
+    response = updates / (result['command_id'] + '.json')
     deadline=time.monotonic()+wait
     while wait and time.monotonic()<deadline:
         if response.exists():
@@ -3573,8 +3895,7 @@ def _cmd_extend_budget(args):
     return 1 if result['status']=='rejected' else 0
 
 
-def _extend_budget(args,runroot,desc,state):
-    budget=controls.read(controls.budget_path(runroot,desc))
+def _extend_budget(args,runroot,desc,state,budget,folder):
     if budget.get('native_budget_error'):raise LabError('Native budget accounting is unavailable; a new authorized attempt is required', 'accounting-unavailable')
     if budget['phase']!='active' or time.monotonic()>=budget['deadline_host_monotonic']:
         raise LabError('Budget update is late or no active supervisor', 'budget-update-refused')
@@ -3594,7 +3915,7 @@ def _extend_budget(args,runroot,desc,state):
     if values==budget['effective_limits']:raise LabError('No effective budget increase requested', 'budget-update-refused')
     request=controls.command_record(desc,state,'extend_budget',{
         'expected_budget_revision':budget['revision'],'limits':values},args._intervention)
-    folder=controls.budget_path(runroot,desc).parent/'budget-requests';folder.mkdir(exist_ok=True)
+    folder.mkdir(exist_ok=True)
     controls.atomic(folder/(request['id']+'.json'),request)
     controls.audit(runroot,request,'queued')
     result={'status':'queued','command_id':request['id'],'stage_id':desc['stage_id']}
@@ -3602,26 +3923,30 @@ def _extend_budget(args,runroot,desc,state):
 
 
 def cmd_steer(args):
-    return audited_command(args,'steer',_cmd_steer)
-
-
-def _cmd_steer(args):
-    runroot,desc,state = mutable_stage(args)
-    with controls.lock(runroot,desc['stage_id']):
-        desc,state = controls.resolve(runroot,desc['stage_id'])
-        controls.check_mutable(desc,state,getattr(args,'revision',None))
-        data=controls.command_record(desc,state,'steer',{'message':args.message,'interrupt':bool(args.interrupt)},args._intervention)
-        if not isinstance(args.message,str) or not args.message.strip() or len(args.message.encode())>128*1024:raise LabError('Steering message must be nonempty and bounded', 'steering-refused')
-        controls.audit(runroot,data,'accepted')
-        path=Path(desc['inbox'])/'directives';path.mkdir(exist_ok=True)
-        controls.atomic(path/(data['id']+'.json'),data,0o644)
-        controls.audit(runroot,data,'queued')
+    with locked_control_stage(args, 'steer') as (runroot, desc, state):
+        path = control_queue(Path(desc['inbox']), 'directives')
+        with audit_intervention(args, 'steer', runroot, desc, state, will_queue=True):
+            data=controls.command_record(desc,state,'steer',{'message':args.message,'interrupt':bool(args.interrupt)},args._intervention)
+            if not isinstance(args.message,str) or not args.message.strip() or len(args.message.encode())>128*1024:raise LabError('Steering message must be nonempty and bounded', 'steering-refused')
+            path.mkdir(exist_ok=True)
+            controls.audit(runroot,data,'accepted')
+            controls.atomic(path/(data['id']+'.json'),data,0o644)
+            controls.audit(runroot,data,'queued')
     print(json.dumps({'status':'queued','stage_id':desc['stage_id'],'command_id':data['id']}))
     return 0
 
 
 def cmd_patch_session(args):
-    return audited_command(args,'patch',_cmd_patch_session)
+    runroot=find_run_dir(args)
+    require_open_control_run(runroot)
+    try:
+        desc,state=controls.resolve(runroot,getattr(args,'stage',None))
+        desc={**desc,'segment_id':state.get('segment_id',desc['segment_id'])}
+    except (OSError,ValueError,controls.ControlError):
+        identity=controls.read(runroot/'identity.json') if (runroot/'identity.json').exists() else {}
+        desc={**identity,'stage_id':None,'segment_id':None}
+    with audit_intervention(args,'patch',runroot,desc):
+        return _cmd_patch_session(args)
 
 
 def _cmd_patch_session(args):
@@ -3668,13 +3993,24 @@ def _cmd_patch_session(args):
         raise LabError(str(exc),'unsafe-workspace-patch') from exc
 
 
+def host_probe_base_url(endpoint: dict) -> str:
+    """Choose the host probe route without altering the endpoint used by a run."""
+    if 'host_base_url' in endpoint:
+        return endpoint['host_base_url']
+    base_url = endpoint['base_url']
+    if sys.platform == 'darwin':
+        with contextlib.suppress(ValueError):
+            return container_route.host_route(base_url)
+    return base_url
+
+
 def host_endpoint_check(endpoint: dict, key: str, timeout: float = 10.0) -> tuple[str, str, str]:
     """GET /models from the host. Returns (status, detail, reason). Container reachability is
     confirmed separately by `preflight`; a host pass does not prove the child can connect."""
     from http.client import HTTPException
     from urllib.error import HTTPError, URLError
     from urllib.request import ProxyHandler, Request
-    base=endpoint.get('host_base_url',endpoint['base_url'])
+    base = host_probe_base_url(endpoint)
     try:
         req = Request(base.rstrip('/') + '/models', headers={'Authorization': key_rules.authorization(key)})
         with no_redirects.opener(ProxyHandler({})).open(req, timeout=timeout) as response:
@@ -3737,6 +4073,10 @@ def _tmp_check(args, image) -> dict:
         name = 'pi-lab-tmp-check-' + uuid.uuid4().hex[:10]
         argv = docker_args(other, image['id'], workspace, control, state, name, 'none', access='ro')
         result = stream_run(argv + ['boundary'], top / 'logs', 60, name)
+        if result.get('launch_failure'):
+            failure = ContainerStartError(result, 'preflight', 'boundary')
+            return {'check': 'tmp-writable', 'status': 'fail', 'process': result, 'detail': str(failure),
+                    'reason': failure.reason, 'remedy': failure.remedy}
         rows = []
         for line in (top / 'logs/stdout.jsonl').read_text(errors='replace').splitlines() if (top / 'logs/stdout.jsonl').exists() else []:
             with contextlib.suppress(ValueError):
@@ -4115,9 +4455,9 @@ def cmd_doctor(args) -> int:
     if endpoint_path:
         try:
             templates = []
-            endpoint = load_endpoint(input_path(Path(endpoint_path)), templates=templates)
+            endpoint = load_endpoint(input_path(Path(endpoint_path)), templates=templates, for_host_probe=True)
             refuse_stored_key_in_templates(endpoint, templates, getattr(args, 'secrets_dir', None))
-            add('endpoint-file', 'ok', f'{endpoint_path}: {endpoint["model"]} at host {endpoint.get("host_base_url",endpoint["base_url"])}; child {endpoint["base_url"]}')
+            add('endpoint-file', 'ok', f'{endpoint_path}: {endpoint["model"]} at host {host_probe_base_url(endpoint)}; child {endpoint["base_url"]}')
         except (LabError, controls.ControlError, ValueError, OSError) as exc:
             endpoint = None
             add('endpoint-file', 'fail', f'{endpoint_path}: {exc}', exc.reason if isinstance(exc, LabError) else
@@ -4526,7 +4866,7 @@ def parser():
             q.add_argument('--endpoint', help='Use this endpoint JSON for direct inference (default: saved, session-confirmed environment)')
             q.add_argument('--session', help='Use this session for environment confirmation (default: PI_LAB_SESSION)')
             q.add_argument('--network', default='bridge',
-                           help='Select container networking (default: %(default)s). Use none, endpoint-only '
+                           help='Select container networking (default: %(default)s). Use none, endpoint-only (experimental) '
                                 'via the model relay, or an existing Docker network.')
             q.add_argument('--allow-host-network', action='store_true',
                            help='Permit host or container:<id> networking (default: refuse both)')
@@ -4551,11 +4891,11 @@ def parser():
                 q.add_argument('--compiled-plan',
                                help='Run this frozen application plan.json (default: unset). Use --project with an isolated workspace.')
                 q.add_argument('--max-turns', type=int,
-                               help='Set every agent stage turn ceiling to 1–100 (default: keep plan values)')
+                               help='Experimental. Set every agent stage turn ceiling to 1–100 (default: keep plan values)')
                 q.add_argument('--max-total-tokens', type=int,
-                               help='Set every agent stage token ceiling to 1–10000000 (default: keep plan values)')
+                               help='Experimental. Set every agent stage token ceiling to 1–10000000 (default: keep plan values)')
                 q.add_argument('--agent-timeout-seconds', type=int,
-                               help='Set every agent stage timeout to 1–3600 seconds (default: keep plan values)')
+                               help='Experimental. Set every agent stage timeout to 1–3600 seconds (default: keep plan values)')
             q.add_argument('--in-place', action='store_true',
                            help='Run against the original project files (default: use an isolated copy)'
                            if name == 'run' else 'Request an in-place workspace (default: off). Smoke always makes a fresh workspace.')
@@ -4623,6 +4963,8 @@ def parser():
                             help='Require this supervisor budget revision (default: no explicit expectation)')
     extend_cmd.add_argument('--wait-seconds', type=float, default=0,
                             help='Wait up to 10 seconds for the supervisor to apply the update (default: %(default)s, return immediately)')
+    extend_cmd.add_argument('--format', choices=['text', 'json'], default='text',
+                            help='Print refusals as text or as one JSON object (default: %(default)s)')
 
     steer_cmd = sub.add_parser('steer', help='Queue guidance for the next session segment')
     steer_cmd.add_argument('--run', help='Select this run directory (default: latest run in --results-dir)')
@@ -4633,6 +4975,8 @@ def parser():
     steer_cmd.add_argument('--message', required=True, help='Inject this guidance into the next session segment (required)')
     steer_cmd.add_argument('--interrupt', action='store_true',
                            help='Request interruption and authorized linked continuation (default: queue without interrupting)')
+    steer_cmd.add_argument('--format', choices=['text', 'json'], default='text',
+                           help='Print refusals as text or as one JSON object (default: %(default)s)')
 
     patch_cmd = sub.add_parser('patch-session', help='Patch a prepared stage before it starts')
     patch_cmd.add_argument('--run', help='Select this run directory (default: latest run in --results-dir)')
@@ -4890,6 +5234,7 @@ def browser_check(args):
         process = run_stage(args, image['id'], root, workspace, 'browser',
                             ['browser'] + (['--webgl'] if args.software_webgl else []), network='none', timeout=90)
         report['process'] = process
+        require_started_container(process, 'preflight', 'browser')
         stdout = root / 'browser' / 'stdout.jsonl'
         observations = [untrusted.loads(line) for line in stdout.read_text().splitlines() if line.strip()]
         report['observations'] = observations
@@ -4911,6 +5256,8 @@ def browser_check(args):
         code = outcomes.reason_of(exc)
         report['reason'] = code if code != reasons.INTERNAL_ERROR else 'browser-admission-failed'
         report['error_type'] = type(exc).__name__
+        if isinstance(exc, ContainerStartError):
+            report.update(phase=exc.phase, reason=exc.reason, remedy=exc.remedy, process=exc.process)
     finally:
         save(root / 'browser-admission.json', report)
     print(json_text(report, indent=2))
@@ -4950,16 +5297,18 @@ def classify_failure(exc, phase=None) -> dict:
     fields = outcomes.failure_fields(exc, diagnostic)
     code = fields['reason']
     if diagnostic is not None or isinstance(exc, RUNNER_ERRORS):
-        # Runner-owned and input errors are blocked; the caller names the phase only when it knows it.
-        return {'kind': 'blocked', 'status': exc.status if isinstance(exc, LabError) else 'BLOCKED',
-                'exit_code': EXIT_NEEDS_SECRET if code == 'missing-secret' else 2,
-                'reason': code, 'phase': phase,
-                'message': diagnostic.get('message', code) if diagnostic is not None else str(exc),
-                'remedy': fit_command(fields['remedy']) if fields.get('remedy') else None,
-                # An exception the runner did not map to a cause keeps its class name on the terminal.
-                'unmapped': code == reasons.INTERNAL_ERROR and not isinstance(exc, (LabError, controls.ControlError))}
+        failure = {'kind': 'blocked', 'status': exc.status if isinstance(exc, LabError) else 'BLOCKED',
+                   'exit_code': EXIT_NEEDS_SECRET if code == 'missing-secret' else 2,
+                   'reason': code, 'phase': phase,
+                   'message': diagnostic.get('message', code) if diagnostic is not None else str(exc),
+                   'remedy': fit_command(fields['remedy']) if fields.get('remedy') else None,
+                   # An exception the runner did not map to a cause keeps its class name on the terminal.
+                   'unmapped': code == reasons.INTERNAL_ERROR and not isinstance(exc, (LabError, controls.ControlError))}
+        if isinstance(exc, ContainerStartError):
+            failure.update(phase=exc.phase, launch={'stage': exc.stage, 'process': exc.process})
+        return failure
     # An unexpected exception keeps its class name on the terminal; the saved record keeps a code.
-    return {'kind': 'internal', 'status': 'INTERNAL', 'exit_code': 70, 'reason': reasons.INTERNAL_ERROR, 'phase': None,
+    return {'kind': 'internal', 'status': 'INTERNAL', 'exit_code': 70, 'reason': reasons.INTERNAL_ERROR, 'phase': phase,
             'message': str(exc), 'remedy': reasons.remedy(reasons.INTERNAL_ERROR), 'class': type(exc).__name__}
 
 
@@ -4974,14 +5323,18 @@ def emit_failure(exc, *, phase=None, held_by='', outcome=None, exit_code=None):
     Text: the BLOCKED or INTERNAL line and its remedy on stderr. JSON: one object on stderr.
     A note about a command that ends otherwise gives `outcome` and `exit_code`, the status and the exit code
     the command ends with: the line and the object carry them in place of the failure's own."""
+    failure = classify_failure(exc, phase)
+    if exit_code is not None:
+        failure = {**failure, 'status': outcome or failure['status'], 'exit_code': exit_code}
+    return _print_failure(exc, failure, held_by=held_by)
+
+
+def _print_failure(exc, failure, *, held_by=''):
     redactor = application_credentials.Redactor(secret_store.diagnostic_secrets())
 
     def sanitize(text):
         return failure_text(text, redactor)
 
-    failure = classify_failure(exc, phase)
-    if exit_code is not None:
-        failure = {**failure, 'status': outcome or failure['status'], 'exit_code': exit_code}
     if json_output():
         if failure['kind'] == 'admission':
             held_by = _busy_holder({**failure['diagnostic'], 'error_digest': outcomes.error_digest(exc)}, exc)
@@ -4992,6 +5345,8 @@ def emit_failure(exc, *, phase=None, held_by='', outcome=None, exit_code=None):
         record = {'status': failure['status'], 'reason': failure['reason'], 'phase': failure['phase'],
                   'message': message, 'remedy': sanitize(failure['remedy']) if failure['remedy'] else None,
                   'exit_code': failure['exit_code']}
+        if OUTPUT['op'] in ('ensure-image', 'preflight') and 'launch' in failure:
+            record.update(failure['launch'])
         print(json_text(redactor.value(record), ensure_ascii=False), file=sys.stderr)
         return failure['exit_code']
     if failure['kind'] == 'admission':
@@ -5001,6 +5356,7 @@ def emit_failure(exc, *, phase=None, held_by='', outcome=None, exit_code=None):
                     'exit_code': 2, 'infrastructure': infrastructure}
         print(json.dumps(redactor.value(document)), file=sys.stderr)
     else:
+        phase = failure['phase']
         location = f' phase={phase}' if phase and failure['kind'] == 'blocked' else ''
         if failure['kind'] == 'blocked':
             unmapped = f' ({type(exc).__name__})' if failure['unmapped'] else ''
@@ -5030,12 +5386,15 @@ def failure_document(op: str, failure: dict) -> dict | None:
     redactor = application_credentials.Redactor(secret_store.diagnostic_secrets())
     if kind == 'run_result':
         # The same record as an evidence-free run result: status, reason and exit code of the failure.
-        document = outcomes.fallback(outcomes.initial(), 'command', failure['reason'])
-        document.update(status=failure['status'], exit_code=failure['exit_code'])
+        document = outcomes.fallback(outcomes.initial(), 'command', failure['reason'],
+                                     status=failure['status'], exit_code=failure['exit_code'])
         return redactor.value(document)
-    return redactor.value({'schema': 1, 'document_type': kind, 'status': failure['status'],
-                           'reason': failure['reason'], 'remedy': failure['remedy'] or None,
-                           'exit_code': failure['exit_code']})
+    document = {'schema': 1, 'document_type': kind, 'status': failure['status'],
+                'reason': failure['reason'], 'remedy': failure['remedy'] or None,
+                'exit_code': failure['exit_code']}
+    if 'launch' in failure:
+        document.update(phase=failure['phase'], **failure['launch'])
+    return redactor.value(document)
 
 
 def cli_failure(exc, phase=None):

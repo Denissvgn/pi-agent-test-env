@@ -49,11 +49,11 @@ python3 "$SKILL_DIR/scripts/pi_lab.py" quickstart --base-url http://host.docker.
 It uses and saves the image `pi-agent-tests:core-1.12.0`, so `run` and `delegate` take it, and says so when that replaces another saved default. Without `--pi-version` it takes the newest release, also after a run with it. To get only the image:
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --pi-version 1.12.0
+python3 "$SKILL_DIR/scripts/pi_lab.py" ensure-image --pi-version 1.12.0 --image pi-agent-tests:core-1.12.0
 export PI_LAB_IMAGE=pi-agent-tests:core-1.12.0
 ```
 
-The variable makes `doctor`, `preflight`, `smoke`, `run` and `delegate` in that shell use the image, above every saved default. `ensure-image --pi-version` without `--image` names the image `pi-agent-tests:core-RELEASE`, also when `PI_LAB_IMAGE` or a saved `image` is a name for another release; that name stays as it is. A name with a registry in front, such as `localhost:5000/pi-agent-tests:core-1.12.0`, counts as your own name, and a name given with `--image` is taken as it is.
+The variable makes `doctor`, `preflight`, `smoke`, `run` and `delegate` in that shell use the image, above every saved default. `ensure-image --pi-version RELEASE` uses the image name you pass with `--image`. If you omit `--image`, it uses the configured default, including a custom name such as `localhost:5000/pi-agent-tests:core-1.12.0` saved in `defaults.json` or supplied by `PI_LAB_IMAGE`. With no configured name, or when that name is a built-in `pi-agent-tests:core-*` or `pi-agent-tests:browser-*` name for a different Pi release, it selects `pi-agent-tests:core-RELEASE` and leaves any saved setting in place.
 
 Earlier reviewed releases (0.87.1, 1.2.0, 1.5.2 and 1.11.0) stay selectable with their reviewed contracts. 1.5.2 was qualified with 4.11.0 and is not qualified again for 4.12.0, 0.87.1 and 1.2.0 are not qualified again, no campaign ran on 1.11.0, and no removal is scheduled. A release that has no reviewed contract is refused; nothing is substituted for it. The contracts are in [PI-COMPATIBILITY.md](PI-COMPATIBILITY.md), [PI-1.2.0.md](PI-1.2.0.md), [PI-1.5.2.md](PI-1.5.2.md), [PI-1.11.0.md](PI-1.11.0.md) and [PI-1.12.0.md](PI-1.12.0.md).
 

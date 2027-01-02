@@ -132,6 +132,8 @@ class HashRecordTests(unittest.TestCase):
             # Every record that holds the targets is read back through the record reader.
             names = ('summary.json', 'result.json', 'protected-links.json', 'protected-before.json')
             records = {name: lab.controls.read(run / name) for name in names if (run / name).exists()}
+            if 'protected-before.json' in records:
+                self.assertEqual(lab.read_protected_record(run / 'protected-before.json'), records['protected-before.json'])
             sizes = {name: (run / name).stat().st_size for name in records}
         return code, records, sizes
 
@@ -182,9 +184,13 @@ class HashRecordTests(unittest.TestCase):
             added = lab.protected_link_targets(workspace, ['tests'])
             alone = saved_size(lab.protected_hashes(workspace, ['tests']))
             with mock.patch.object(lab.controls, 'RECORD_LIMIT', alone - 1):
-                self.assertIn('files/f00000' + 'x' * 200, lab.protected_before(workspace, ['tests'], added))
-            with mock.patch.object(lab.controls, 'RECORD_LIMIT', alone), self.assertRaises(lab.LabError):
-                lab.protected_before(workspace, ['tests'], added)
+                with self.assertRaises(lab.LabError) as stopped:
+                    lab.protected_before(workspace, ['tests'], added)
+                self.assertEqual(stopped.exception.reason, 'protected-record-too-large')
+            with mock.patch.object(lab.controls, 'RECORD_LIMIT', alone):
+                with self.assertRaises(lab.LabError) as stopped:
+                    lab.protected_before(workspace, ['tests'], added)
+                self.assertEqual(stopped.exception.reason, 'too-many-links')
 
 
 if __name__ == '__main__':

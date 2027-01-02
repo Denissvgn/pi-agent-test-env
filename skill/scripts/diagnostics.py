@@ -27,6 +27,16 @@ class LabError(RuntimeError):
         self.remedy = remedy
 
 
+class ContainerStartError(LabError):
+    """A Docker launch refusal with the supervisor receipt and its place in the run."""
+
+    def __init__(self, process, phase, stage):
+        reason = process['launch_failure']
+        super().__init__(f'Docker could not start {stage}. Inspect its launch and cleanup evidence.',
+                         reason, remedy(reason))
+        self.process, self.phase, self.stage = process, phase, stage
+
+
 def failure_text(text, redactor):
     """Remove credentials and endpoint URLs before exposing exception details."""
     text = text.encode('utf-8', 'backslashreplace').decode()

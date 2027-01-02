@@ -1,8 +1,9 @@
 # Troubleshooting
 
-Find the code first. A blocked or failed command prints `BLOCKED [code]: message`
-or `INTERNAL [ClassName]: message`; a command run with `--format json` (for example `doctor --format json`) prints the object that carries the
-same code in `reason`. The message is for people and may change; the code does not.
+Find the code first. A blocked or failed command can print `BLOCKED [code]: message`,
+`FAIL [code]: message` or `INTERNAL [ClassName]: message`. For JSON output from commands
+such as `doctor --format json`, read `reason` in the failure object or the command's document.
+The code is stable across changes to the message.
 The first table lists every code with its attribution (who has to act), meaning and
 default remedy. The sections after it cover the situations that the table alone does
 not explain. `pi_lab.py` stands for `python3 "$SKILL_DIR/scripts/pi_lab.py"`.
@@ -39,7 +40,7 @@ not explain. `pi_lab.py` stands for `python3 "$SKILL_DIR/scripts/pi_lab.py"`.
 | `confirmation-invalid` | configuration | The confirmation record is invalid or its directory is not safe. | Run `env confirm --session ID` again; if it persists, remove the confirmation directory that the message names. |
 | `confirmation-required` | configuration | The change was not confirmed. | Read the list that `apply --check` prints, then pass --yes or answer y on a terminal. |
 | `context-too-small` | configuration | The context window of the model is smaller than the endpoint requires. | Load the model with a larger context window or lower context_window and max_tokens in the endpoint file. |
-| `context-unknown` | configuration | The context window of the model is not given and the server does not report it. | Pass --context-window with the context that the server loaded, and --max-tokens with the reply cap, to `env save`. |
+| `context-unknown` | configuration | The context window of the model is not given and the server does not report it. | Pass the loaded context window to `env save` with --context-window. Use --max-tokens to set the reply cap explicitly. |
 | `control_lock_busy` | infrastructure | A control-plane lock stayed held for longer than the bounded wait. | Find the process that holds the lock (a stopped steer, extend-budget or patch command), end it and try again. |
 | `controller_lost` | infrastructure | The supervising controller of the run was lost. | Check whether the parent process was stopped or its terminal closed, then start a new run; the recorded evidence of stages that finished stays valid. |
 | `credential-unavailable` | configuration | The credential source named for an inference environment cannot be read. | Configure the explicitly selected credential source securely. |
@@ -123,6 +124,7 @@ not explain. `pi_lab.py` stands for `python3 "$SKILL_DIR/scripts/pi_lab.py"`.
 | `network-not-allowed` | configuration | A setup or check stage asks for network access that was not allowed. | Review the stage and pass --allow-setup-network or --allow-check-network only if it must reach the network. |
 | `output-exists` | configuration | The output file already exists and is not overwritten. | Choose another --output or remove the existing file. |
 | `output-invalid` | configuration | The output file cannot be created. | Choose an --output in an existing, writable directory. |
+| `owner-proof-workspace-unsupported` | configuration | The initial workspace cannot be recorded by the application helper owner proof. | Fix the reported path or its read access, or reduce the copied tree with --exclude or a smaller checkout, then rerun using the same lease. |
 | `package-integrity` | configuration | The installed skill files differ from MANIFEST.sha256, or the manifest is missing or damaged. | Reinstall the skill from a release archive, then re-run `doctor`. A source tree that is not a release may differ from its manifest; files you changed on purpose are reported here and do not stop a run. |
 | `path-inside-project` | configuration | A path the runner owns (lock file, control or runtime directory) lies inside the project, where agents could change it. | Keep the lock file, the secret store and the evidence directory outside the project; pass a path outside it with --lock-file, --secrets-dir or --results-dir. |
 | `path-unsupported` | configuration | A path contains a comma or a newline, which Docker bind specifications cannot carry. | Move the project or evidence directory to a path without commas or newlines. |
@@ -136,6 +138,8 @@ not explain. `pi_lab.py` stands for `python3 "$SKILL_DIR/scripts/pi_lab.py"`.
 | `project-unreadable` | configuration | A file or directory of the project cannot be read, so the project cannot be copied or hashed. | Fix the permissions of the path named in the message, then re-run. An --exclude pattern helps only for a directory: the hashes of the project cover excluded files too. |
 | `protect-invalid` | configuration | A --protect path does not exist in the project or leaves it. | Pass paths relative to the project that exist and stay inside it. |
 | `protected-path` | configuration | The change touches a path that the plan protects. | Review the change and make it in the project yourself if you want it. No option applies a change to a protected path. |
+| `protected-record-invalid` | infrastructure | A protected input record cannot be read or uses an invalid format. | Inspect the named record and report the runner error. |
+| `protected-record-too-large` | configuration | The protected input record exceeds its size limit. | Protect fewer paths or use a smaller workspace, then re-run. |
 | `prune-incomplete` | infrastructure | A run that `runs prune` selected could not be removed completely, or a removal that was cut short could not be finished. | Repeat `runs prune --yes`: a run that is only partly removed is hidden and has lost its seal, and the next prune finishes it. If the same row fails again, fix the cause that it names, or remove the directory that `left` names yourself. A run that changed meanwhile is not an error: it is listed under skipped. |
 | `python-version` | configuration | The Python interpreter is older than the supported floor. | Install Python 3.12 or later, then re-run `doctor`. |
 | `resource-policy-invalid` | configuration | The resource policy or admission wait is invalid | Review the resource policy and CLI overrides against RESOURCES.md. Use finite supported limits and a lock wait in 0..3600 seconds; correct the input before dispatch. |
@@ -247,42 +251,48 @@ reports `context-unknown` because the server does not state the context it loade
 **Why.** The context window the saved environment declares is larger than the model
 was loaded with, or the reply cap plus the prompt does not fit the window.
 
-**What to do.** Either load the model on the server with a larger context, or lower the
-declared values. Pass the values that the server actually uses:
+**What to do.** For an unknown window, look up the loaded context in the server configuration. If the request
+doesn't fit, load a larger window or reduce the prompt or reply cap. When saving, use the actual loaded size in
+place of `32768`:
 
 ```bash
-python3 "$SKILL_DIR/scripts/pi_lab.py" env save --base-url URL --model MODEL --context-window 32768 --max-tokens 10240 &&
-python3 "$SKILL_DIR/scripts/pi_lab.py" env status --session ID
+python3 "$SKILL_DIR/scripts/pi_lab.py" env save --base-url URL --model MODEL --context-window 32768 &&
+python3 "$SKILL_DIR/scripts/pi_lab.py" quickstart
 ```
 
-Replace `32768` and `10240` with the context the server reports and a reply cap that fits
-it; do not guess them. For a model that thinks before it answers, 10,240 was enough for the model
-that we tested; other models can need more ([below](#a-reply-is-cut-at-the-reply-cap)). A context value that is
-too small for the task makes the agent stop early, so do not lower it just to pass the
-check.
+If the server needs a key, use `PI_API_KEY`. For a keyless server add `--no-auth` to `env save`; on Linux add
+`--host-gateway` when using `host.docker.internal`. Add `--max-tokens` to choose a cap below the loaded window.
 
 ## A reply is cut at the reply cap
 
-**What you see.** `quickstart`, `run`, `smoke` or `delegate` ends with `FAIL`. `quickstart` prints a
-line such as `stage agent-2-reviewer ended the run (completed); the checks passed`.
-`status --run RUN` shows the verdict `agent_incomplete`, attribution `model`, reason `completed`.
-Neither says why. `RUN` is the run directory. Look for a cut reply:
+**What you see.** `quickstart`, `run`, `smoke` and `delegate` name the stage where Pi recorded a `length`
+stop. `status --run RUN` and `report --run RUN` show the same evidence. For example:
 
-```bash
-grep '"length"' RUN/result.json
+```text
+FAIL: the checks passed.
+Stage agent-2-reviewer: The provider cut a reply (stop reason length). Requested reply cap: 1024 tokens. Reported output at the cut: 768 tokens.
+Remedy: Check the provider’s output limit and the remaining context. Shorten the prompt or use a larger loaded context window if space is tight.
 ```
 
-A match means that a reply reached the reply cap (`max_tokens`) and was cut. No match means
-another cause, for example a required tool that the agent did not use, or an empty last answer.
+The checks and the stage have separate results. A process can exit normally (`completed`) while its stage
+fails with verdict `agent_incomplete`. Empty answers and missing required tool calls have their own messages
+when the record identifies them. Older records with a length stop and no saved cap display `unknown`.
 
 **Why.** The reply cap limits each reply of the model. What a model thinks
 before it answers usually counts too, so a model that thinks at length needs a large cap. One cut reply
 makes its stage invalid, even when later replies and the check are fine: the runner does not call
-a stage complete if one of its replies was cut. `env save`, and so `quickstart`, chooses the
-smaller of 4,096 and one eighth of the context window when you name no cap.
+a stage complete if one of its replies was cut. On a new setup, `quickstart` and `env save` choose a cap of 10,240
+tokens when the loaded context is at least 32,768. With a smaller window they use one eighth rounded down,
+up to 4,096 tokens. `quickstart` reuses matching saved settings, including previously chosen caps.
 
-**What to do.** Load the model with a context window of at least 32,768 tokens, then save the
-environment again with a larger cap:
+**What to do.** A reported output count below the requested cap can reflect a lower output limit or less
+room in the context. Check the provider configuration and the available context. Shorten the prompt or use a
+larger loaded window if space is tight. The output count is provider usage for the cut reply, and the saved
+cap is the configured maximum. The record may have neither the exact limit sent on the wire nor the
+provider's internal limit.
+
+Check the saved window and cap with `env status`. If the configured cap is the limiting setting, choose a
+cap that fits alongside the prompt in the loaded window. For example, to raise a saved cap to 10,240 tokens:
 
 ```bash
 python3 "$SKILL_DIR/scripts/pi_lab.py" env save --base-url URL --model MODEL --max-tokens 10240
@@ -293,17 +303,17 @@ such as `--host-gateway`, `--no-auth` or `--context-window`. The changed environ
 confirmed again: `--session ID` or `PI_LAB_SESSION` confirms it while saving, and `quickstart`
 asks you otherwise. Then run again.
 
-For an endpoint file that you give to `run --endpoint`, raise the `max_tokens` in that file instead.
+For an endpoint file that you give to `run --endpoint`, raise `max_tokens` in that file. For a stage with
+its own inference binding or compiled configuration, update that stage's inference configuration and revalidate it before running again.
 
 | Context window of the model | `env save --max-tokens 10240` |
 |---|---|
 | 8,192 | refused with `invalid-endpoint`: the cap must be smaller than the window |
-| 16,384 | accepted without a warning; Pi lowers the cap as the prompt grows, so a reply can still be cut |
+| 16,384 | accepted, with only 6,144 tokens of headroom at the full cap |
 | 32,768 or more | accepted |
 
-On any window, Pi may lower the cap when the prompt leaves too little room for it.
-10,240 lowers the risk and does not remove it: a longer reply is still cut. The longest one that
-we measured had 9,740 tokens.
+Long prompts can leave less room for replies or make the request exceed the model's window. A 10,240-token cap
+covered the longest measured reply of 9,740 tokens. A longer reply can still be cut.
 
 ## The model makes no tool calls
 

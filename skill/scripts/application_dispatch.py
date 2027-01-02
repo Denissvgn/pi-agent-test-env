@@ -262,6 +262,9 @@ def execute(args,attempt,lab):
         if not credentials.workspace_inspected_clean(workspace,credentials.Redactor(args._application_values)):
             shutil.rmtree(workspace)
         raise
+    from application_owner_cleanup import check_initial_workspace
+    summary['infrastructure']['phase']='plan'
+    check_initial_workspace(workspace)
     summary['infrastructure']['phase']='host';summary['host']=lab.require_host(args)
     lab.require_platform_features(args,lab.required_features(args))
     if not application_execution._same_policy(args.resource_report['effective'],plan['runtime']['resources']):
@@ -282,8 +285,8 @@ def execute(args,attempt,lab):
     args.frozen_agent_profile=agent_profiles.freeze(profile,runroot/'agent-profile')
     summary['agent_profile']={'id':profile['id'],'kind':profile['kind'],'sha256':agent_profiles.identity(profile),'loading':'unverified'}
     before=lab.tree_hashes(workspace);lab.save(runroot/'files-before.json',before)
-    protected=list(before);lab.record_protected_links(runroot,workspace,protected,summary)
-    lab.save(runroot/'protected-before.json',lab.protected_hashes(workspace,lab.effective_protected(runroot,protected)))
+    protected=list(before);added=lab.record_protected_links(runroot,workspace,protected,summary)
+    lab.save(runroot/'protected-before.json',lab.protected_before(workspace,protected,added))
     summary['provenance']={'plan_sha256':plan['plan_sha256'],'input_manifest_sha256':manifest['manifest_sha256'],
         'runner_content_sha256':manifest['runner']['sha256'],'snapshot_sha256':provenance.digest(before),
         'configuration_sha256':provenance.digest({k:v for k,v in args._application_endpoint.items() if k!='api_key_env'}),
@@ -302,6 +305,7 @@ def execute(args,attempt,lab):
     values=args._application_values
     boundary=lab.run_stage(args,image['id'],runroot,workspace,'boundary',['boundary'],network='none',redaction_secrets=values)
     attempt.process(boundary)
+    lab.require_started_container(boundary, 'preflight', 'boundary')
     if boundary['exit_code'] or boundary.get('cleanup_confirmed') is not True:raise lab.LabError('Application boundary admission failed; inspect boundary/stderr.log','isolation-probe-failed')
     indexed=getattr(args,'_indexed_session',None)
     if indexed:
@@ -317,6 +321,7 @@ def execute(args,attempt,lab):
     key=lab.endpoint_secret(endpoint,args) if indexed or remote else args._application_key
     preflight=lab.run_stage(args,image['id'],runroot,workspace,'preflight',['preflight'],endpoint=endpoint,secret=key,timeout=150,redaction_secrets=values)
     attempt.process(preflight)
+    lab.require_started_container(preflight, 'preflight', 'preflight')
     if preflight['exit_code'] or preflight.get('cleanup_confirmed') is not True:
         raise lab.preflight_error(args,runroot,'preflight',endpoint,'Application inference admission failed; inspect preflight/stderr.log')
     summary['infrastructure'].update(status='ready',phase='agents')
@@ -357,6 +362,7 @@ def execute(args,attempt,lab):
         summary['invocation']['status']='invalid';attempt.persist()
         result=lab.run_stage(args,image['id'],runroot,workspace,label,['agent'],task=task,endpoint=endpoint,secret=key,
                              access='ro',timeout=stage['limits']['timeout_seconds']+30,redaction_secrets=values)
+        lab.require_started_agent(result, summary['invocation'], label)
         evidence=result.get('evidence',{});verified=evidence.get('completion_verified') is True
         any_recovered=any_recovered or evidence.get('invocation_status')=='recovered'
         attempt.process(result)

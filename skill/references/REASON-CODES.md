@@ -35,15 +35,15 @@ and paste the output between the markers.
   not expect is `internal-error`. A class name is never a reason. For an
   `internal-error` that is not a `LabError` or `ControlError`,
   `infrastructure.error_class` holds the class name, and nothing else, in
-  `result.json`. On the terminal an unmapped `ValueError` or `OSError` prints
-  `BLOCKED [internal-error] (ValueError): message` with exit code 2, any other
-  unexpected class prints `INTERNAL [ClassName]: message` with exit code 70, and
-  an error that names its own code prints `BLOCKED [code]: message`; `runs prune` prints
-  `INCOMPLETE [prune-incomplete]: message` when it had begun.
+  `result.json`. On the terminal an unmapped `ValueError` or `OSError` keeps the
+  class after `[internal-error]`. Another unexpected class prints
+  `INTERNAL [ClassName]: message` with exit code 70. Other errors show their code,
+  as in `BLOCKED [code]: message` or `FAIL [code]: message` for a failed run after
+  launch. `runs prune` prints `INCOMPLETE [prune-incomplete]: message` when it had begun.
 
 With `--format json` (every command that has the option: `run`, `smoke`, `preflight`,
 `doctor`, `ensure-image`, `env`, `status`, `delegate`, `quickstart`, `diff`, `apply`,
-`runs`, `defaults show` and `validate-experiment`), a failure is exactly one JSON object on stderr, except
+`runs`, `defaults show`, `steer`, `extend-budget` and `validate-experiment`), a failure is exactly one JSON object on stderr, except
 where the list below says otherwise, with the fields
 `status`, `reason`, `phase`, `message`, `remedy` and `exit_code`, carrying the code
 and remedy of this table. The stdout of `run`, `smoke`, `preflight`, `doctor` and
@@ -53,10 +53,13 @@ its `document_type` names it (`run_result`, `preflight_report`, `doctor_report`,
 `run` checks its command line before it takes the host lease and refuses a mistake with
 exit code 2 and the code of its cause, without a run directory; the stdout document is
 then the failure document of a `run_result`. `status --watch` ends with the exit code of the sealed run.
+For a new `run` or `smoke` failure, the stderr failure object's `exit_code` agrees with the command exit and
+the corresponding `run_result`. The [durable outcome table](TEST-CONTRACT.md#durable-outcomes) covers the
+case of a command interrupted after its result was sealed.
 `diff` and `apply` take `--format json` too: stdout is then one document (`run_diff`,
 `run_apply`), also when the command fails after its options were accepted. In text
 format they print text only. `runs list`, `runs show` and `runs prune` do the same
-(`run_list`, `run_show`, `run_prune`).
+(`run_list`, `run_show`, `run_prune`). `steer` and `extend-budget` print their queue result as JSON on stdout in both formats.
 A command line that argparse rejects under `--format json` is the same failure
 object, with reason `invalid-arguments`, exit code 2, a remedy that names the `--help`
 of the command, and no usage text; `--format` may be abbreviated (`--form json`) as argparse
@@ -67,19 +70,29 @@ A refusal is documented on stdout and on stderr (`run`, `smoke`, `preflight`, `e
 whose report is its one document with its `status` and every failed check with its reason and
 remedy, and every `env` command, whose document carries `state` and `reason` and whose exit
 codes are 2, 10, 11 and 12; `env new-session` and `env path` print one bare value) or on stderr
-only (`status` and `validate-experiment`). A usage error adds a document on stdout only for `doctor`, `ensure-image`,
+only (`status`, `steer`, `extend-budget` and `validate-experiment`). A usage error adds a document on stdout only for `doctor`, `ensure-image`,
 `preflight`, `smoke`, `run` and `delegate`.
 A signal (SIGINT, SIGTERM, SIGHUP, SIGQUIT) that stops a command under `--format json` ends it with exit
 code 130, the failure object with status `INTERRUPTED`, reason `interrupted` and exit code 130 on stderr, and,
 for the commands that have a document on a usage error, `diff`, `apply` and `runs`, that document (unless it
 printed it already) with the same status and reason; `env`, `status`, `quickstart`, `defaults show` and
-`validate-experiment` leave the object only. This holds for every command except a run that has started: `run`, `smoke` and `delegate`
+`steer`, `extend-budget` and `validate-experiment` leave the object only. This holds for every command except a run that has started: `run`, `smoke` and `delegate`
 seal it as `INTERRUPTED`, exit with code 2 and print one document and no failure object, as the run
 documents say. The `run_result` of an interrupted run has therefore two shapes: sealed, `INTERRUPTED` with
 exit code 2, for a run that had started; unsealed, `INTERRUPTED` with exit code 130, `infrastructure.reason` `interrupted` and
 `persistence` `unavailable`, for a signal that came before the run had made its evidence directory.
 `status` of a run directory that does not exist is blocked with reason `run-not-found` and
-exit code 2, with or without `--watch`. A command module that cannot be loaded, or whose
+exit code 2, with or without `--watch`. `steer` and `extend-budget` use the same reason and
+exit code when `--run` or `--results-dir` is passed an empty path, the selected
+path is missing, or no run is selected from the results directory. A missing
+component in a configured results path still counts as missing before resolving
+relative components.
+Only omitting `--run` selects the latest run.
+An inaccessible run target, a damaged control destination, or an unreadable or
+malformed record required by the command is blocked with `invalid-stage-control`
+and exit code 2, without writing an intervention. This includes malformed
+intervention history.
+A command module that cannot be loaded, or whose
 `register` is not callable or fails, is blocked with exit code 2 and names the module and the
 class of the error.
 On native Windows, where the runner cannot load, every command prints only its failure
@@ -116,7 +129,7 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `confirmation-invalid` | configuration | The confirmation record is invalid or its directory is not safe. | Run `env confirm --session ID` again; if it persists, remove the confirmation directory that the message names. |
 | `confirmation-required` | configuration | The change was not confirmed. | Read the list that `apply --check` prints, then pass --yes or answer y on a terminal. |
 | `context-too-small` | configuration | The context window of the model is smaller than the endpoint requires. | Load the model with a larger context window or lower context_window and max_tokens in the endpoint file. |
-| `context-unknown` | configuration | The context window of the model is not given and the server does not report it. | Pass --context-window with the context that the server loaded, and --max-tokens with the reply cap, to `env save`. |
+| `context-unknown` | configuration | The context window of the model is not given and the server does not report it. | Pass the loaded context window to `env save` with --context-window. Use --max-tokens to set the reply cap explicitly. |
 | `control_lock_busy` | infrastructure | A control-plane lock stayed held for longer than the bounded wait. | Find the process that holds the lock (a stopped steer, extend-budget or patch command), end it and try again. |
 | `controller_lost` | infrastructure | The supervising controller of the run was lost. | Check whether the parent process was stopped or its terminal closed, then start a new run; the recorded evidence of stages that finished stays valid. |
 | `credential-unavailable` | configuration | The credential source named for an inference environment cannot be read. | Configure the explicitly selected credential source securely. |
@@ -200,6 +213,7 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `network-not-allowed` | configuration | A setup or check stage asks for network access that was not allowed. | Review the stage and pass --allow-setup-network or --allow-check-network only if it must reach the network. |
 | `output-exists` | configuration | The output file already exists and is not overwritten. | Choose another --output or remove the existing file. |
 | `output-invalid` | configuration | The output file cannot be created. | Choose an --output in an existing, writable directory. |
+| `owner-proof-workspace-unsupported` | configuration | The initial workspace cannot be recorded by the application helper owner proof. | Fix the reported path or its read access, or reduce the copied tree with --exclude or a smaller checkout, then rerun using the same lease. |
 | `package-integrity` | configuration | The installed skill files differ from MANIFEST.sha256, or the manifest is missing or damaged. | Reinstall the skill from a release archive, then re-run `doctor`. A source tree that is not a release may differ from its manifest; files you changed on purpose are reported here and do not stop a run. |
 | `path-inside-project` | configuration | A path the runner owns (lock file, control or runtime directory) lies inside the project, where agents could change it. | Keep the lock file, the secret store and the evidence directory outside the project; pass a path outside it with --lock-file, --secrets-dir or --results-dir. |
 | `path-unsupported` | configuration | A path contains a comma or a newline, which Docker bind specifications cannot carry. | Move the project or evidence directory to a path without commas or newlines. |
@@ -213,6 +227,8 @@ on stderr (one line, or that object), with reason `platform-unsupported` and exi
 | `project-unreadable` | configuration | A file or directory of the project cannot be read, so the project cannot be copied or hashed. | Fix the permissions of the path named in the message, then re-run. An --exclude pattern helps only for a directory: the hashes of the project cover excluded files too. |
 | `protect-invalid` | configuration | A --protect path does not exist in the project or leaves it. | Pass paths relative to the project that exist and stay inside it. |
 | `protected-path` | configuration | The change touches a path that the plan protects. | Review the change and make it in the project yourself if you want it. No option applies a change to a protected path. |
+| `protected-record-invalid` | infrastructure | A protected input record cannot be read or uses an invalid format. | Inspect the named record and report the runner error. |
+| `protected-record-too-large` | configuration | The protected input record exceeds its size limit. | Protect fewer paths or use a smaller workspace, then re-run. |
 | `prune-incomplete` | infrastructure | A run that `runs prune` selected could not be removed completely, or a removal that was cut short could not be finished. | Repeat `runs prune --yes`: a run that is only partly removed is hidden and has lost its seal, and the next prune finishes it. If the same row fails again, fix the cause that it names, or remove the directory that `left` names yourself. A run that changed meanwhile is not an error: it is listed under skipped. |
 | `python-version` | configuration | The Python interpreter is older than the supported floor. | Install Python 3.12 or later, then re-run `doctor`. |
 | `resource-policy-invalid` | configuration | The resource policy or admission wait is invalid | Review the resource policy and CLI overrides against RESOURCES.md. Use finite supported limits and a lock wait in 0..3600 seconds; correct the input before dispatch. |

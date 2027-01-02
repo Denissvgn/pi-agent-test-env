@@ -72,7 +72,9 @@ class Host:
         self.calls.append(('save', {'base_url': args.base_url, 'model': args.model, 'session': args.session,
                                     'no_auth': args.no_auth}))
         out({'saved': True, 'fingerprint': 'env:000000000000', 'host_gateway': False,
-             'environment': {'base_url': args.base_url, 'model': args.model, 'api_key_env': 'PI_API_KEY'},
+             'environment': {'base_url': args.base_url, 'model': args.model, 'api_key_env': 'PI_API_KEY',
+                             'context_window': 32768, 'max_tokens': 10240},
+             'defaults': {'max_tokens': {'value': 10240, 'source': 'fixture'}},
              'confirmed_for_session': args.session})
         return 0
 
@@ -390,7 +392,7 @@ class SecondInvocationTests(QuickstartCase):
         return out
 
     def test_a_second_invocation_after_a_success_neither_saves_an_environment_nor_builds_an_image(self):
-        self.first()
+        self.assertIn('context 32768, reply cap 10240 tokens', self.first())
         saved = mock.Mock(side_effect=AssertionError('the environment was saved again'))
         built = mock.Mock(side_effect=AssertionError('the image was built again'))
         for argv in ((), ('--base-url', BASE)):
@@ -401,6 +403,19 @@ class SecondInvocationTests(QuickstartCase):
                 self.assertIn('4/7 image: reused pi-agent-tests:core-' + NEWEST, out)
         saved.assert_not_called()
         built.assert_not_called()
+
+    def test_quickstart_reuses_an_explicit_cap_without_rewriting_the_environment(self):
+        self.first()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = lab.main(['env', 'save', '--base-url', BASE, '--model', 'unit-model', '--context-window', '32768',
+                             '--max-tokens', '4096', '--no-verify'])
+        self.assertEqual(code, 0)
+        endpoint = lab_env.endpoint_path()
+        before = endpoint.read_bytes()
+        code, out, err = self.quickstart('--base-url', BASE, patches=self.patches())
+        self.assertEqual(code, 0, err)
+        self.assertIn('context 32768, reply cap 4096 tokens', out)
+        self.assertEqual(endpoint.read_bytes(), before)
 
     def test_a_saved_environment_that_this_session_has_not_confirmed_is_confirmed_not_saved(self):
         self.first()
@@ -448,6 +463,9 @@ class JsonTests(QuickstartCase):
         for step in document['steps']:
             self.assertEqual(step['status'], 'done', step)
             self.assertTrue(step['result'])
+        detail = document['steps'][1]['detail']
+        self.assertEqual((detail['context_window'], detail['max_tokens']), (32768, 10240))
+        self.assertEqual(detail['defaults']['max_tokens']['value'], 10240)
         self.assertEqual(document['export'], f'export PI_LAB_SESSION={document["session"]}')
         self.assertEqual(err, '')
 

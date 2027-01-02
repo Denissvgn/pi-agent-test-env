@@ -9,7 +9,7 @@ import stat
 import uuid
 
 import stage_control as controls
-from diagnostics import ENVIRONMENT_STATE_CODES, LabError, default_remedy, failure_text
+from diagnostics import ContainerStartError, ENVIRONMENT_STATE_CODES, LabError, default_remedy, failure_text
 import reasons
 import lab_env
 import secret_store
@@ -40,6 +40,7 @@ CAUSES={'ProfileError':'unsupported-agent-profile','ScorerError':'invalid-plan',
         'BrowserPolicyFileError':'runtime-modified','DeclaredOutputError':'invalid-plan',
         'GatewayStateError':'gateway-state-unusable'}
 CLASS_NAME=re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
+COMMAND_FAILURE_EXITS = {'missing-secret': 3, reasons.INTERNAL_ERROR: 70}
 
 
 # The output state of the running command, shared with pi_lab (which reads and updates this object).
@@ -110,6 +111,21 @@ def initial():
 
 
 def status(record):
+    """Derive the run status and command exit from the recorded facts."""
+    outcome, code = _stage_status(record)
+    infrastructure = record['infrastructure']
+    if 'command_failure' not in infrastructure:
+        return outcome, code
+    failure = infrastructure['command_failure']
+    digest = infrastructure.get('error_digest')
+    if (infrastructure['status'] != 'failed' or not isinstance(failure, str)
+            or failure not in COMMAND_FAILURE_EXITS or infrastructure.get('reason') != failure
+            or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)):
+        raise ValueError('Inconsistent command failure classification')
+    return outcome, COMMAND_FAILURE_EXITS[failure]
+
+
+def _stage_status(record):
     if record['termination']['reason']=='cancelled':return 'INTERRUPTED',2
     if record['infrastructure']['status']!='ready' and record['invocation']['status']=='not_started':return 'BLOCKED',2
     native_ok=True
@@ -236,7 +252,9 @@ def _provider_errors(process):
     errors=stops.count('error') if isinstance(stops,list) else 0
     retries=trace.get('provider_retries')
     if isinstance(retries,dict) and retries.get('allowed') and type(retries.get('attempts')) is int:
-        errors-=min(max(retries['attempts'],0),errors)
+        replays=trace.get('provider_retry_replays',retries['attempts'])
+        if type(replays) is int:
+            errors-=min(max(replays,0),errors)
     return errors
 
 
@@ -283,6 +301,10 @@ def _derive(record):
     if reason=='cancelled':
         phase='check' if launched and scoring.get('status')=='cancelled' else here
         return 'cancelled',phase,latest(phase),'cancelled'
+    refusal = _section(record, 'last_process')
+    if refusal.get('started') is False and code and refusal.get('launch_failure') == code:
+        outcome = 'blocked' if prelaunch and refusal.get('cleanup_confirmed') is True else 'infrastructure_fault'
+        return outcome, _text(infra.get('phase')), _text(infra.get('stage')), code
     # Stage failures that a later row names; a run they stopped before launch is not `blocked`.
     unconfirmed=next((row for row in agents+checks if _unconfirmed(process(row))),None)
     cleanup=(unconfirmed is not None or 'cleanup_error' in (reason,trigger)
@@ -516,6 +538,9 @@ class Attempt:
         identity=controls.read(root/'identity.json')
         if any(identity.get(k)!=record.get(k) for k in ('run_id','attempt_id')):raise controls.ControlError('Recovery identity mismatch')
         result=cls.__new__(cls);result.root=root;result.record=copy.deepcopy(record);result.sealed=None
+        # Recovery records what happened to the abandoned attempt under the new supervisor.
+        infrastructure = result.record.get('infrastructure')
+        if isinstance(infrastructure, dict):infrastructure.pop('command_failure', None)
         result.record['sealed']=False
         return result
 
@@ -535,7 +560,7 @@ class Attempt:
         if result.get('exit_code') or reason!='completed':self.cause(reason,result.get('exit_code'))
         if result.get('cleanup_confirmed') is False:self.cause('cleanup_error')
 
-    def fail(self,exc):
+    def fail(self,exc, *, command_failure=None):
         self.record['infrastructure']['status']='failed'
         diagnostic = failure_fields(exc, admission_diagnostic(exc))
         # Keep diagnostic identifiers, never raw exception text/keys/URLs.
@@ -553,16 +578,29 @@ class Attempt:
             self.record['infrastructure']['registry_diagnostic']=diagnostic['registry_diagnostic']
         else:self.record['infrastructure'].pop('registry_diagnostic',None)
         self.record['infrastructure']['error_digest']=error_digest(exc)
+        if command_failure is None:
+            self.record['infrastructure'].pop('command_failure', None)
+        else:
+            self.record['infrastructure']['command_failure'] = command_failure
         # The class name of an unexpected error is not lost with its reason; it is a name and never a message.
         name=type(exc).__name__
         if (reason==reasons.INTERNAL_ERROR and not isinstance(exc,(LabError,controls.ControlError)) and admission_diagnostic(exc) is None
                 and CLASS_NAME.fullmatch(name)):
             self.record['infrastructure']['error_class']=name
         else:self.record['infrastructure'].pop('error_class',None)
+        if isinstance(exc, ContainerStartError):
+            process = exc.process
+            self.record['infrastructure'].update(phase=exc.phase, stage=exc.stage)
+            self.record['last_process'] = process
+            self.record['termination'].update(
+                reason='not_started' if process.get('cleanup_confirmed') is True else 'cleanup_error',
+                trigger=None if process.get('cleanup_confirmed') is True else 'not_started',
+                process_exit_code=process.get('docker_exit_code'))
         if self.record['scoring']['status']=='not_started':
             self.record['scoring'].update(status='skipped',reason='infrastructure_failure')
         elif self.record['scoring']['status']=='running':
-            self.record['scoring'].update(status='error',reason='scorer_execution_failed')
+            self.record['scoring'].update(status='error',reason=reason if isinstance(exc, ContainerStartError)
+                                          else 'scorer_execution_failed')
 
     def cancel(self):
         self.cause('cancelled')
@@ -628,10 +666,11 @@ class Attempt:
         self.sealed=None;self.record['sealed']=False
 
 
-def fallback(record,phase,reason):
+def fallback(record,phase,reason, *, status='BLOCKED', exit_code=2):
     result=copy.deepcopy(record)
-    result.update(status='BLOCKED',exit_code=2,sealed=False,persistence='unavailable')
+    result.update(status=status,exit_code=exit_code,sealed=False,persistence='unavailable')
     result['infrastructure'].update(status='failed',phase=phase,reason=reason)
+    result['infrastructure'].pop('command_failure', None)
     result['scoring'].update(status='skipped',reason='evidence_unavailable')
     # An ID and sanitized dimensions are retained even if no file could be saved.
     return {k:result[k] for k in ('schema','document_type','run_id','attempt_id','status','exit_code',

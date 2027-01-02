@@ -656,9 +656,15 @@ class DryRunTests(Fixture):
             document, _, _ = self.dry()
         self.assertEqual(spy.call_count, len(document['stages']))
         built = [lab.docker_args(*call.args, **call.kwargs) for call in spy.call_args_list]
+        runroot = Path(document['run']['run_directory'])
         for stage, argv in zip(document['stages'], built):
-            # Every launch carries the two labels of its registry record; the options come from docker_args.
-            labelled = ownership_registry.with_launch_labels(run_preview.shown(argv), '<launch-id>', '<registry-id>')
+            logdir = runroot / stage['label']
+            if stage['kind'] == 'image-probe':
+                logdir = self.home / '.cache' / 'pi-agent-test-env' / 'probe-<random>' / 'logs'
+            elif stage['kind'] == 'agent':
+                logdir = logdir / 'segments' / '<segment-id>'
+            launch = lab.docker_launch_arguments(run_preview.shown(argv), logdir)
+            labelled = ownership_registry.with_launch_labels(launch, '<launch-id>', '<registry-id>')
             self.assertEqual(stage['docker_arguments'][:len(labelled) - 2], labelled[:len(labelled) - 2])
         agent = next(stage for stage in document['stages'] if stage['kind'] == 'agent')
         self.assertEqual(agent['docker_arguments'][-3:], ['agent', '--task', '/opt/pi-control/segments/<segment-id>/task.json'])

@@ -55,7 +55,7 @@ function within(candidate, root) {
  * Validates that targetPath resolves strictly within workspaceRoot.
  * Performs lexical containment checks and resolves symlinks, dangling ones too.
  */
-export function isWithinWorkspace(targetPath, cwd, workspaceRoot = "/workspace") {
+export function isWithinWorkspace(targetPath, cwd, workspaceRoot = "/workspace", { checkOriginal = false } = {}) {
   if (!targetPath || typeof targetPath !== "string") {
     return false;
   }
@@ -68,9 +68,17 @@ export function isWithinWorkspace(targetPath, cwd, workspaceRoot = "/workspace")
     return false;
   }
 
-  // Symlink escape check
-  const real = physicalPath(resolved);
-  return real !== null && (within(real, root) || within(real, physicalPath(root) ?? root));
+  const staysInside = (absolute) => {
+    const real = physicalPath(absolute);
+    return real !== null && (within(real, root) || within(real, physicalPath(root) ?? root));
+  };
+  if (!staysInside(resolved)) return false;
+  if (!checkOriginal) return true;
+
+  // Bash and Python open the literal spelling. Resolve links before consuming
+  // later parent components, which path.resolve would have removed already.
+  const original = path.isAbsolute(targetPath) ? targetPath : (cwd || root) + "/" + targetPath;
+  return original === resolved || staysInside(original);
 }
 
 /**
@@ -109,9 +117,9 @@ function isProtectedAncestor(p) {
  * by default). A tmpDir of "/", one inside a protected root and one that is a
  * link itself, which the agent could have put there, are ignored.
  */
-export function isWritablePath(targetPath, cwd, workspaceRoot = "/workspace", tmpDir = process.env.TMPDIR) {
+export function isWritablePath(targetPath, cwd, workspaceRoot = "/workspace", tmpDir = process.env.TMPDIR, options) {
   const names = toolNames(targetPath);
-  return names !== null && names.every((name) => isWritableName(name, cwd, workspaceRoot, tmpDir));
+  return names !== null && names.every((name) => isWritableName(name, cwd, workspaceRoot, tmpDir, options));
 }
 
 function isLink(abs) {
@@ -122,8 +130,8 @@ function isLink(abs) {
   }
 }
 
-function isWritableName(targetPath, cwd, workspaceRoot, tmpDir) {
-  if (isWithinWorkspace(targetPath, cwd, workspaceRoot)) {
+function isWritableName(targetPath, cwd, workspaceRoot, tmpDir, options) {
+  if (isWithinWorkspace(targetPath, cwd, workspaceRoot, options)) {
     return true;
   }
   if (typeof tmpDir === "string" && path.isAbsolute(tmpDir)) {
@@ -132,7 +140,7 @@ function isWritableName(targetPath, cwd, workspaceRoot, tmpDir) {
     if (tmp === null || tmp === "/" || underProtected(tmp) || underProtected(lexical) || isLink(lexical)) {
       return false;
     }
-    return isWithinWorkspace(targetPath, cwd, tmpDir);
+    return isWithinWorkspace(targetPath, cwd, tmpDir, options);
   }
   return false;
 }
@@ -868,12 +876,15 @@ function analyzeScript(text, st, ctx) {
 
 function analyzeList(cmds, st, ctx) {
   if (ctx.depth > MAX_DEPTH) return true;
-  return cmds.some((cmd) => analyzeCommand(cmd, st, ctx));
+  return cmds.some((cmd, index) => {
+    const literalPython = ctx.depth === 1 && (index === 0 || index === 1 && isLiteralCd(cmds[0]));
+    return analyzeCommand(cmd, st, ctx, literalPython);
+  });
 }
 
 const WRITE_REDIRECTS = new Set([">", ">>", ">|", "&>", "&>>", "<>", ">&"]);
 
-function analyzeCommand(cmd, st, ctx) {
+function analyzeCommand(cmd, st, ctx, literalPython) {
   const inner = { ...ctx, depth: ctx.depth + 1 };
   // Substitutions run in a subshell that starts from the current state.
   for (const sub of cmd.subs) if (analyzeList(sub, cloneState(st), inner)) return true;
@@ -904,6 +915,10 @@ function analyzeCommand(cmd, st, ctx) {
 
   const argv = [];
   for (const w of cmd.words.slice(k)) argv.push(...expandFields(w, st, ctx));
+  if (k === 0 && literalPython) {
+    const python = inspectPythonFiles(argv, cmd, st, ctx);
+    if (python !== null) return python;
+  }
   return analyzeArgv(argv, cmd, st, ctx, {});
 }
 
@@ -921,6 +936,94 @@ const WRITEISH_CODE = /\bopen\s*\([^)]*,\s*['"]?[rbt]*[wax+]|[>]|\b(write\w*|app
 
 function codeBlocked(code) {
   return mentionsProtected(code) && WRITEISH_CODE.test(code);
+}
+
+// Match complete statements in a small set of Python file operations. A path is a
+// literal with no escapes, interpolation or other Python string syntax to decode.
+const PYTHON_PATH = String.raw`(['"])([A-Za-z0-9_./ -]+)\1`;
+const PYTHON_ENCODING = String.raw`(?:,\s*encoding\s*=\s*(?:'utf-8'|"utf-8"))?`;
+const PYTHON_READS = [
+  new RegExp(String.raw`^open\(\s*${PYTHON_PATH}\s*(?:,\s*(?:'r[bt]?'|"r[bt]?")\s*)?${PYTHON_ENCODING}\s*\)\.read\(\s*\)$`),
+  new RegExp(String.raw`^Path\(\s*${PYTHON_PATH}\s*\)\.(?:read_bytes\(\s*\)|read_text\(\s*(?:encoding\s*=\s*(?:'utf-8'|"utf-8"))?\s*\))$`),
+];
+const PYTHON_WRITES = [
+  new RegExp(String.raw`^open\(\s*${PYTHON_PATH}\s*,\s*(?:'w[bt]?'|"w[bt]?")\s*${PYTHON_ENCODING}\s*\)\.write\((.+)\)$`),
+  new RegExp(String.raw`^Path\(\s*${PYTHON_PATH}\s*\)\.write_(?:text|bytes)\((.+)\)$`),
+];
+
+function isLiteralCd(cmd) {
+  return cmd.op === "&&" && cmd.words.length === 2 && !cmd.redirs.length && !cmd.subs.length &&
+    wordLiteral(cmd.words[0]) === "cd" && /^\/[A-Za-z0-9_./ -]*$/.test(wordLiteral(cmd.words[1])) &&
+    cmd.words.every((w) => w.parts.every((p) => p.t === "lit"));
+}
+
+function pythonFileEffects(code) {
+  const reads = [];
+  const writes = [];
+  const data = new Set();
+  let pathlib = false;
+  const read = (expression) => {
+    const match = PYTHON_READS[0].exec(expression) ?? (pathlib && PYTHON_READS[1].exec(expression));
+    if (match) reads.push(match[2]);
+    return Boolean(match);
+  };
+  for (const line of code.split(/[;\n]/)) {
+    const statement = line.trim();
+    if (!statement) continue;
+    if (statement === "from pathlib import Path") { pathlib = true; continue; }
+    const assignment = /^([a-z][a-zA-Z0-9_]*)\s*=\s*(.+)$/.exec(statement);
+    if (assignment && assignment[1] !== "open" && assignment[1] !== "print" && read(assignment[2])) {
+      data.add(assignment[1]);
+      continue;
+    }
+    const print = /^print\((.+)\)$/.exec(statement);
+    if (print && (data.has(print[1].trim()) || read(print[1].trim()))) continue;
+    if (read(statement)) continue;
+    const write = PYTHON_WRITES[0].exec(statement) ?? (pathlib && PYTHON_WRITES[1].exec(statement));
+    if (!write || !(data.has(write[3].trim()) || read(write[3].trim()))) return null;
+    writes.push(write[2]);
+  }
+  return { reads, writes, pathlib };
+}
+
+// Return null to use the ordinary guard for other commands and opaque Python.
+function inspectPythonFiles(argv, cmd, st, ctx) {
+  if (!/^(?:\/usr\/(?:local\/)?bin\/)?python3(?:\.\d+)?$/.test(argv[0] ?? "") || cmd.subs.length) return null;
+  if (cmd.words.length !== argv.length || cmd.words.some((w, i) =>
+    wordLiteral(w) !== argv[i] || w.parts.some((p) => p.t !== "lit"))) return null;
+  const isolated = argv[1] === "-I";
+  const args = argv.slice(isolated ? 2 : 1);
+  const inputs = cmd.redirs.filter((r) => !WRITE_REDIRECTS.has(r.op));
+  let code;
+  if (args.length === 2 && args[0] === "-c" && !inputs.length && cmd.words.at(-1).parts.every((p) => p.q)) {
+    code = args[1];
+  } else if ((!args.length || args.length === 1 && args[0] === "-") && inputs.length === 1) {
+    const input = inputs[0];
+    if (input.op === "<<" && (input.fd === null || input.fd === "0") && input.heredoc?.quoted &&
+        /^[A-Za-z_][A-Za-z0-9_]*$/.test(wordLiteral(input.target)) && input.target.parts.every((p) => p.t === "lit")) {
+      code = input.heredoc.body;
+    }
+  }
+  if (code === undefined) return null;
+  const effects = pythonFileEffects(code);
+  if (effects === null || !effects.reads.length) return null;
+
+  const protectedCwd = st.cwd !== null && isProtectedPath(st.cwd, "/");
+  const protectedPath = (p) => isProtectedPath(p, st.cwd);
+  if (effects.writes.some(protectedPath)) return true;
+  if (!protectedCwd && !effects.reads.some(protectedPath)) return null;
+  // Only rely on the standard pathlib when Python excludes local modules.
+  if (effects.pathlib && !isolated) return null;
+  const allowedOutput = (p) => (path.posix.isAbsolute(p) || st.cwd !== null) &&
+    !protectedPath(p) && isWritablePath(p, st.cwd, "/workspace", ctx.env.TMPDIR ?? "", { checkOriginal: true });
+  if (!effects.writes.every(allowedOutput)) return true;
+  return cmd.redirs.some((r) => {
+    if (!WRITE_REDIRECTS.has(r.op)) return false;
+    if (r.op === "<>" || r.fd !== null && r.fd !== "1" && r.fd !== "2") return true;
+    if (r.dup) return false;
+    const target = wordLiteral(r.target);
+    return !r.target.parts.every((p) => p.t === "lit") || !/^[A-Za-z0-9_./ -]+$/.test(target) || !allowedOutput(target);
+  });
 }
 
 const INTERPRETERS = [
@@ -1292,7 +1395,8 @@ function analyzeArgv(argv, cmd, st, ctx, flags) {
  * expanded (known variables, ~, braces, globs) and normalised (repeated slashes,
  * . and .., symbolic links) before comparison, and the working
  * directory is tracked through cd, pushd, popd and options such as env -C: in a
- * protected directory only read-only commands may run.
+ * protected directory only read-only commands and recognized literal Python
+ * file operations with checked destinations may run.
  *
  * Reading or running files under /opt (cat /opt/x, python3 /opt/pi-lab/v.py)
  * stays allowed, and quoted text such as "a > /opt/b" is not a redirection.
@@ -1321,6 +1425,14 @@ export function isBlockedCommand(command, cwd = "/workspace", env = process.env)
   });
 }
 
+function stopRetryRun(message, code) {
+  try {
+    fs.writeSync(2, message + "\n");
+  } finally {
+    process.exit(code);
+  }
+}
+
 /**
  * Pi Extension: Workspace Boundary Guard.
  * Write/edit tool calls may target only the project workspace or TMPDIR. Bash
@@ -1334,6 +1446,24 @@ export function isBlockedCommand(command, cwd = "/workspace", env = process.env)
  */
 export default function (pi) {
   const WORKSPACE_ROOT = path.resolve("/workspace");
+
+  const retryLimit = process.env.PI_LAB_PROVIDER_RETRY_LIMIT;
+  if (retryLimit !== undefined) {
+    const limit = Number(retryLimit);
+    if (!Number.isInteger(limit) || limit < 1) {
+      stopRetryRun("PI_LAB_LIMIT: invalid transient provider retry budget", 2);
+    }
+
+    // Print mode supplies one prompt. With compaction and cache warming off,
+    // each later low-level run is a retry. Pi awaits agent_start before the
+    // first request in that run. Ordinary tool turns stay inside the same run.
+    let runs = 0;
+    pi.on("agent_start", () => {
+      if (++runs > 1 + limit) {
+        stopRetryRun("PI_LAB_LIMIT: transient provider retry budget exhausted", 124);
+      }
+    });
+  }
 
   pi.on("tool_call", (event, ctx) => {
     const cwd = ctx?.cwd || process.cwd() || WORKSPACE_ROOT;

@@ -302,10 +302,20 @@ TABLE = (
            'The protected paths hold links to more targets than the runner can guard.',
            ('Protect fewer paths, or remove or replace the links below the protected paths, then '
             're-run; a run is never started with only part of the protected set guarded.')),
+    Reason('protected-record-too-large', CONFIGURATION,
+           'The protected input record exceeds its size limit.',
+           'Protect fewer paths or use a smaller workspace, then re-run.'),
+    Reason('protected-record-invalid', INFRASTRUCTURE,
+           'A protected input record cannot be read or uses an invalid format.',
+           'Inspect the named record and report the runner error.'),
     Reason('project-too-large', CONFIGURATION,
            'The project copy exceeds the size limit.',
            ('Add --exclude patterns for generated or vendored files, stage a smaller checkout, or '
             'raise --max-project-mb if the host can afford it.')),
+    Reason('owner-proof-workspace-unsupported', CONFIGURATION,
+           'The initial workspace cannot be recorded by the application helper owner proof.',
+           ('Fix the reported path or its read access, or reduce the copied tree with --exclude or a smaller checkout, '
+            'then rerun using the same lease.')),
     Reason('network-not-allowed', CONFIGURATION,
            'A setup or check stage asks for network access that was not allowed.',
            ('Review the stage and pass --allow-setup-network or --allow-check-network only if it '
@@ -451,8 +461,8 @@ TABLE = (
             '--host-gateway, and keep the loopback address as --host-base-url.')),
     Reason('context-unknown', CONFIGURATION,
            'The context window of the model is not given and the server does not report it.',
-           ('Pass --context-window with the context that the server loaded, and --max-tokens with the reply '
-            'cap, to `env save`.')),
+           ('Pass the loaded context window to `env save` with --context-window. '
+            'Use --max-tokens to set the reply cap explicitly.')),
     Reason('context-too-small', CONFIGURATION,
            'The context window of the model is smaller than the endpoint requires.',
            ('Load the model with a larger context window or lower context_window and max_tokens in '

@@ -44,7 +44,7 @@ LIMITS = ('--context-window', '8192', '--max-tokens', '1024')
 class StubServer:
     """Lists one model, answers a chat and records every request. `entry` is what it says about the model."""
 
-    def __init__(self, entry=None, chat_status=200):
+    def __init__(self, entry=None, chat_status=200, api_path='/v1'):
         outer, self.requests, self.entry, self.chat_status = self, [], entry or {}, chat_status
 
         class Handler(BaseHTTPRequestHandler):
@@ -60,7 +60,7 @@ class StubServer:
 
             def do_GET(self):
                 outer.requests.append((self.path, None))
-                if self.path == '/v1/models':
+                if self.path == api_path + '/models':
                     self.answer(200, {'data': [{'id': MODEL, **outer.entry}]})
                 else:
                     self.answer(200, {})  # /props, which says nothing about the context
@@ -73,7 +73,7 @@ class StubServer:
 
         self.server = NumericHTTPServer(('127.0.0.1', 0), Handler)
         self.port = self.server.server_port
-        self.url = f'http://127.0.0.1:{self.port}/v1'
+        self.url = f'http://127.0.0.1:{self.port}{api_path}'
         threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': .02}, daemon=True).start()
 
     def close(self):
@@ -188,6 +188,107 @@ class RouteTests(CommandLine):
         remedy = reasons.remedy('endpoint-unreachable')
         for part in ('Inside Docker', '127.0.0.1', 'host.docker.internal', '--host-gateway'):
             self.assertIn(part, remedy)
+
+
+class DoctorEndpointRoutes(CommandLine):
+    child_url = 'http://host.docker.internal:18437/models/fixture/v1'
+
+    def endpoint_file(self, **routes):
+        path = self.root / 'endpoint.json'
+        path.write_text(json.dumps({'base_url': self.child_url, 'model': MODEL, 'context_window': 8192,
+                                    'max_tokens': 1024, 'api_key_env': 'PI_API_KEY', **routes}))
+        return path
+
+    def doctor(self, *args, prelude='', **env):
+        # Pin the routing decision so the same fixtures exercise the macOS branch on Linux CI.
+        macos = "import pi_lab, sys, types\npi_lab.sys = types.SimpleNamespace(**(vars(sys) | {'platform': 'darwin'}))\n"
+        done = fake_docker.run_command_line(('doctor', '--lock-file', self.root / 'lease', *args),
+                                           home=self.home, environment={**self.environment, **env}, prelude=macos + prelude)
+        return done, {row['check']: row for row in json.loads(done.stdout)['checks']}
+
+    def test_only_the_implicit_macos_docker_host_route_is_rewritten(self):
+        other = self.child_url.replace('host.docker.internal', 'model.example')
+        override = 'http://127.0.0.1:18438/override/v1'
+        for system, routes, expected in (
+            ('darwin', {}, self.child_url.replace('host.docker.internal', '127.0.0.1')),
+            ('darwin', {'base_url': 'https://gateway.docker.internal:18437/models/fixture/v1'},
+             'https://127.0.0.1:18437/models/fixture/v1'),
+            ('darwin', {'host_base_url': override}, override),
+            ('darwin', {'host_base_url': self.child_url}, self.child_url),
+            ('darwin', {'base_url': other}, other),
+            ('linux', {}, self.child_url),
+        ):
+            with self.subTest(system=system, routes=routes):
+                path = self.endpoint_file(**routes)
+                endpoint = lab.load_endpoint(path, for_host_probe=True)
+                opened = mock.Mock()
+                opened.open.return_value = io.BytesIO(json.dumps({'data': [{'id': MODEL}]}).encode())
+                with mock.patch.object(sys, 'platform', system), mock.patch.object(lab.no_redirects, 'opener', return_value=opened):
+                    self.assertEqual(lab.host_endpoint_check(endpoint, KEY)[0], 'ok')
+                opened.open.assert_called_once()
+                self.assertEqual(opened.open.call_args.args[0].full_url, expected + '/models')
+
+    def test_explicit_run_keeps_the_child_url_with_either_gateway_setting(self):
+        endpoint = self.endpoint_file()
+        for flags, gateway in (((), False), (('--host-gateway',), True)):
+            with self.subTest(flags=flags):
+                run = self.runtime('run', '--endpoint', endpoint, *flags)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                result = json.loads(run.stdout)
+                self.assertEqual(result['endpoint']['routes']['base_url']['url'], self.child_url)
+                self.assertEqual({mapped(argv) for _, argv in self.launches()}, {gateway})
+
+    def test_doctor_and_run_use_the_host_and_child_addresses_respectively(self):
+        server = self.server(api_path='/models/fixture/v1')
+        child = server.url.replace('127.0.0.1', 'host.docker.internal')
+        endpoint = self.endpoint_file(base_url=child)
+        before = endpoint.read_bytes()
+        self.assertSaved(self.save('--base-url', child, '--host-gateway'))
+        saved = self.config / 'endpoint.json'
+        saved_before = saved.read_bytes()
+        self.assertEqual(self.stored()['host_base_url'], server.url)
+        for inputs, gateway in ((('--endpoint', endpoint), False), (('--session', 's1'), True)):
+            with self.subTest(inputs=inputs):
+                server.requests.clear()
+                done, checks = self.doctor(*inputs)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(checks['endpoint-host-reachability']['status'], 'ok')
+                self.assertIn(f'host {server.url}; child {child}', checks['endpoint-file']['detail'])
+                self.assertEqual(server.requests, [('/models/fixture/v1/models', None)])
+                run = self.runtime('run', *inputs)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                result = json.loads(run.stdout)
+                self.assertEqual(result['endpoint']['routes']['base_url']['url'], child)
+                self.assertEqual({mapped(argv) for _, argv in self.launches()}, {gateway})
+        self.assertEqual(endpoint.read_bytes(), before)
+        self.assertEqual(saved.read_bytes(), saved_before)
+
+    def test_failed_skipped_and_missing_key_probes_stay_distinct(self):
+        endpoint = self.endpoint_file()
+        fail = """from urllib.error import URLError
+def unavailable(request, **options):
+    assert request.full_url == 'http://127.0.0.1:18437/models/fixture/v1/models'
+    raise URLError(request.full_url + ' ' + request.get_header('Authorization'))
+def unexpected_request(*args, **kwargs):
+    raise AssertionError('The host probe should have been skipped')
+from types import SimpleNamespace
+pi_lab.no_redirects.opener = lambda *args: SimpleNamespace(open=unavailable)
+"""
+        done, checks = self.doctor('--endpoint', endpoint, prelude=fail)
+        row = checks['endpoint-host-reachability']
+        self.assertEqual((done.returncode, row['status'], row['reason']), (2, 'fail', 'endpoint-unreachable'))
+        self.assertIn('<REDACTED>', row['detail'])
+        self.assertNotIn('http://', row['detail'])
+        self.assertNotIn(KEY, done.stdout + done.stderr)
+        skip = fail + 'pi_lab.no_redirects.opener = unexpected_request\n'
+        done, checks = self.doctor('--endpoint', endpoint, '--skip-network', prelude=skip)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(checks['endpoint-key']['status'], 'ok')
+        self.assertNotIn('endpoint-host-reachability', checks)
+        done, checks = self.doctor('--endpoint', endpoint, prelude=skip, PI_API_KEY='')
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertEqual(checks['endpoint-key']['reason'], 'missing-secret')
+        self.assertEqual(checks['endpoint-host-reachability']['status'], 'skip')
 
 
 class EarlierEnvironmentTests(CommandLine):
@@ -332,16 +433,21 @@ class HostMappingTests(CommandLine):
 class DefaultLimitTests(CommandLine):
     CONTAINER = ('--base-url', 'http://model-server:8080/v1')
 
-    def test_limits_that_are_left_out_come_from_the_server(self):
-        for reported, limits, context, cap in ((65536, (), 65536, 4096), (8192, (), 8192, 1024), (65536, ('--max-tokens', '512'), 65536, 512),
-                                               (65536, ('--context-window', '16384'), 16384, 2048)):
+    def test_defaults_follow_the_reported_or_declared_context(self):
+        cases = (
+            (65536, (), 65536, 10240, 'default for a context window of at least 32768 tokens'),
+            (8192, (), 8192, 1024, 'one eighth of the context window'),
+            (65536, ('--max-tokens', '512'), 65536, 512, None),
+            (65536, ('--context-window', '16384'), 16384, 2048, 'one eighth of the context window'),
+        )
+        for reported, limits, context, cap, cap_source in cases:
             with self.subTest(reported=reported, limits=limits):
                 server = self.server(entry={'max_model_len': reported})
                 done = self.save(*self.CONTAINER, '--host-base-url', server.url, limits=limits)
                 report = self.assertSaved(done)
                 self.assertEqual((self.stored()['context_window'], self.stored()['max_tokens']), (context, cap))
                 for option, field, value, source in (('--context-window', 'context_window', context, 'max_model_len'),
-                                                     ('--max-tokens', 'max_tokens', cap, 'one eighth of the context window')):
+                                                     ('--max-tokens', 'max_tokens', cap, cap_source)):
                     chosen = option not in limits
                     self.assertEqual(field in report['defaults'], chosen)
                     self.assertEqual(f'{option} is not given: {value} (' in done.stderr, chosen)
@@ -350,7 +456,7 @@ class DefaultLimitTests(CommandLine):
                         self.assertIn(source, report['defaults'][field]['source'])
                         self.assertIn(source, done.stderr)
 
-    def test_an_unknown_context_is_refused_and_both_options_are_named(self):
+    def test_an_unknown_context_is_refused_with_recovery_advice(self):
         silent = self.server(entry={'meta': {'n_ctx_train': 131072}})  # what a model was trained for is not what is loaded
         telling = self.server(entry={'max_model_len': 65536})
         for server, extra, key in ((silent, (), KEY), (silent, ('--max-tokens', '512'), KEY), (silent, ('--no-auth',), ''),
@@ -358,8 +464,10 @@ class DefaultLimitTests(CommandLine):
             with self.subTest(extra=extra):
                 done = self.save(*self.CONTAINER, '--host-base-url', server.url, *extra, limits=(), PI_API_KEY=key)
                 report = self.assertRefused(done, 'context-unknown')
-                self.assertIn('--context-window', report['detail'])
-                self.assertIn('--max-tokens', report['detail'])
+                why = 'it is not asked with --no-verify' if '--no-verify' in extra else 'the server does not report it'
+                self.assertIn(why, report['detail'])
+                self.assertIn('--context-window', report['next'])
+                self.assertIn('Use --max-tokens to set the reply cap explicitly.', report['next'])
                 self.assertFalse((self.root / 'secrets').exists())
         self.assertEqual(telling.requests, [])  # --no-verify sends no request
 
@@ -368,7 +476,7 @@ class DefaultLimitTests(CommandLine):
         done = self.save(*self.CONTAINER, '--host-base-url', server.url, limits=())
         self.assertRefused(done, 'chat-failed', 12)
         self.assertIn('--context-window is not given: 32768 (reported by the server as context_length)', done.stderr)
-        self.assertIn('--max-tokens is not given: 4096 (', done.stderr)
+        self.assertIn('--max-tokens is not given: 10240 (default for a context window of at least 32768 tokens)', done.stderr)
 
     def test_a_json_caller_finds_the_chosen_limits_in_the_document_only(self):
         server = self.server(entry={'max_model_len': 8192})

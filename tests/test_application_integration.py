@@ -59,8 +59,8 @@ class ApplicationIntegrationTests(unittest.TestCase):
                         record['termination'].update(reason='completed',process_exit_code=0)
                     record['agents']=[{'name':'synthetic-agent','process':process}]
                     if index==4:
-                        context={'schema':2,'id':str(uuid.uuid4()),'intervention_id':str(uuid.uuid4()),'run_id':record['run_id'],'attempt_id':record['attempt_id'],'stage_id':str(uuid.uuid4()),'kind':'extend_budget','payload_sha256':'synthetic'}
-                        lab.controls.audit(attempt.root,context,'accepted',fixture=True)
+                        context={'schema':2,'id':str(uuid.uuid4()),'intervention_id':str(uuid.uuid4()),'run_id':record['run_id'],'attempt_id':record['attempt_id'],'stage_id':str(uuid.uuid4()),'kind':'steer','payload_digest':'a'*64,'expected_stage_revision':1}
+                        lab.controls.audit(attempt.root,context,'accepted')
                     check=plan['checks'][0];contract=check['scorer'];parent=attempt.root/'scorers';parent.mkdir()
                     receipt=scoring.freeze(contract,parent/'0')
                     oracle=Path(receipt['root'])/'oracle.py'

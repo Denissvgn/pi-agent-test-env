@@ -201,6 +201,25 @@ class StageCommandTests(FinishedRun):
                         (Path(str(self.lease) + '.registry') / 'unknown').write_text('')
                         self.refused(self.run_dir, 'check-1-oracle')
 
+    def test_subprocess_checks_the_finished_run_before_a_missing_stage(self):
+        shutil.rmtree(self.run_dir / 'stages')
+        self.bind()
+        before = changes.tree(self.run_dir)
+        for words in self.stage_commands(self.run_dir, 'check-1-oracle')[:2]:
+            for output_format in ('text', 'json'):
+                with self.subTest(command=words[0], format=output_format):
+                    done = subprocess.run(
+                        [sys.executable, str(cleanup_fixtures.ROOT / 'scripts' / 'pi_lab.py'),
+                         *words, '--format', output_format],
+                        env={**os.environ, 'PI_LAB_LOCK_FILE': str(self.lease)}, stdin=subprocess.DEVNULL,
+                        capture_output=True, text=True, timeout=30)
+                    self.assertEqual((done.returncode, done.stdout), (2, ''), done.stderr)
+                    if output_format == 'json':
+                        failure = json.loads(done.stderr)
+                        self.assertEqual(failure['reason'], 'invalid-stage-control')
+                    self.assertIn('The run has ended, so none of its stages takes a command', done.stderr)
+                    self.assertEqual(changes.tree(self.run_dir), before)
+
     def test_a_damaged_stage_record_does_not_hide_the_proof_that_another_stage_leads_to(self):
         self.unseal()
         self.bind()

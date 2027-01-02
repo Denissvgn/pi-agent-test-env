@@ -9,6 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'skill/scripts'), str(ROOT / 'skill/runtime')]
 import indexed_contract
+import outcomes
 import pi_contract
 import pi_lab
 import segments
@@ -33,11 +34,11 @@ def retry_trace():
     return records
 
 
-def analyze_records(records, **options):
+def analyze_records(records, exit_code=0, **options):
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / 'stdout.jsonl'
         path.write_text(''.join(json.dumps(record) + '\n' for record in records))
-        return analyze(path, 'test-model', [], 0, release='1.2.0', **options)
+        return analyze(path, 'test-model', [], exit_code, release='1.2.0', **options)
 
 
 class PiConfigurationTests(unittest.TestCase):
@@ -112,6 +113,42 @@ class RetryEvidenceTests(unittest.TestCase):
         receipt = analyze_records(records, provider_retries=3)
         self.assertIn('Provider retries exhausted', receipt['policy_errors'])
         self.assertFalse(receipt['agent_invocation_verified'])
+
+    def test_worker_traces_distinguish_retries_stops_and_interruptions(self):
+        events=retry_trace()
+        scheduled=next(i for i,e in enumerate(events) if e['type']=='auto_retry_start')
+        events[scheduled]['maxAttempts']=1
+        settled=events[-1]
+        clean=[events[0],*(event for event in events[scheduled+1:] if event['type']!='auto_retry_end')]
+        refused=copy.deepcopy(events[:scheduled])
+        refused[-1]['willRetry']=False
+        exhausted=copy.deepcopy([*events[:scheduled+1],*refused[1:]])
+        exhausted.append({'type':'auto_retry_end','attempt':1,'success':False})
+        cases=(
+            ('clean',clean,0,0,0,[],'verified',0),
+            ('recovered',events,0,1,1,['error'],'verified',0),
+            ('exhausted',[*exhausted,settled],0,1,1,['error','error'],'invalid',1),
+            ('refused',[*refused,settled],0,0,0,['error'],'invalid',1),
+            ('interrupted',events[:scheduled+1],130,1,0,['error'],'invalid',1),
+        )
+        for case,trace,exit_code,attempts,replays,stops,status,errors in cases:
+            with self.subTest(case=case):
+                result=analyze_records(trace,exit_code=exit_code,provider_retries=1)
+                self.assertEqual((result['provider_retries']['attempts'],result['provider_retry_replays']),
+                                 (attempts,replays),result['errors'])
+                self.assertEqual((result['unsuccessful_messages'],result['invocation_status']),(stops,status))
+                self.assertEqual(outcomes._provider_errors({'evidence':result}),errors)
+
+    def test_a_second_retry_episode_cannot_be_accepted(self):
+        events=retry_trace()
+        scheduled=next(i for i,e in enumerate(events) if e['type']=='auto_retry_start')
+        events[scheduled]['maxAttempts']=1
+        repeated=[*events[:-1],*events[1:scheduled+1]]
+        result=analyze_records(repeated,exit_code=124,provider_retries=1)
+        self.assertIn('Retry exceeds the endpoint transient_retries budget',result['policy_errors'])
+        self.assertEqual(result['provider_retries']['attempts'],2)
+        self.assertEqual(result['provider_retry_replays'],1)
+        self.assertFalse(result['agent_invocation_verified'])
 
 
 class AggregateTests(unittest.TestCase):

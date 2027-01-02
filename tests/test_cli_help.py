@@ -23,7 +23,7 @@ BUILTIN_COMMANDS = (
     'application-owner-inspect', 'application-owner-recover', 'leftovers', 'cleanup',
 )
 EXPERIMENTAL_COMMANDS = {
-    'compile-application-plan', 'registry-inspect', 'registry-recover',
+    'compile-application-plan',
     'application-owner-inspect', 'application-owner-recover', 'leftovers', 'cleanup',
 }
 
@@ -79,6 +79,20 @@ class CommandHelpTests(unittest.TestCase):
         self.assertIn('No reviewed Pi release accepts a numeric budget.',
                       ' '.join(env_commands['save'].format_help().split()))
 
+    def test_only_the_endpoint_only_network_value_is_marked_experimental(self):
+        for name in ('preflight', 'smoke', 'run', 'delegate'):
+            with self.subTest(command=name):
+                _, help_text = _action_and_help((name,), '--network')
+                self.assertIn('(default: bridge). Use none, endpoint-only (experimental) '
+                              'via the model relay, or an existing Docker network.', help_text)
+                self.assertEqual(help_text.lower().count('experimental'), 1)
+
+    def test_run_help_marks_the_run_budget_options_experimental(self):
+        for option in ('--max-turns', '--max-total-tokens', '--agent-timeout-seconds'):
+            with self.subTest(option=option):
+                _, help_text = _action_and_help(('run',), option)
+                self.assertIn('Experimental.', help_text)
+
 
 NO_VALUE = 'the parser default is None or empty, and the text names what the code does instead'
 HOST_VALUE = 'the parser default is computed from the host or resource policy at run time'
@@ -104,7 +118,7 @@ DESCRIPTIVE_DEFAULTS = {
         'hidden terminal prompt unless --from-file is set', 'endpoint key or PI_API_KEY',
         '--base-url, with 127.0.0.1 in place of host.docker.internal',
         'the context that the server reports for the model',
-        'the smaller of 4096 and one eighth of the context window', 'active stage', 'active stage selection', 'active stage, if any',
+        'active stage', 'active stage selection', 'active stage, if any',
         'latest run in --results-dir', 'all runs', 'relative --file path or its basename',
         'by project kind; required for a generic project', './pi-plan.json',
     ),

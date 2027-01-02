@@ -64,7 +64,7 @@ case "$*" in
     esac ;;
   *worker.py\ check*)
     case "$WRAP_MODE" in
-      check_fail) echo "oracle failed" >&2; exit 1 ;;
+      check_fail) echo "oracle failed" >&2; exit 7 ;;
     esac ;;
   *worker.py\ agent*)
     case "$WRAP_MODE" in
@@ -100,6 +100,20 @@ outcomes.Attempt.finalize = finalize
 sys.argv = [%r, *sys.argv[2:]]
 runpy.run_path(sys.argv[0], run_name='__main__')
 ''' % (str(SCRIPTS), str(SCRIPTS / 'pi_lab.py'))
+AGENT_STAGE_FAILURE = '''import sys
+import pi_lab as lab
+fail = sys.argv[1]
+def require_started_agent(*args):
+    if fail == 'blocked':
+        raise lab.LabError('synthetic stage refusal', 'invalid-plan')
+    raise RuntimeError('synthetic runner failure')
+if fail == 'early_internal':
+    lab.require_host = require_started_agent
+else:
+    lab.require_started_agent = require_started_agent
+lab.resources.install_interrupt_handlers()
+sys.exit(lab.cli(sys.argv[2:]))
+'''
 LOST = 'controller_lost'  # the infrastructure.reason by which step 3 of the page knows a run that did not finish
 EXIT_BY_SIGNAL = 2  # a run signalled during a stage (status INTERRUPTED)
 # The dotted paths of run_result that the page names; each must exist in the pass run.
@@ -178,8 +192,8 @@ class Harness:
     def common(self):
         return ['--endpoint', str(self.endpoint), '--environment', str(self.environment), '--lock-file', str(self.lease)]
 
-    def command(self, *arguments, env=None, cwd=None, timeout=180):
-        return subprocess.run([sys.executable, str(SCRIPTS / 'pi_lab.py'), *map(str, arguments)],
+    def command(self, *arguments, env=None, cwd=None, timeout=180, entrypoint=(str(SCRIPTS / 'pi_lab.py'),)):
+        return subprocess.run([sys.executable, *entrypoint, *map(str, arguments)],
                               env=self.environment_for(**(env or {})), cwd=str(cwd or self.root / 'home'),
                               capture_output=True, text=True, timeout=timeout)
 
@@ -188,12 +202,12 @@ class Harness:
                                 env=self.environment_for(**(env or {})), cwd=str(self.root / 'home'),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
 
-    def run(self, mode='', **options):
-        arguments = ['run', '--format', 'json', '--project', self.root / 'project', '--plan', self.plan,
+    def run(self, mode='', *, output_format='json', entrypoint=(str(SCRIPTS / 'pi_lab.py'),), **options):
+        arguments = ['run', '--format', output_format, '--project', self.root / 'project', '--plan', self.plan,
                      '--results-dir', self.results, *self.common()]
         for name, value in options.items():
             arguments += ['--' + name.replace('_', '-'), value]
-        return self.command(*arguments, env={'WRAP_MODE': mode})
+        return self.command(*arguments, env={'WRAP_MODE': mode}, entrypoint=entrypoint)
 
 
 def document(result):
@@ -300,7 +314,7 @@ class AutomationFields(unittest.TestCase):
         cls.temporary.cleanup()
 
     def test_the_pass_run_has_the_fields_the_page_names(self):
-        self.assertEqual(self.passed.returncode, 0, self.passed.stderr)
+        self.assert_sealed_exit(self.passed, 0)
         for path in RUN_FIELDS:
             with self.subTest(field=path):
                 self.assertTrue(has(self.pass_document, path), path)
@@ -309,6 +323,8 @@ class AutomationFields(unittest.TestCase):
         self.assertEqual(set(self.pass_document['verdict']), VERDICT_KEYS)
         self.assertEqual(self.pass_document['verdict']['outcome'], 'pass')
         self.assertEqual(self.pass_document['verdict']['attribution'], 'none')
+        passed_in_text = self.assert_sealed_exit(self.harness.run(output_format='text'), 0)
+        self.assertEqual(passed_in_text['status'], 'PASS')
 
     def test_every_usage_row_has_the_named_fields_and_agent_rows_the_limits(self):
         stages = self.pass_document['usage_summary']['stages']
@@ -385,13 +401,17 @@ class AutomationFields(unittest.TestCase):
                                  (outcome, attribution, reason))
 
     def test_a_failed_check_is_check_failed_with_model_attribution(self):
-        run = document(self.harness.run('check_fail'))
-        self.assertEqual(run['status'], 'FAIL')
-        self.assertEqual(run['verdict']['outcome'], 'check_failed')
-        self.assertEqual(run['verdict']['attribution'], 'model')
-        self.assertEqual(run['verdict']['phase'], 'check')
-        self.assertEqual(run['verdict']['reason'], 'task_fail')
-        self.assertIsNone(run['infrastructure']['reason'])
+        for output_format in ('text', 'json'):
+            with self.subTest(format=output_format):
+                result = self.harness.run('check_fail', output_format=output_format)
+                run = self.assert_sealed_exit(result, 1)
+                self.assertEqual(run['status'], 'FAIL')
+                self.assertEqual(run['verdict']['outcome'], 'check_failed')
+                self.assertEqual(run['verdict']['attribution'], 'model')
+                self.assertEqual(run['verdict']['phase'], 'check')
+                self.assertEqual(run['verdict']['reason'], 'task_fail')
+                self.assertIsNone(run['infrastructure']['reason'])
+                self.assertEqual(run['checks'][0]['process']['exit_code'], 7)
 
     def test_a_refused_or_invalid_command_gives_a_run_document_without_verdict(self):
         bad = self.harness.root / 'bad-plan.json'
@@ -402,10 +422,17 @@ class AutomationFields(unittest.TestCase):
         self.assertNotIn('verdict', document(invalid))
         self.assertNotIn('usage_summary', document(invalid))
         self.assertEqual(json.loads(invalid.stderr)['reason'], 'invalid-plan')
-        refused = self.harness.run(network='host')
-        self.assertEqual(refused.returncode, 2)
-        self.assertNotIn('verdict', document(refused))
-        self.assertEqual(document(refused)['infrastructure']['reason'], 'network-mode-refused')
+        for output_format in ('text', 'json'):
+            with self.subTest(format=output_format):
+                refused = self.harness.run(network='host', output_format=output_format)
+                record = document(refused)
+                self.assertEqual((refused.returncode, record['exit_code']), (2, 2))
+                self.assertNotIn('verdict', record)
+                self.assertEqual(record['infrastructure']['reason'], 'network-mode-refused')
+                if output_format == 'json':
+                    self.assertEqual(json.loads(refused.stderr)['exit_code'], 2)
+                else:
+                    self.assertIn('BLOCKED [network-mode-refused]', refused.stderr)
         afile = self.harness.root / 'afile'
         afile.write_text('x')
         unwritable = self.harness.command('run', '--format', 'json', '--project', self.harness.root / 'project',
@@ -425,18 +452,69 @@ class AutomationFields(unittest.TestCase):
     def page(self):
         return (SCRIPTS.parent / 'references' / 'AUTOMATION.md').read_text(encoding='utf-8')
 
-    def test_a_missing_key_ends_with_3_while_the_record_says_2_as_the_page_says(self):
+    def assert_sealed_exit(self, completed, code):
+        record = document(completed)
+        self.assertEqual(completed.returncode, code, completed.stderr)
+        self.assertEqual(record['exit_code'], code)
+        self.assertEqual(record['verdict']['exit_code'], code)
+        root = Path(record['run_dir'])
+        for name in ('result.json', 'summary.json'):
+            self.assertEqual(record, json.loads((root / name).read_text()))
+        return record
+
+    def test_a_missing_key_ends_with_3_in_both_the_command_and_record(self):
         for arguments in (['run', '--project', self.harness.root / 'project', '--plan', self.harness.plan], ['smoke']):
-            with self.subTest(command=arguments[0]):
-                result = self.harness.command(*arguments, '--format', 'json', '--results-dir', self.harness.results,
-                                              *self.harness.common(), env={'TEST_FIELDS_API_KEY': ''})
-                record = document(result)
-                self.assertEqual((result.returncode, record['exit_code'], record['verdict']['exit_code']), (3, 2, 2))
-        said = [part for part in re.split(r'(?<=\.)\s+', ' '.join(self.page().split()))
-                if 'missing key' in part.lower() and '`exit_code`' in part]
-        self.assertEqual(len(said), 1)
-        for word in ('`run`', '`smoke`', ' 3 ', ' 2'):
-            self.assertIn(word, said[0])
+            for output_format in ('text', 'json'):
+                with self.subTest(command=arguments[0], format=output_format):
+                    result = self.harness.command(*arguments, '--format', output_format,
+                                                  '--results-dir', self.harness.results, *self.harness.common(),
+                                                  env={'TEST_FIELDS_API_KEY': ''})
+                    record = self.assert_sealed_exit(result, 3)
+                    self.assertEqual((record['status'], record['infrastructure']['reason']), ('BLOCKED', 'missing-secret'))
+                    if output_format == 'json':
+                        self.assertEqual(json.loads(result.stderr)['exit_code'], 3)
+                    else:
+                        self.assertIn('BLOCKED [missing-secret]', result.stderr)
+
+    def test_agent_stage_errors_use_the_same_exit_in_every_view(self):
+        for case, code, status, reason, label in (
+                ('blocked', 1, 'FAIL', 'invalid-plan', 'FAIL [invalid-plan]'),
+                ('internal', 70, 'FAIL', 'internal-error', 'INTERNAL [RuntimeError]'),
+                ('early_internal', 70, 'BLOCKED', 'internal-error', 'INTERNAL [RuntimeError]')):
+            for output_format in ('text', 'json'):
+                with self.subTest(case=case, format=output_format):
+                    result = self.harness.run(output_format=output_format, entrypoint=('-c', AGENT_STAGE_FAILURE, case))
+                    record = self.assert_sealed_exit(result, code)
+                    self.assertEqual((record['status'], record['infrastructure']['reason']), (status, reason))
+                    if case != 'early_internal':
+                        self.assertEqual(record['last_process']['exit_code'], 0)
+                    if output_format == 'json':
+                        failure = json.loads(result.stderr)
+                        self.assertEqual((failure['reason'], failure['exit_code']), (reason, code))
+                    else:
+                        self.assertIn(label, result.stderr)
+
+    def test_watch_uses_the_stored_exit_of_an_older_result(self):
+        harness = own_harness(self)
+        completed = harness.command('smoke', '--format', 'json', '--results-dir', harness.results, *harness.common(),
+                                    env={'TEST_FIELDS_API_KEY': ''})
+        record = self.assert_sealed_exit(completed, 3)
+        root = Path(record['run_dir'])
+        record['infrastructure'].pop('command_failure')
+        record['exit_code'] = record['verdict']['exit_code'] = 2  # the historical missing-key record
+        encoded = json.dumps(record).encode()
+        for name in ('result.json', 'summary.json'):
+            (root / name).write_bytes(encoded)
+        for output_format in ('text', 'json'):
+            with self.subTest(format=output_format):
+                watched = harness.command('status', '--run', root, '--watch', '--format', output_format)
+                self.assertEqual(watched.returncode, 2, watched.stderr)
+                if output_format == 'json':
+                    self.assertEqual(document(watched)['verdict']['exit_code'], 2)
+                else:
+                    self.assertIn('exit 2)', watched.stdout)
+                for name in ('result.json', 'summary.json'):
+                    self.assertEqual((root / name).read_bytes(), encoded)
 
     def test_doctor_with_a_busy_lease_has_a_reason_and_no_checks_as_the_page_says(self):
         harness = own_harness(self)
@@ -591,23 +669,27 @@ class AutomationFields(unittest.TestCase):
         self.assertTrue(proof['incomplete'])  # the fake docker stops the proof before its first check
 
     def test_a_run_signalled_during_its_stage_exits_2_and_a_preflight_signalled_exits_130(self):
-        run = self.harness.start('run', '--format', 'json', '--project', self.harness.root / 'project', '--plan',
-                                 self.harness.plan, '--results-dir', self.harness.results, *self.harness.common(),
-                                 env={'WRAP_MODE': 'agent_sleep'})
-        try:
-            wait_for(lambda: (self.harness.state / 'agent.started').exists(), 'the agent stage to start')
-            self.assertIsNone(run.poll())
-            run.send_signal(signal.SIGINT)
-            out, _ = run.communicate(timeout=120)
-        finally:
-            if run.poll() is None:
-                run.kill()
-        self.assertEqual(run.returncode, EXIT_BY_SIGNAL)
-        signalled = json.loads(out)
-        self.assertEqual(signalled['status'], 'INTERRUPTED')
-        self.assertEqual(signalled['verdict']['outcome'], 'cancelled')
-        self.assertEqual(signalled['verdict']['attribution'], 'operator')
-        self.assertEqual(signalled['termination']['process_exit_code'], 130)
+        for output_format in ('text', 'json'):
+            with self.subTest(format=output_format):
+                harness = own_harness(self)
+                run = harness.start('run', '--format', output_format, '--project', harness.root / 'project', '--plan',
+                                    harness.plan, '--results-dir', harness.results, *harness.common(),
+                                    env={'WRAP_MODE': 'agent_sleep'})
+                try:
+                    wait_for(lambda: (harness.state / 'agent.started').exists(), 'the agent stage to start')
+                    self.assertIsNone(run.poll())
+                    run.send_signal(signal.SIGINT)
+                    out, err = run.communicate(timeout=120)
+                finally:
+                    if run.poll() is None:
+                        run.kill()
+                        run.communicate(timeout=60)
+                signalled = self.assert_sealed_exit(subprocess.CompletedProcess(run.args, run.returncode, out, err),
+                                                    EXIT_BY_SIGNAL)
+                self.assertEqual(signalled['status'], 'INTERRUPTED')
+                self.assertEqual(signalled['verdict']['outcome'], 'cancelled')
+                self.assertEqual(signalled['verdict']['attribution'], 'operator')
+                self.assertEqual(signalled['termination']['process_exit_code'], 130)
         preflight = self.harness.start('preflight', '--format', 'json', '--results-dir', self.harness.results,
                                        *self.harness.common(), env={'WRAP_MODE': 'preflight_sleep'})
         try:

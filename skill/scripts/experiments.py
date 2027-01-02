@@ -569,11 +569,12 @@ def sealed_result(root,intent):
         or not isinstance(value['termination'].get('reason'),str)):
         raise ExperimentStateError('Malformed sealed attempt termination/infrastructure')
     try:
-        derived=outcomes.status(value)
         rows=value['agents']+value['checks']
         valid_rows=isinstance(value['agents'],list) and isinstance(value['checks'],list) and all(
             isinstance(row,dict) and isinstance(row.get('process'),dict) for row in rows)
+        derived=outcomes.status(value)
     except (KeyError,TypeError):raise ExperimentStateError('Malformed sealed attempt result') from None
+    except ValueError:derived=None
     if not valid_rows or type(value.get('exit_code')) is not int or derived!=(value['status'],value['exit_code']):raise ExperimentStateError('Inconsistent sealed attempt outcome')
     return value
 
@@ -609,7 +610,10 @@ def cleanup_known(root,intent,result):
     if result['termination']['reason']=='cleanup_error':return False
     # The relay and network of endpoint-only mode; recovery removes them through the registry of the host lease.
     if ((result.get('network') or {}).get('cleanup') or {}).get('confirmed') is False:return False
-    if result.get('infrastructure',{}).get('phase')=='image' and result['infrastructure']['status']=='failed':return False
+    phase = result.get('infrastructure', {}).get('phase')
+    if phase == 'image' and result['infrastructure']['status'] == 'failed':
+        process = result.get('last_process') or {}
+        if not (process.get('launch_failure') and process.get('cleanup_confirmed') is True):return False
     run=Path(root)/'runs'/intent['run_id']
     for path in (run/'image-probes').glob('*.json'):
         if (read_json(path).get('process') or {}).get('cleanup_confirmed') is not True:return False
