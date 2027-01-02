@@ -495,7 +495,6 @@ SITES = {
     ('stage_control.py', '_history_fd', "f'Unsupported intervention history record at line {number}'"): (('invalid-stage-control',), ('configuration',)),
     ('stage_control.py', '_native_unconfirmed', "'Native budget update unconfirmed; no retry permitted'"): (('accounting-unavailable',), ('infrastructure',)),
     ('stage_control.py', 'atomic', "'Symlinked parent record rejected'"): (('symlink-refused',), ('configuration',)),
-    ('stage_control.py', 'audit', "'Unsafe intervention history'"): (('symlink-refused',), ('configuration',)),
     ('stage_control.py', 'check_mutable', "'Execution controls require an agent stage'"): (('invalid-stage-control',), ('configuration',)),
     ('stage_control.py', 'check_mutable', "'Stage is not eligible for mutation'"): (('invalid-stage-control',), ('configuration',)),
     ('stage_control.py', 'check_mutable', "'Stale stage revision'"): (('invalid-stage-control',), ('configuration',)),

@@ -43,6 +43,7 @@ _LOCK_RETRY_SECONDS = 0.02
 _lock_wait = contextvars.ContextVar('control_lock_wait', default=None)
 # (resolved run root, descriptor) of the intervention history held by history_lock().
 _history_held = contextvars.ContextVar('control_history_held', default=None)
+_history_writer_held = contextvars.ContextVar('control_history_writer_held', default=None)
 
 
 @contextmanager
@@ -321,31 +322,27 @@ def process_budget_requests(runroot,desc,closing=False,native_control=None):
             response={'schema':2,'id':request.get('id'),'stage_id':desc['stage_id'],
                       'status':'rejected' if reason else 'applied','reason':reason,
                       'before':dict(budget['effective_limits']),'updated_at':now()}
-            # The history lock is taken before the first event and held until the
-            # response and its last event exist. A busy history (LockBusy under
-            # bounded_locks) therefore leaves this request untouched and it is
-            # processed whole on a later pass: never an applied response whose
-            # applied event a retry would skip.
-            native=False
-            with history_lock(runroot):
-                if not reason and not requested(runroot,request):reason='Missing parent intervention request'
-                response['reason']=reason;response['status']='rejected' if reason else 'applied'
-                if reason:
-                    if request.get('intervention_id'):audit(runroot,request,'rejected',reason_code='budget_rejected')
-                    atomic(responses/path.name,response)
-                    continue
-                audit(runroot,request,'accepted',before=response['before'],after=request['limits'])
-                native=bool(set(values) & set(NATIVE_LIMIT_MAX))
-                if native:
-                    # Only a retained, explicitly requested parent command may
-                    # grow helper authority. Failure is uncertain: stop the
-                    # supervisor instead of applying/retrying a local-only cap.
+            # Keep competing writers out across both phases of an extension.
+            # The helper can still read the accepted event between those phases.
+            with _history_writer_lock(runroot):
+                with history_lock(runroot):
+                    if not reason and not requested(runroot,request):reason='Missing parent intervention request'
+                    response['reason']=reason;response['status']='rejected' if reason else 'applied'
+                    if reason:
+                        if request.get('intervention_id'):audit(runroot,request,'rejected',reason_code='budget_rejected')
+                        atomic(responses/path.name,response)
+                        continue
+                    accepted={'before':response['before'],'after':dict(values)}
+                    applied={**accepted,'budget_revision':budget['revision']+1,'host_applied':True}
+                    check_history_append(runroot, [[(request,'accepted',accepted), (request,'applied',applied)]])
+                    audit(runroot,request,'accepted',**accepted)
+                    native=bool(set(values) & set(NATIVE_LIMIT_MAX))
+                    if not native:
+                        _commit_budget_update(runroot,desc,budget,request,response,responses/path.name,applied)
+                        continue
                     atomic(responses/path.name,{**response,'status':'applying','helper_applied':'unverified'})
-                else:
-                    _commit_budget_update(runroot,desc,budget,request,values,response,responses/path.name)
-            if native:
-                # The helper extension is answered by a process that reads this
-                # history itself (the parallel engine), so it runs unlocked.
+                # The helper answers by reading the history. Keep the writer
+                # lock, and release the ledger's exclusive lock during the call.
                 try:
                     budget['native_tool_budget']=native_control.extend(
                         command_id=request['id'], max_tool_calls=values['max_tool_calls'],
@@ -354,10 +351,8 @@ def process_budget_requests(runroot,desc,closing=False,native_control=None):
                     _native_unconfirmed(runroot,desc,budget,response,responses/path.name)
                 try:
                     with history_lock(runroot):
-                        _commit_budget_update(runroot,desc,budget,request,values,response,responses/path.name)
+                        _commit_budget_update(runroot,desc,budget,request,response,responses/path.name,applied)
                 except LockBusy:
-                    # The host record of an applied extension cannot be completed:
-                    # the existing fail-closed outcome of an unconfirmed update.
                     _native_unconfirmed(runroot,desc,budget,response,responses/path.name)
         if closing:
             budget['phase']='stopped';atomic(budget_path(runroot,desc),budget)
@@ -367,20 +362,15 @@ def process_budget_requests(runroot,desc,closing=False,native_control=None):
     return budget
 
 
-def _commit_budget_update(runroot,desc,budget,request,values,response,target):
-    """Apply an accepted request: budget, view, response, then its applied event.
-
-    Called under the stage lock and history_lock(), so the published applied
-    response and its applied event exist together or not at all.
-    """
-    budget['effective_limits']=values;budget['revision']+=1
-    budget['deadline_host_monotonic']=budget['started_host_monotonic']+values['timeout_seconds']
+def _commit_budget_update(runroot,desc,budget,request,response,target,applied):
+    """Apply the accepted limits and record the result before publishing the response."""
+    budget['effective_limits']=applied['after']
+    budget['revision']=applied['budget_revision']
+    budget['deadline_host_monotonic']=budget['started_host_monotonic']+applied['after']['timeout_seconds']
     atomic(budget_path(runroot,desc),budget)
     publish_budget(runroot,desc,budget,request['id'])
-    response.update(budget_revision=budget['revision'],after=dict(values),host_applied=True,
-                    worker_applied='unverified')
-    atomic(target,response)
-    audit(runroot,request,'applied',before=response['before'],after=values,budget_revision=budget['revision'],host_applied=True)
+    audit(runroot,request,'applied',**applied)
+    atomic(target,{**response,**applied,'worker_applied':'unverified'})
 
 
 def _native_unconfirmed(runroot,desc,budget,response,target):
@@ -588,32 +578,44 @@ def _held_history(runroot):
 
 
 @contextmanager
-def history_lock(runroot):
-    """Hold the intervention history exclusively across a multi-event commit.
+def _history_writer_lock(runroot):
+    """Serialize writers on the run directory while allowing ledger reads."""
+    root=Path(runroot).resolve()
+    if _history_writer_held.get()==root:
+        yield
+        return
+    fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        _flock(fd,fcntl.LOCK_EX)
+        token=_history_writer_held.set(root)
+        try:
+            yield
+        finally:
+            _history_writer_held.reset(token)
+    finally:
+        os.close(fd)
 
-    audit() and history() in this context use the held descriptor, so a commit
-    that must append several events (accepted, then applied) takes the lock
-    once, before it publishes anything. Under bounded_locks() a busy history
-    raises LockBusy here, while nothing of the commit exists yet. Nesting is
-    reentrant. The lock is per open file, so it is never held across a call
-    that another process answers by reading the history itself.
-    """
+
+@contextmanager
+def history_lock(runroot):
+    """Hold the intervention ledger exclusively across a multi-event write."""
     key=str(Path(runroot).resolve())
     held=_history_held.get()
     if held is not None and held[0]==key:
         yield
         return
-    fd=os.open(Path(runroot)/'interventions.jsonl',os.O_RDWR|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_nlink!=1:raise ControlError('Unsafe intervention history', 'symlink-refused')
-        _flock(fd,fcntl.LOCK_EX)
-        token=_history_held.set((key,fd))
+    with _history_writer_lock(key):
+        fd=os.open(Path(key)/'interventions.jsonl',os.O_RDWR|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
         try:
-            yield
+            if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_nlink!=1:raise ControlError('Unsafe intervention history', 'symlink-refused')
+            _flock(fd,fcntl.LOCK_EX)
+            token=_history_held.set((key,fd))
+            try:
+                yield
+            finally:
+                _history_held.reset(token)
         finally:
-            _history_held.reset(token)
-    finally:
-        os.close(fd)
+            os.close(fd)
 
 
 def history(runroot):
@@ -631,15 +633,8 @@ def history(runroot):
 
 def audit(runroot,context,status,**details):
     """Append and fsync parent events. Only sanitized identifiers/hashes/numbers."""
-    held=_held_history(runroot)
-    if held is not None:return _append_event(held,runroot,context,status,details)
-    path=Path(runroot)/'interventions.jsonl'
-    fd=os.open(path,os.O_RDWR|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_nlink!=1:raise ControlError('Unsafe intervention history', 'symlink-refused')
-        _flock(fd,fcntl.LOCK_EX)
-        return _append_event(fd,runroot,context,status,details)
-    finally:os.close(fd)
+    with history_lock(runroot):
+        return _append_event(_held_history(runroot),runroot,context,status,details)
 
 
 def _append_event(fd,runroot,context,status,details):
@@ -682,7 +677,7 @@ def _check_history_capacity(fd,records,count,byte_count):
 
 
 def check_history_append(runroot,paths):
-    """Check all possible CLI append paths under the caller's history lock."""
+    """Check possible append paths under the caller's history lock."""
     fd=_held_history(runroot)
     records=_history_fd(fd)
     for path in paths:
